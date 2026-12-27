@@ -1,0 +1,506 @@
+// v2.8.3 (docs/DESIGN_RULES.md WRK-24): the pure parts of the run watchdogs in runners.mjs: awake time, "is this bee only
+// polling?", the per-role run ceiling and what a bee is told after a hung run. No process, no timer, no file access.
+// v2.12.2: also what a bee really did (createActivityTracker) and the regular check on it (createActivityMonitor).
+import crypto from "node:crypto";
+
+/** "2.5s", "12m", "1h 5m": the duration in a watchdog's error text. */
+export function formatRunDuration(ms) {
+  const n = Math.max(0, Number(ms) || 0);
+  if (n < 60_000) return `${Math.round(n / 100) / 10}s`;
+  const total = Math.round(n / 1000); const h = Math.floor(total / 3600); const m = Math.floor((total % 3600) / 60); const s = total % 60;
+  return [h ? `${h}h` : "", m ? `${m}m` : "", s && !h ? `${s}s` : ""].filter(Boolean).join(" ");
+}
+/** v2.12.2: the limit is a number from Options. It says nothing about a hang, so the text does not claim one. */
+export const deadlineError = (ms, soFar = "") => `timed out after ${formatRunDuration(ms)}: reached the time limit set in Options${soFar ? ` (so far: ${soFar})` : ""}`;
+export const pollError = (ms) => `stalled: stuck polling a hung command for ${formatRunDuration(ms)}`;
+
+/**
+ * Time the PC was really awake. A gap longer than sleepGapMs between two reads means the PC slept: that gap counts for
+ * nothing, so a run just below its limit does not end the moment the lid is opened. A clock set back adds nothing.
+ */
+export function createAwakeClock({ now = Date.now, sleepGapMs = 20_000 } = {}) {
+  let last = now(); let awake = 0;
+  return { read() { const t = now(); const d = t - last; last = t; if (d > 0 && d <= sleepGapMs) awake += d; return awake; } };
+}
+/** The gap that means "slept" for a clock read every tick ms: two missed ticks, and never what a busy PC can cause. */
+export const sleepGap = (tick) => Math.max(2 * tick, 5000);
+/** How often a watchdog looks at the awake clock: often enough for short test limits, at most every 10 s. */
+export const watchTick = (limitMs, given = null) => (Number.isFinite(given) && given > 0 ? Math.min(30_000, given) : Math.min(10_000, Math.max(20, Math.floor(limitMs / 20))));
+
+/** The longest a heavy bee may run: the same ceiling the setting itself has (state_store.mjs RUN_CEILING_RANGES). */
+export const RUN_CEILING_MAX_SEC = 14_400;
+/** Roles that plan, review or answer: they use queenMaxSec. Every other bee uses workerMaxSec. */
+const QUEEN_ROLES = new Set(["queen", "lead", "council"]);
+/**
+ * v2.12.2: how often a bee's real work is looked at, in awake time. It replaces the old fixed 30-minute end of a bee: a bee
+ * that works may go on, a bee that did nothing real in two checks in a row is ended.
+ */
+export const ACTIVITY_CHECK_SEC = 600;
+/** Milliseconds between two activity checks (0 = none). Queen, Lead, council and Direct chat keep their own limits. */
+export const activityCheckMsFor = (role) => (role === "direct" || QUEEN_ROLES.has(role) ? 0 : ACTIVITY_CHECK_SEC * 1000);
+/** Hard run ceiling in ms (0 = none, the default of a worker). Direct chat never has one: the user watches it and has Stop. */
+export function runCeilingMs(role, safety = {}, { heavy = false } = {}) {
+  if (role === "direct") return 0;
+  const sec = Number(QUEEN_ROLES.has(role) ? safety?.queenMaxSec : safety?.workerMaxSec) || 0;
+  if (sec <= 0) return 0;
+  return (heavy && !QUEEN_ROLES.has(role) ? Math.min(sec * 2, RUN_CEILING_MAX_SEC) : sec) * 1000;
+}
+
+// ---------------------------------------------------------------- passive polls
+/** command_status, BashOutput, TaskOutput, wait, wait_5_seconds, sleep, agy's `schedule` timer … (never waiting for an agent). */
+const PASSIVE_TOOL_RE = /^(?:(?:check|get|read|view|poll)_)?(?:command|terminal|process|shell|bash|task|job)_(?:status|output)$|^read_terminal$|^schedule(?:_timer)?$|^(?:wait|sleep)(?:_(?!.*agent).*)?$/;
+/** A shell call that only sleeps: "sleep 30", "Start-Sleep -Seconds 30", "timeout /t 30". */
+const SLEEP_COMMAND_RE = /^\s*(?:sleep|start-sleep(?:\s+-\w+)?|timeout(?:\s+\/t)?)\s+\d+(?:\.\d+)?[smh]?\s*(?:\/nobreak)?\s*;?\s*$/i;
+const snake = (name) => String(name || "").replace(/^functions\./, "").replace(/([a-z0-9])([A-Z])/g, "$1_$2").replace(/[^A-Za-z0-9]+/g, "_").toLowerCase();
+/** agy sends some values as a JSON string literal ("\"status\""). Only a whole literal is unwrapped, never the quotes of one argument. */
+const plain = (v) => {
+  const s = String(v ?? "").trim();
+  if (/^"[^]*"$/.test(s)) { try { const j = JSON.parse(s); if (typeof j === "string") return j.trim(); } catch { /* quotes that belong to the command */ } }
+  return s;
+};
+const commandOf = (p) => plain(p?.CommandLine ?? p?.command ?? p?.cmd ?? "");
+/** The command inside a shell call: bash -lc "sleep 30", "C:\\Program Files\\...\\pwsh.exe" -Command "...", cmd.exe /c "..." -> its script */
+const SHELL_CALL_RE = /^(?:"(?:[^"]*[\\/])?(?:bash|sh|zsh|powershell|pwsh|cmd)(?:\.exe)?"|(?:[^\s"]*[\\/])?(?:bash|sh|zsh|powershell|pwsh|cmd)(?:\.exe)?)(?:\s+-(?:ExecutionPolicy|ep)\s+\w+|\s+-\w+|\s+\/[a-z]\b)+\s+(["']?)([^]*)\1$/i;
+const unwrapShell = (cmd) => cmd.replace(SHELL_CALL_RE, "$2");
+
+/** What lastTool may show besides a command: which file a tool worked on. Never contents, messages or other arguments. */
+const FILE_KEYS = new Set(["path", "file", "file_path", "absolute_path", "target_file", "directory_path", "search_path", "notebook_path", "search_directory"]);
+const SECRET_WORD = "[\\w-]*(?:token(?!s)|secret|passw(?:or)?d|pwd|api[-_]?key|credential)[\\w-]*";
+const SECRET_VALUE = "(?:\"[^\"]*\"|'[^']*'|\\S+)";
+const SECRET_RES = [
+  [/(authorization["']?\s*[:=]\s*)[^"']+/gi, "$1[hidden]"],
+  [/(:\/\/)[^\s/@]+@/g, "$1[hidden]@"],
+  [new RegExp(`(--?${SECRET_WORD}\\s+)${SECRET_VALUE}`, "gi"), "$1[hidden]"],
+  [new RegExp(`(${SECRET_WORD}["']?\\s*[=:]\\s*)${SECRET_VALUE}`, "gi"), "$1[hidden]"],
+];
+/** The first line of a command (a here-document behind it is file content) without the values of its secrets. */
+const safeCommand = (cmd) => SECRET_RES.reduce((t, [re, by]) => t.replace(re, by), cmd.split(/\r?\n/)[0].slice(0, 1000));
+
+export function isPassivePoll(name, params = {}) {
+  const n = snake(name);
+  if (n === "manage_task") return /^(?:status|list|get|output)$/i.test(plain(params?.Action ?? params?.action)); // agy: "kill" and "send_input" act
+  return PASSIVE_TOOL_RE.test(n) || SLEEP_COMMAND_RE.test(unwrapShell(commandOf(params)));
+}
+
+/** What a command printed, without clocks and "running for 90 s" counters: those change while nothing happens. */
+function fingerprint(output) {
+  if (output == null) return ""; // an ACTIVE step carries no output yet: that is not a look at it
+  const text = (typeof output === "string" ? output : JSON.stringify(output))
+    .replace(/\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?Z?/g, "").replace(/\b\d{1,2}:\d\d(?::\d\d)?(?:\.\d+)?\b/g, "")
+    .replace(/\b(?:elapsed|duration|uptime|waited|running[ _]for)\w*["']?\s*[:=]?\s*\d+(?:\.\d+)?/gi, "")
+    .replace(/\b\d+(?:\.\d+)?\s*(?:milliseconds?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)\b/gi, "").replace(/\s+/g, " ").trim();
+  return text ? crypto.createHash("sha1").update(text).digest("hex") : "";
+}
+
+/**
+ * Grok Build: { type: "tool_call", toolCallId, kind, toolName, rawInput }, then { type: "tool_call_update", toolCallId, status }.
+ * Cursor also says "tool_call", but keeps everything in ev.tool_call. A tool name nobody knows is judged by its kind.
+ */
+const isGrokTool = (ev) => ev.type === "tool_call_update" || (ev.type === "tool_call" && !ev.tool_call && Boolean(ev.toolCallId || ev.toolName || ev.kind));
+const grokTool = (ev) => ({
+  id: `grok${ev.toolCallId ?? ""}`, name: String((toolKind(ev.toolName) === "other" && ev.kind !== "other" && ev.kind) || ev.toolName || ev.kind || "tool"),
+  params: ev.rawInput && typeof ev.rawInput === "object" ? ev.rawInput : {}, output: ev.rawOutput ?? ev.content ?? "",
+  over: /^(?:completed|failed)$/.test(String(ev.status || "")), failed: ev.status === "failed",
+});
+/** agy: a step in one of these states is not over yet. */
+const OPEN_STATE_RE = /^(?:|ACTIVE|PENDING|QUEUED|RUNNING|IN_PROGRESS)$/;
+
+/**
+ * Reads parsed CLI events and says what each means for the passive-poll streak: "poll" (a finished look at, or wait for,
+ * a running command that brought nothing new), "progress" (another tool, new command output, a finished command, the
+ * result) or null (text, thinking, Claude's stream_event deltas and pings, and the start of a look, whose answer may
+ * still bring news: they neither count nor clear anything). It works on the raw events, before the parser merges
+ * repeated steps for the UI.
+ */
+export function createPollClassifier() {
+  const steps = new Map(); // agy step_index -> { state, out, key: the polled command of a passive step }
+  const outputs = new Map(); // polled command -> fingerprints of everything it has printed so far
+  const passiveCalls = new Map(); // Claude tool_use id -> polled command
+  let lastTool = null;
+  const keyOf = (name, p) => `${snake(name)}|${plain(p?.CommandId ?? p?.command_id ?? p?.TaskId ?? p?.bash_id ?? p?.task_id ?? p?.shell_id ?? p?.session_id ?? p?.id) || commandOf(p)}`;
+  /** Did the polled command print something it never printed before? The first look is only the starting point. */
+  const advanced = (key, output) => {
+    const fp = fingerprint(output); const seen = outputs.get(key);
+    if (!fp || seen?.has(fp)) return false;
+    if (seen) seen.add(fp); else outputs.set(key, new Set([fp]));
+    return Boolean(seen);
+  };
+  const noteTool = (name, params) => {
+    const detail = safeCommand(commandOf(params)) || Object.entries(params || {}).find(([k, v]) => typeof v === "string" && v && FILE_KEYS.has(snake(k)))?.[1] || "";
+    lastTool = `${name || "tool"}${detail ? `: ${detail}` : ""}`.replace(/\s+/g, " ").slice(0, 300);
+  };
+  const call = (name, params) => { if (isPassivePoll(name, params)) return "poll"; noteTool(name, params); return "progress"; };
+
+  const agyStep = (su) => {
+    const type = String(su.step_type || "");
+    if (type !== "tool" && !/command|edit|write|patch/i.test(type)) return null;
+    const name = su.tool_name || su.tool_info?.name || type; const params = su.tool_info?.parameters && typeof su.tool_info.parameters === "object" ? su.tool_info.parameters : {};
+    const id = String(su.step_index ?? ""); const state = String(su.state || "").toUpperCase(); const output = su.tool_info?.output ?? su.output;
+    const old = id ? steps.get(id) : null; const out = fingerprint(output);
+    const key = old?.key ?? (isPassivePoll(name, params) ? keyOf(name, params) : undefined); // the end of a step may come without its parameters
+    if (id) steps.set(id, { state, out: out || old?.out || "", key });
+    if (key) {
+      if (advanced(key, output)) return "progress";
+      if (OPEN_STATE_RE.test(state)) return old && state === old.state ? "poll" : null; // just asked: its answer may bring news
+      return state === old?.state ? null : "poll";
+    }
+    if (!old) return call(name, params);
+    if (state !== old.state || (out && out !== old.out)) return "progress";
+    return state === "DONE" ? null : "poll"; // the same command, still running, nothing new
+  };
+  const claudeBlocks = (ev) => {
+    let sig = null;
+    for (const b of ev.message.content) {
+      if (b?.type === "tool_use") {
+        if (call(b.name, b.input || {}) === "progress") sig = "progress"; // a poll counts when its answer is here
+        else if (b.id) passiveCalls.set(b.id, keyOf(b.name, b.input));
+      } else if (b?.type === "tool_result") {
+        const key = passiveCalls.get(b.tool_use_id);
+        if (!key || advanced(key, b.content)) sig = "progress"; else sig ||= "poll";
+        passiveCalls.delete(b.tool_use_id);
+      }
+    }
+    return sig;
+  };
+  const codexItem = (ev) => {
+    const it = ev.item;
+    if (!it.type || /^(?:agent_message|reasoning|todo_list|error)$/.test(it.type)) return null;
+    const mcp = it.type === "mcp_tool_call"; const name = mcp ? it.tool : it.type; const over = ev.type === "item.completed";
+    // only what the call itself says: the item's own id is new every time
+    const params = mcp ? (it.arguments && typeof it.arguments === "object" ? it.arguments : {})
+      : { command: it.command || "", path: Array.isArray(it.changes) ? it.changes.map((c) => c?.path).filter(Boolean).join(", ") : "" };
+    const news = (key) => (mcp ? [[`${key}|progress`, it.progress], [`${key}|result`, it.result ? { content: it.result.content, structured: it.result.structured_content } : it.error]] : [[key, it.aggregated_output]])
+      .map(([k, output]) => advanced(k, output)).includes(true);
+    if (isPassivePoll(name, params)) return news(`${it.server || ""}/${keyOf(name, params)}`) ? "progress" : over ? "poll" : null;
+    if (ev.type !== "item.updated") return call(name, params);
+    return news(`item|${it.id}`) ? "progress" : null;
+  };
+  const grokStep = (ev) => {
+    const t = grokTool(ev);
+    if (ev.type === "tool_call") {
+      if (call(t.name, t.params) === "progress") return "progress"; // a poll counts when its answer is here
+      passiveCalls.set(t.id, keyOf(t.name, t.params));
+      if (!t.over) return null;
+    }
+    const key = passiveCalls.get(t.id);
+    if (!key) return t.over || fingerprint(t.output) ? "progress" : null;
+    if (t.over) passiveCalls.delete(t.id);
+    return advanced(key, t.output) ? "progress" : t.over ? "poll" : null;
+  };
+  return {
+    lastTool: () => lastTool,
+    classify(ev) {
+      if (!ev || typeof ev !== "object") return null;
+      if (ev.type === "stream_event") return null;
+      if (isGrokTool(ev)) return grokStep(ev);
+      if (ev.type === "result" || ev.event === "result" || ev.type === "turn.completed") return "progress";
+      if (ev.event === "step_update" && ev.step_update && typeof ev.step_update === "object") return agyStep(ev.step_update);
+      if ((ev.type === "assistant" || ev.type === "user") && Array.isArray(ev.message?.content)) return claudeBlocks(ev);
+      if (ev.type === "system" && /^task_(?:started|progress|notification)$/.test(String(ev.subtype || ""))) return "progress"; // a background task or sub-agent moved
+      if (/^item\.(?:started|updated|completed)$/.test(String(ev.type || "")) && ev.item && typeof ev.item === "object") return codexItem(ev);
+      if (/^(?:exec_command_|patch_apply_|mcp_tool_call_)/.test(String(ev.msg?.type || ""))) return "progress"; // older Codex
+      return null;
+    },
+  };
+}
+
+/** What a bee (or the next cycle) is told after a watchdog ended its run: why it ended, never a hang that nobody saw. */
+export function hungRunFeedback(res, kept = "") {
+  const last = String(res?.lastTool || "").replace(/\s+/g, " ").replace(/`/g, "'").trim().slice(0, 300);
+  const why = String(res?.error || "it ran too long").replace(/\s+/g, " ");
+  if (res?.stallKind === "deadline") return [
+    `The previous attempt was stopped at a time limit, not because of an error: ${why.slice(0, 300)}.`,
+    last ? `Its last tool call was: \`${last}\`.` : "",
+    "First inspect the changes that attempt already made, keep what is good and go on from there.", kept,
+    "Do the most important part first and split long work into shorter commands. If a command or loop never came back, find the cause before you run it again.",
+  ].filter(Boolean).join(" ");
+  if (res?.stallKind === "no_progress") return [
+    `The previous attempt was stopped because it made no real progress: ${why.slice(0, 400)}.`,
+    last ? `Its last tool call was: \`${last}\`. Do not repeat it unchanged.` : "",
+    "First inspect the changes that attempt already made and keep what is good.", kept,
+    "Then take a different, concrete step: edit a file, run a command that ends by itself, or look something up. Do not repeat the same check and do not only describe the work. If you are blocked, say exactly what is missing and end the run.",
+  ].filter(Boolean).join(" ");
+  return [
+    `The previous attempt was stopped because a command or loop hung: ${why.slice(0, 200)}.`,
+    last ? `Its last tool call was: \`${last}\`. Never run that again unchanged.` : "Never run the same command again unchanged.",
+    "First inspect the changes that attempt already made and keep what is good.", kept,
+    "Then find the cause: check the script or command for an infinite loop or a wait that never ends. Cap every loop with a max-iteration or elapsed-time counter that exits non-zero, and split long work into shorter commands.",
+  ].filter(Boolean).join(" ");
+}
+
+// ---------------------------------------------------------------- what a bee really did (v2.12.2)
+const EDIT_TOOL_RE = /^(?:(?:multi|notebook|apply|search)_)?(?:edit|write|patch|replace)$|^(?:write|create|edit|replace|update|delete|move|rename|insert|append|patch|multi_replace|str_replace|search_replace)_(?:\w+_)?(?:files?|content|text|notebook|editor|patch|cell)$|^(?:file_change|str_replace|search_replace|write_to_file|replace_file_content|multi_replace_file_content|delete)$/;
+const COMMAND_TOOL_RE = /^(?:bash|shell|sh|power_shell|powershell|pwsh|terminal|exec|execute|command|cmd|command_execution|local_shell_call|run_terminal_cmd)$|^(?:run|exec|execute|shell)_(?:\w+_)?(?:command|cmd|shell|terminal|bash|script|tests?|code)$/;
+const WEB_TOOL_RE = /^(?:web|url|google|browser|browse)(?:_|$)|^(?:search|read|view|open|fetch)_(?:the_)?(?:web|url|browser|web_?page|internet)(?:_|$)|^fetch$|_web_search$/;
+const MEDIA_TOOL_RE = /^(?:generate|create|make|render|edit|gen|text_to|image_to)_(?:\w+_)?(?:images?|pictures?|videos?|audio|music|speech|sound|voice)$|^(?:image|video|audio|music|speech)_(?:gen|generate|generation|generation_call|edit|create)$|^(?:imagen|nano_banana|text_to_speech)$/;
+const READ_TOOL_RE = /^(?:read|view|open|list|find|search|grep|rip_?grep|glob|ls|cat|get|codebase|semantic|file)(?:_|$)|_(?:search|read)$/;
+/** Planning and housekeeping tools: a bee can call them forever without doing anything. */
+const NO_WORK_RE = /^(?:todo_?\w*|update_plan|update_todos|think|thinking|reason|tool_search|task_boundary|notify_user|exit_plan_mode|enter_plan_mode|report_\w+|sleep|wait)$/;
+const MEDIA_FILE_RE = /\.(?:png|jpe?g|webp|gif|bmp|tga|exr|svg|mp4|mov|webm|mkv|wav|mp3|ogg|flac|glb|gltf|fbx)$/i;
+/** The local image generator of this app (server/local_image_cli.mjs) is a command, but what it makes is a picture. */
+const MEDIA_COMMAND_RE = /HIVEMIND_IMAGE_CLI|local_image_cli/;
+/** A command that was only started in the background: its first answer is no result yet. */
+const BACKGROUND_RE = /\b(?:running|started|moved|sent) (?:in|to) (?:the )?background\b|\bbackground (?:command|task) id\b|\brunning as (?:task|command)\b/i;
+/** The name a CLI gives such a command: "running in background with ID: bash_1", "Background command ID: 7", "running as task 3". */
+const taskIdOf = (said) => { const at = said.search(BACKGROUND_RE); const m = at < 0 ? null : /\bid\s*[:=]?\s*["'`]?([\w-]+)|\bas (?:task|command)\s+["'`#]?([\w-]+)/i.exec(said.slice(at, at + 300)); return m?.[1] || m?.[2] || ""; };
+const OVER_RE = /<status>\s*(?:completed|failed|killed)|\bstatus["']?\s*[:=]\s*["']?(?:done|completed|failed|exited|killed|error)\b|\bexit(?:ed)?(?:\s+with)?(?:[ _]code)?\s*[:=]?\s*-?\d+/i;
+/** A file of this size that is still being written counts as work in progress; a small edit is over in seconds anyway. */
+const DRAFT_MIN_CHARS = 2000;
+const SEEN_MAX = 20_000;
+
+/** "edit" | "command" | "web" | "media" | "read" | "poll" | "none" | "other" for one tool call. MCP names count by their last part. */
+export function toolKind(name, params = {}) {
+  const n = snake(String(name || "").split("__").pop());
+  if (!n || NO_WORK_RE.test(n) && !commandOf(params)) return "none";
+  if (isPassivePoll(name, params) || isPassivePoll(n, params)) return "poll";
+  if (MEDIA_TOOL_RE.test(n)) return "media";
+  if (EDIT_TOOL_RE.test(n)) return "edit";
+  if (COMMAND_TOOL_RE.test(n)) return MEDIA_COMMAND_RE.test(commandOf(params)) ? "media" : "command";
+  if (WEB_TOOL_RE.test(n)) return "web";
+  return READ_TOOL_RE.test(n) ? "read" : "other";
+}
+
+const sha = (v) => crypto.createHash("sha1").update(typeof v === "string" ? v : JSON.stringify(v ?? null) || "").digest("hex");
+const COUNTS = ["edits", "commandsRun", "advances", "webResearch", "mediaProduced", "filesRead", "otherSteps", "newLines", "repeats", "progressEvents"];
+const many = (n, one, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
+
+/**
+ * v2.12.2 (WRK-24): counts what a bee really did, from the raw events of Claude, Codex, agy, Cursor and Grok Build. Only finished work
+ * with something new in it counts: a changed file, a command or a search whose answer was not seen before, a picture, new
+ * output of a running command. Text, thinking, plans, waiting, a step repeated with the same answer and a refused or failed
+ * edit, read or search never count. A CLI without events (plain text) reports lines through observeText(); there a line it
+ * never printed before is the only sign there is.
+ */
+export function createActivityTracker() {
+  const n = Object.fromEntries(COUNTS.map((k) => [k, 0]));
+  const seen = new Set();
+  const open = new Map(); // call id -> { kind, key, name, params }
+  const background = new Map(); // commands that were started and left running: task id (or call id) -> { named, key }
+  const files = new Set();
+  const editLog = []; // one entry per changed file, so a check can name the files since the last one
+  let draft = null; // the tool input Claude is writing right now: { name, chars, id }
+  let drafts = 0;
+  let auto = 0;
+  const fresh = (sig) => { if (seen.has(sig)) return false; if (seen.size >= SEEN_MAX) seen.clear(); seen.add(sig); return true; };
+  const hit = (k, by = 1) => { n[k] += by; n.progressEvents++; };
+  const pathsOf = (params, name) => {
+    if (Array.isArray(params?.changes)) return params.changes.map((c) => c?.path).filter((p) => typeof p === "string" && p);
+    const p = Object.entries(params || {}).find(([k, v]) => typeof v === "string" && v && FILE_KEYS.has(snake(k)))?.[1];
+    return [p ? plain(p) : String(name || "file")];
+  };
+  /** Digits differ between two equal failures (process ids, ports, line numbers), so they do not make a failure new. */
+  const answer = (output, failed) => fingerprint(failed && output != null ? (typeof output === "string" ? output : JSON.stringify(output)).replace(/\d+/g, "#") : output);
+
+  const begin = (id, name, params = {}) => {
+    const kind = toolKind(name, params);
+    const target = commandOf(params) || plain(params?.CommandId ?? params?.command_id ?? params?.TaskId ?? params?.bash_id ?? params?.task_id ?? params?.shell_id ?? "");
+    const call = { kind, name, params, target, key: `${snake(name)}|${kind === "poll" ? target : sha(params)}` };
+    open.set(id, call);
+    return call;
+  };
+  /** New output of a command that still runs, or of one that is looked at. The first look is only the starting point. */
+  const advance = (call, output) => {
+    const fp = fingerprint(output);
+    if (!fp) return;
+    const first = fresh(`out|${call.key}`);
+    if (fresh(`out|${call.key}|${fp}`) && !(first && call.kind === "poll")) hit("advances");
+  };
+  /** One background command is over. Only that one: the others still run. An id nobody knows can only mean a command that never told its own. */
+  const taskOver = (...ids) => {
+    const known = ids.map((x) => String(x ?? "")).find((x) => x && background.has(x));
+    if (known) { background.delete(known); return; }
+    const nameless = [...background].filter(([, b]) => !b.named);
+    if (nameless.length === 1) background.delete(nameless[0][0]);
+    else if (!ids.some(Boolean) && background.size === 1) background.clear();
+  };
+  const end = (id, output, failed = false) => {
+    const call = open.get(id);
+    if (!call) return;
+    open.delete(id);
+    const { kind, name, params, key } = call;
+    const said = output == null ? "" : typeof output === "string" ? output : JSON.stringify(output);
+    if (kind === "none") return;
+    if (kind === "poll") { advance(call, output); if (OVER_RE.test(said)) taskOver(call.target); return; }
+    if (kind === "command" && !failed && (params?.run_in_background === true || BACKGROUND_RE.test(said))) { const task = taskIdOf(said); background.set(task || id, { named: Boolean(task), key }); }
+    if (failed && kind !== "command") { if (!fresh(`failed|${key}|${answer(output, failed)}`)) n.repeats++; return; } // a failed command may still have tested something; a refused edit changed nothing, and it never hides the good one after it
+    if (!fresh(`done|${key}|${answer(output, failed)}`)) { n.repeats++; return; }
+    if (kind === "edit") {
+      const paths = pathsOf(params, name);
+      for (const p of paths) { const norm = p.replace(/\\/g, "/").toLowerCase(); files.add(norm); editLog.push(norm); }
+      if (paths.some((p) => MEDIA_FILE_RE.test(p))) n.mediaProduced++;
+      hit("edits", paths.length || 1);
+    } else hit({ command: "commandsRun", web: "webResearch", media: "mediaProduced", read: "filesRead", other: "otherSteps" }[kind]);
+  };
+
+  const claude = (ev) => {
+    for (const b of ev.message.content) {
+      if (b?.type === "tool_use") { draft = null; begin(b.id ?? `auto${++auto}`, b.name, b.input || {}); }
+      else if (b?.type === "tool_result") end(b.tool_use_id, b.content ?? "", b.is_error === true);
+    }
+  };
+  /** Claude streams the input of a tool call while it writes it: that is the file itself, not talk about it. */
+  const stream = (e) => {
+    if (e?.type === "content_block_start") draft = e.content_block?.type === "tool_use" && toolKind(e.content_block.name) === "edit" ? { id: ++drafts, chars: 0 } : null;
+    else if (e?.type === "content_block_delta" && draft && typeof e.delta?.partial_json === "string") draft.chars += e.delta.partial_json.length;
+  };
+  const agy = (su) => {
+    const type = String(su.step_type || "");
+    if (type !== "tool" && !/command|edit|write|patch/i.test(type)) return;
+    const id = `agy${su.step_index ?? `auto${++auto}`}`;
+    const params = su.tool_info?.parameters && typeof su.tool_info.parameters === "object" ? su.tool_info.parameters : {};
+    const state = String(su.state || "").toUpperCase(); const output = su.tool_info?.output ?? su.output;
+    if (!open.has(id)) {
+      if (seen.has(`over|${id}`)) return; // the end of a step is sometimes sent twice
+      begin(id, su.tool_name || su.tool_info?.name || type, params);
+    }
+    const call = open.get(id);
+    if (OPEN_STATE_RE.test(state)) { if (call.kind === "command" || call.kind === "poll") advance(call, output); return; }
+    seen.add(`over|${id}`);
+    end(id, output ?? su.tool_info?.error, state !== "DONE");
+  };
+  let codexRun = 0; // a resumed run counts its items from the start again
+  const codex = (ev) => {
+    const it = ev.item;
+    if (!it.type || /^(?:agent_message|reasoning|todo_list|error)$/.test(it.type)) return;
+    const mcp = it.type === "mcp_tool_call"; const id = `codex${it.id ?? ""}`;
+    const params = mcp ? (it.arguments && typeof it.arguments === "object" ? it.arguments : {})
+      : { ...(it.command ? { command: it.command } : {}), ...(Array.isArray(it.changes) ? { changes: it.changes } : {}), ...(it.query ? { query: it.query } : {}) };
+    // An edit names its file, not its text, so two real edits of one file look the same: the number of the item tells them apart.
+    const edit = it.type === "file_change" && it.id != null; const over = `codexedit|${codexRun}|${it.id}`;
+    if (edit && ev.type === "item.completed" && seen.has(over)) return; // the same finished edit, sent twice
+    if (!open.has(id) || ev.type === "item.completed") begin(id, mcp ? it.tool : it.type, params);
+    const call = open.get(id);
+    if (edit) { call.key += `|${codexRun}|${it.id}`; if (ev.type === "item.completed") seen.add(over); }
+    if (ev.type === "item.completed") end(id, mcp ? it.result ?? it.error ?? "" : it.aggregated_output ?? "", it.status === "failed" || it.status === "declined" || Boolean(it.error) || Number(it.exit_code) > 0);
+    else if (call.kind === "command" || call.kind === "poll") advance(call, it.aggregated_output);
+  };
+  /** Older Codex: exec_command_begin / _end, patch_apply_begin / _end, mcp_tool_call_begin / _end. */
+  const codexLegacy = (m) => {
+    const [, what, when] = /^(exec_command|patch_apply|mcp_tool_call)_(begin|end)$/.exec(String(m.type)) || [];
+    if (!what) return;
+    const id = `old${m.call_id ?? what}`;
+    if (when === "begin") begin(id, what === "patch_apply" ? "apply_patch" : what === "exec_command" ? "exec_command" : m.invocation?.tool || "mcp", what === "patch_apply" ? { changes: Object.keys(m.changes || {}).map((path) => ({ path, change: m.changes[path] })) } : what === "exec_command" ? { command: Array.isArray(m.command) ? m.command.join(" ") : m.command || "" } : m.invocation?.arguments || {});
+    else end(id, m.aggregated_output ?? m.stdout ?? m.result ?? "", m.success === false || Number(m.exit_code) > 0);
+  };
+  /** Cursor: { type: "tool_call", subtype: "started" | "completed", call_id, tool_call: { editToolCall: { args, result } } }. */
+  const cursor = (ev) => {
+    const [name, body] = Object.entries(ev.tool_call || {}).find(([, v]) => v && typeof v === "object") || [];
+    if (!name) return;
+    const id = `cur${ev.call_id ?? name}`;
+    if (!open.has(id)) begin(id, body.name || name.replace(/ToolCall$/, ""), body.args && typeof body.args === "object" ? body.args : {});
+    if (ev.subtype === "completed") end(id, body.result ?? "", Boolean(body.result?.error || body.result?.rejected || body.result?.failure));
+  };
+  /**
+   * Grok Build runs several calls side by side, so a new call never ends the ones before it: only their own update does.
+   * A Grok that sends no updates at all shows by its next thought, its text or the end that its calls are over.
+   */
+  const grokOpen = new Set(); let grokUpdates = false;
+  const grokDone = (id, output = "", failed = false) => { grokOpen.delete(id); end(id, output, failed); };
+  const grokMovedOn = () => { if (!grokUpdates) for (const id of [...grokOpen]) grokDone(id); };
+  const grok = (ev) => {
+    const t = grokTool(ev);
+    if (ev.type === "tool_call") {
+      if (!ev.toolCallId) t.id += `auto${++auto}`;
+      begin(t.id, t.name, t.params); grokOpen.add(t.id);
+    } else grokUpdates = true;
+    const call = open.get(t.id);
+    if (!call) return;
+    if (t.over) grokDone(t.id, t.output, t.failed);
+    else if (call.kind === "command" || call.kind === "poll") advance(call, t.output);
+  };
+
+  const snapshot = () => ({
+    ...n, filesEdited: files.size, editedPaths: [...files], editMark: editLog.length,
+    commandOpen: background.size > 0 || [...open.values()].some((c) => c.kind === "command" || c.kind === "media" || (c.kind === "poll" && background.size > 0)),
+    draftId: draft?.id || 0, draftChars: draft?.chars || 0,
+  });
+  return {
+    observe(ev) {
+      if (!ev || typeof ev !== "object") return;
+      if (ev.type === "stream_event") stream(ev.event);
+      else if ((ev.type === "assistant" || ev.type === "user") && Array.isArray(ev.message?.content)) claude(ev);
+      else if (isGrokTool(ev)) grok(ev);
+      else if (ev.type === "tool_call") cursor(ev);
+      else if (grokOpen.size && (ev.type === "text" || ev.type === "thought" || ev.type === "end")) grokMovedOn();
+      else if (ev.type === "system" && ev.subtype === "task_notification") { taskOver(ev.task_id, ev.tool_use_id); if (fresh(`task|${ev.task_id ?? sha(ev)}|${ev.status ?? ""}`)) hit("advances"); }
+      else if (ev.event === "step_update" && ev.step_update && typeof ev.step_update === "object") agy(ev.step_update);
+      else if (ev.type === "thread.started") codexRun++;
+      else if (/^item\.(?:started|updated|completed)$/.test(String(ev.type || "")) && ev.item && typeof ev.item === "object") codex(ev);
+      else if (ev.msg?.type) codexLegacy(ev.msg);
+    },
+    /** One line (or chunk) of a CLI or local model that has no events. */
+    observeText(text) {
+      for (const line of String(text ?? "").split(/\r?\n/)) {
+        const t = line.replace(/\d+/g, "#").replace(/\s+/g, " ").trim();
+        if (t.replace(/[^\p{L}]/gu, "").length < 3) continue;
+        if (fresh(`line|${sha(t)}`)) hit("newLines"); else n.repeats++;
+      }
+    },
+    /** Real work that no event shows, e.g. a picture this app renders for the bee. */
+    noteExternal() { hit("advances"); },
+    snapshot,
+    diffSince(prev = null) {
+      const now = snapshot(); const d = {};
+      for (const k of COUNTS) d[k] = now[k] - (prev?.[k] || 0);
+      d.editedPaths = [...new Set(editLog.slice(prev?.editMark || 0))];
+      d.filesEdited = d.editedPaths.length;
+      d.writing = now.draftChars >= DRAFT_MIN_CHARS && (now.draftId !== prev?.draftId || now.draftChars > prev.draftChars);
+      d.commandOpen = now.commandOpen;
+      d.madeRealProgress = d.progressEvents > 0 || d.writing;
+      d.summary = summarize(d);
+      return d;
+    },
+  };
+}
+
+/** "edited 3 files, ran 4 commands"; "nothing new" when nothing counted. */
+function summarize(d) {
+  return [
+    d.filesEdited && `edited ${many(d.filesEdited, "file")}`,
+    d.writing && "is writing a large file",
+    d.commandsRun && `ran ${many(d.commandsRun, "command")}`,
+    d.advances && `got new results from running work ${many(d.advances, "time")}`,
+    d.mediaProduced && `made ${many(d.mediaProduced, "picture or media file", "pictures or media files")}`,
+    d.webResearch && `looked up ${many(d.webResearch, "web page or search", "web pages or searches")}`,
+    d.filesRead && `read or searched files ${many(d.filesRead, "time")}`,
+    d.otherSteps && `used other tools ${many(d.otherSteps, "time")}`,
+    d.newLines && `wrote ${many(d.newLines, "new line")}`,
+  ].filter(Boolean).join(", ") || "nothing new";
+}
+
+/** This many checks in a row without real work end a run. */
+export const STALLED_CHECKS = 2;
+/** So often in a row a silent command may pass on "the PC is still busy with it" alone: an hour, like the silence watchdog. */
+export const MAX_BUSY_CHECKS = 6;
+
+/**
+ * v2.12.2 (WRK-24): the regular look at a bee. check({ elapsedMs, busy }) compares the tracker with the last check and says
+ * "active", "quiet" (first check without real work) or "stalled" (the second in a row), each with one plain sentence.
+ * busy = the processes of the run use CPU or disk; that only helps while a command is really open. needsProbe() says when
+ * that has to be measured at all. Pure: no timer and no process, so a test can play through hours at once.
+ */
+export function createActivityMonitor({ tracker, lastTool = () => null } = {}) {
+  let prev = tracker.snapshot(); let workedAt = 0; let empty = 0; let busyOnly = 0; let since = prev;
+  return {
+    needsProbe() { const d = tracker.diffSince(prev); return !d.madeRealProgress && d.commandOpen && busyOnly < MAX_BUSY_CHECKS; },
+    total: () => { const d = tracker.diffSince(null); return d.madeRealProgress ? d.summary : ""; },
+    check({ elapsedMs, busy = false } = {}) {
+      const d = tracker.diffSince(prev); const at = formatRunDuration(elapsedMs);
+      const out = (verdict, text, more = {}) => ({ verdict, active: verdict === "active", elapsedMs, summary: d.summary, madeRealProgress: d.madeRealProgress, text, ...more });
+      prev = tracker.snapshot();
+      if (d.madeRealProgress) {
+        workedAt = elapsedMs; empty = 0; busyOnly = 0; since = prev;
+        return out("active", `Activity check (${at}): active — ${d.summary}; continuing.`);
+      }
+      if (busy && d.commandOpen && busyOnly < MAX_BUSY_CHECKS) {
+        busyOnly++; empty = 0;
+        return out("active", `Activity check (${at}): active — a long command is still working on this PC; continuing.`);
+      }
+      if (++empty < STALLED_CHECKS) return out("quiet", `Activity check (${at}): no file changes, new command results or searches since the last check; it is stopped if the next check finds none either.`);
+      const all = tracker.diffSince(since); const last = lastTool();
+      const facts = ["0 file edits", "0 advancing commands", all.repeats && `${many(all.repeats, "repeated step")} with the same result`].filter(Boolean).join(", ");
+      const error = `stalled: no real progress over ${formatRunDuration(elapsedMs - workedAt)} (${facts})${last ? `; last tool: ${String(last).slice(0, 160)}` : ""}`;
+      return out("stalled", `Activity check (${at}): stopped — ${error.replace(/^stalled: /, "")}.`, { error });
+    },
+  };
+}

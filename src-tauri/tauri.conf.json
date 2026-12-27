@@ -1,0 +1,61 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Royal-Swarm Desktop Studio",
+  "mainBinaryName": "royal-swarm-desktop-studio",
+  "version": "1.0.0",
+  "identifier": "com.arjayowns90.royalswarm.desktop",
+  "build": {
+    "frontendDist": "../web",
+    "beforeBuildCommand": "node scripts/run_guards.mjs"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "splash",
+        "title": "Royal-Swarm Desktop Studio",
+        "url": "splash.html",
+        "width": 1240,
+        "height": 860,
+        "center": true,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "resizable": false,
+        "shadow": false,
+        "visible": true,
+        "create": false,
+        "skipTaskbar": false,
+        "focus": true,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
+      },
+      {
+        "label": "main",
+        "title": "Royal-Swarm Desktop Studio",
+        "url": "index.html",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1080,
+        "minHeight": 680,
+        "center": true,
+        "decorations": false,
+        "visible": false,
+        "create": false,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost ws://127.0.0.1:* ws://localhost:* wss: https://api.openai.com; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "Rob (arjayowns90)",
+    "copyright": "Copyright (c) 2026 Rob (arjayowns90). GPL-3.0-only.",
+    "license": "GPL-3.0-only",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico", "icons/icon.png"],
+    "resources": { "../server/": "server/", "../web/": "web/", "../package.json": "package.json", "../LICENSE": "LICENSE", "../THIRD_PARTY_LICENSES.md": "THIRD_PARTY_LICENSES.md" },
+    "windows": { "nsis": { "template": "./nsis/installer.nsi", "installerHooks": "./nsis/hooks.nsh" } }
+  }
+}

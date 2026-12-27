@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws://127.0.0.1:* ws://localhost:* wss: https://api.openai.com; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Royal-Swarm Desktop Studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22%3E%3Cellipse cx=%2212%22 cy=%2213%22 rx=%228%22 ry=%226.5%22 fill=%22%23f5b942%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body data-style="minimal" data-palette="obsidian" data-tab="chat">
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-bee" viewBox="0 0 24 24"><ellipse cx="7.5" cy="6.5" rx="4" ry="2.6" transform="rotate(-25 7.5 6.5)" fill="currentColor" opacity=".45"/><ellipse cx="15.5" cy="6" rx="3.6" ry="2.3" transform="rotate(20 15.5 6)" fill="currentColor" opacity=".45"/><ellipse cx="12" cy="14" rx="7" ry="5.6" fill="#f5b942"/><path d="M9 8.7v10.6M13 8.5v11" stroke="#1b1407" stroke-width="2"/><circle cx="17.2" cy="12.6" r="1" fill="#1b1407"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+    <symbol id="i-listcheck" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m4 7 2 2 3.5-3.5M12 7h8M4 13l2 2 3.5-3.5M12 13h8M4 19h2M12 19h8"/></g></symbol>
+    <symbol id="i-diff" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10M18 9c0 5-6 4-11 8"/></g></symbol>
+    <symbol id="i-term" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></g></symbol>
+    <symbol id="i-graph" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="10" cy="18" r="2.5"/><path d="M8.3 7l7.4.8M7 8.3l2.2 7.4M16.4 10l-4.8 6"/></g></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.4 3.6 5.2 3.6 8.5s-1.2 6.1-3.6 8.5c-2.4-2.4-3.6-5.2-3.6-8.5s1.2-6.1 3.6-8.5z"/></g></symbol>
+    <symbol id="i-calcheck" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 9.5h17M8 3v4M16 3v4"/><path d="m9 14.5 2 2 4-4"/></g></symbol>
+    <symbol id="i-game" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M7 8h10a4 4 0 0 1 4 4v1a3 3 0 0 1-5.4 1.8L14.5 14h-5l-1.1 1.8A3 3 0 0 1 3 13v-1a4 4 0 0 1 4-4z"/><path d="M8 10.5v3M6.5 12h3"/><circle cx="16" cy="11" r=".6" fill="currentColor"/><circle cx="17.5" cy="13" r=".6" fill="currentColor"/></g></symbol>
+    <symbol id="i-snow" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M12 3v18M4.2 7.5l15.6 9M4.2 16.5l15.6-9M9.5 4.5 12 6l2.5-1.5M9.5 19.5 12 18l2.5 1.5"/></g></symbol>
+    <symbol id="i-gauge" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4.5 17a8.5 8.5 0 1 1 15 0"/><path d="M12 13l4-4"/><circle cx="12" cy="13" r="1.3" fill="currentColor"/></g></symbol>
+    <symbol id="i-sync" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20v-4h-4"/></g></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.3-5.7L20 8.5M20 4v4.5h-4.5"/></g></symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></g></symbol>
+    <symbol id="i-puzzle" viewBox="0 0 24 24"><path d="M9 4.5a2 2 0 0 1 4 0V6h4a1 1 0 0 1 1 1v4h-1.5a2 2 0 0 0 0 4H18v4a1 1 0 0 1-1 1h-4v-1.5a2 2 0 0 0-4 0V20H5a1 1 0 0 1-1-1v-4h1.5a2 2 0 0 0 0-4H4V7a1 1 0 0 1 1-1h4z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M5.5 18.5l1.7-1.7M16.8 7.2l1.7-1.7" stroke-linecap="round"/></g></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L9.7 17.2a1.7 1.7 0 0 1-2.4-2.4L15 7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 4-7 3-11 7"/></g></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2.5-6.5z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/><circle cx="12" cy="15.5" r="1.2" fill="currentColor"/></g></symbol>
+    <symbol id="i-unlock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 7.6-1.7"/><circle cx="12" cy="15.5" r="1.2" fill="currentColor"/></g></symbol>
+    <symbol id="i-layout" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M9 12h12"/></g></symbol>
+    <symbol id="i-redock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-8 8"/><path d="M11 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-5"/></g></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><g fill="currentColor"><rect x="6.5" y="5" width="4" height="14" rx="1"/><rect x="13.5" y="5" width="4" height="14" rx="1"/></g></symbol>
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13.5 2.5 5 13.5h6l-1 8 8.5-11h-6z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></symbol>
+    <symbol id="i-normal" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="8"/><path d="M8 12h8"/></g></symbol>
+    <symbol id="i-wind" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h10a2.5 2.5 0 1 0-2.5-2.5M4 12h14a2.5 2.5 0 1 1-2.5 2.5M4 16h7"/></g></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></symbol>
+    <symbol id="i-slash" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M14 8l-4 8"/></g></symbol>
+    <symbol id="i-question" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.4a2.6 2.6 0 0 1 5 .8c0 1.6-2.5 1.9-2.5 3.4"/><circle cx="12" cy="17.2" r=".8" fill="currentColor" stroke="none"/></g></symbol>
+    <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-chev-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-chev-up" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-sketch" viewBox="0 0 24 24"><path d="M4 20h4l10.5-10.5a1.5 1.5 0 0 0 0-2.1l-1.9-1.9a1.5 1.5 0 0 0-2.1 0L4 16v4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M13 7l4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+    <symbol id="i-film" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M7.5 5v14M16.5 5v14M3 9.7h4.5M3 14.3h4.5M16.5 9.7H21M16.5 14.3H21" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></symbol>
+  </defs>
+</svg>
+
+<!-- v1.2.9: no reveal cover in this page any more. The desktop shell assembles a 1:1 capture of this window as a honeycomb
+     jigsaw in the separate transparent reveal.html window, then uncloaks this one underneath (see web/reveal.js). -->
+<!-- v1.2.3 Wave 2: zero-flash theme (reads the #hmdBootstrap JSON the server injects right after <body>) -->
+<script src="/boot_theme.js"></script>
+<div class="app-bg" id="appBg" aria-hidden="true"></div>
+<div class="app-root" id="appRoot">
+<!-- Frameless title bar: ONLY the brand text and the empty .tb-drag spacers are drag regions, so no button (tabs, icons,
+     — □ ×) is ever inside a data-tauri-drag-region and every click reaches its button. -->
+<header class="topbar">
+  <div class="tb-left">
+    <svg class="logo"><use href="#i-bee"/></svg>
+    <span class="brand" data-tauri-drag-region>Royal-Swarm</span>
+    <span class="popout-title" id="popoutTitle" data-tauri-drag-region hidden></span>
+    <button class="proj-pill" id="projPill" data-tip="Switch project"><span id="projPillName">—</span> <span class="caret">▾</span></button>
+    <div class="menu" id="projMenu" hidden></div>
+    <div class="tb-drag" data-tauri-drag-region aria-hidden="true"></div>
+  </div>
+  <nav class="tabs" id="tabs" role="tablist" data-reorder-bar>
+    <button class="tab" data-tab="chat" data-tip="Chat — talk to Queen Bee directly"><svg><use href="#i-chat"/></svg><span class="lbl">Chat</span></button>
+    <button class="tab" data-tab="plan" data-tip="Plan — view, tick &amp; edit planned.md waves live"><svg><use href="#i-listcheck"/></svg><span class="lbl">Plan</span><span class="badge" id="planBadge" hidden>0</span></button>
+    <button class="tab" data-tab="diffs" data-tip="Diffs — live git changes for this project"><svg><use href="#i-diff"/></svg><span class="lbl">Diffs</span><span class="badge" id="diffBadge" hidden>0</span></button>
+    <button class="tab" data-tab="terminal" data-tip="CLI Terminal — raw interactive CLI sessions"><svg><use href="#i-term"/></svg><span class="lbl">CLI Terminal</span></button>
+    <button class="tab" data-tab="browser" data-tip="Browser — built-in interactive web browser for you &amp; all AI models"><svg><use href="#i-globe"/></svg><span class="lbl">Browser</span></button>
+    <button class="tab" data-tab="board" data-tip="Studio — your project's hive: departments, Kanban, worker graph &amp; Council"><svg><use href="#i-graph"/></svg><span class="lbl">Studio</span></button>
+    <button class="tab" data-tab="arcade" data-tip="Arcade — Flappy Bee, Hive Pinball, Brick Breaker, Swarm Invaders, Honey Slice &amp; more"><svg><use href="#i-game"/></svg><span class="lbl">Arcade</span></button>
+    <button class="tab" data-tab="scheduled" data-tip="Scheduled — recurring &amp; one-shot automated tasks"><svg><use href="#i-calcheck"/></svg><span class="lbl">Scheduled</span></button>
+    <button class="tab" data-tab="sketch" data-tip="Sketchpad — draw quick mockups or notes and attach them to chat"><svg><use href="#i-sketch"/></svg><span class="lbl">Sketchpad</span></button>
+    <button class="tab" data-tab="media" data-tip="Media — storyboards, shot prompts, a reel editor &amp; your own image and video tools"><svg><use href="#i-film"/></svg><span class="lbl">Media</span></button>
+  </nav>
+  <div class="tb-right">
+    <div class="tb-drag" data-tauri-drag-region aria-hidden="true"></div>
+    <div class="tb-notices" id="tbNotices" aria-live="polite"></div>
+    <button type="button" class="update-pill" id="updatePill" hidden data-tip="A newer version is ready — one click downloads it, installs it and restarts Royal-Swarm"></button>
+    <button class="ico season-btn" id="btnSeason" data-season="off" data-tip="Seasons: Off — click for Winter (snow, plow &amp; winter critters)"><span class="sico" aria-hidden="true">❄</span><span class="lbl">Off</span></button>
+    <button class="ico" id="btnLock" data-tip="Lock Layout — prevent accidental panel drags &amp; splitter moves"><svg><use href="#i-unlock"/></svg><span class="lbl">Unlocked</span></button>
+    <button class="ico" id="btnLayout" data-tip="Layout profiles — switch, save, import / export, re-open panels"><svg><use href="#i-layout"/></svg><span class="lbl">Layout</span></button>
+    <div class="menu layout-menu" id="layoutMenu" hidden></div>
+    <button class="ico" id="btnMetrics" data-tip="System Metrics — CPU / GPU / VRAM / RAM panel"><svg><use href="#i-gauge"/></svg><span class="lbl">Metrics</span></button>
+    <button class="ico" id="btnSync" data-tip="Sync Antigravity — share protocol &amp; board with Antigravity"><svg><use href="#i-sync"/></svg><span class="lbl">Sync</span></button>
+    <button class="ico" id="btnRefresh" data-tip="Refresh — re-read live usage &amp; limits"><svg><use href="#i-refresh"/></svg><span class="lbl">Refresh</span></button>
+    <button class="ico" id="btnVoice" data-tip="GPT Voice — click for hands-free talk (auto-mutes after silence), or hold Space while the chat box is empty"><svg><use href="#i-mic"/></svg><span class="lbl">Voice</span></button>
+    <button class="ico" id="btnExtensions" data-tip="Plugins, Skills, MCP &amp; Cross-CLI Bridges"><svg><use href="#i-puzzle"/></svg><span class="lbl">Extensions</span></button>
+    <button class="ico" id="btnSettings" data-tip="Settings — style, customizer, layout profiles, safety guards, voice"><svg><use href="#i-gear"/></svg><span class="lbl">Settings</span></button>
+    <button class="ico" id="btnRedock" data-tip="Re-dock this panel into the main window" hidden><svg><use href="#i-redock"/></svg><span class="lbl">Re-dock</span></button>
+    <div class="winctl" id="winctl" hidden>
+      <button data-win="min" aria-label="Minimize">—</button><button data-win="max" aria-label="Maximize">□</button><button data-win="close" class="x" aria-label="Close">×</button>
+    </div>
+  </div>
+</header>
+
+<section class="kpis" id="kpis" aria-label="Key figures"></section>
+
+<div class="dock-wrap">
+  <div class="dock-root" id="dock" aria-label="Dockable panels"></div>
+  <div class="silk" id="silk" aria-hidden="true"></div>
+</div>
+</div>
+
+<!-- Every dockable panel lives here while it is not shown; the FlexLayout engine (flex_dock.js) moves the elements
+     into panes, so their state and listeners survive any drag / drop / profile switch. -->
+<div class="panel-store" id="panelStore" hidden>
+  <!-- v1.2.18: ONE merged "Projects & Threads" panel (the old separate Projects panel folded into it) -->
+  <div class="dpanel" data-panel="threads" data-tone="side">
+    <!-- v1.3.0: compact Chats | Files toggle (Chats is 100% default and unchanged) -->
+    <div class="sb-mode-seg" id="sbModeSeg" role="tablist" aria-label="Sidebar view">
+      <button type="button" role="tab" class="on" data-sb-mode="chats" aria-selected="true">Chats</button>
+      <button type="button" role="tab" data-sb-mode="files" aria-selected="false">Files</button>
+    </div>
+    <!-- v1.2.7: pinned top row (never scrolls away with the thread list) -->
+    <div class="sb-top" id="threadTop"><button type="button" class="sb-new" id="addThread" data-tip="Start a new chat thread"><span class="pl" aria-hidden="true">+</span><span class="lbl">New chat</span></button><button type="button" class="sb-import sb-addproj" id="addProject" data-tip="New project" aria-label="New project"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.75 4.25a1 1 0 0 1 1-1h3.2l1.4 1.5h5.9a1 1 0 0 1 1 1v6.5a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M8 7v4M6 9h4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg></button><button type="button" class="sb-import sb-wizard" id="openWizard" data-tip="Guided Project Creator — step-by-step wizard with concept art" aria-label="Guided Project Creator">✨</button><button type="button" class="sb-import" id="importThreads" data-tip="Import chats from CLIs" aria-label="Import chats from CLIs">↓</button></div>
+    <ul class="sb-list" id="threadList"></ul>
+    <div class="file-exp" id="fileExplorer" hidden></div>
+  </div>
+  <div class="dpanel" data-panel="metrics" data-tone="side">
+    <div id="metricsWidget" class="metrics" hidden></div>
+    <div class="metrics-off" id="metricsOff"><span>System metrics are off.</span><button class="btn sm" id="metricsOn">Enable</button></div>
+  </div>
+  <!-- CHAT -->
+  <section class="dpanel fill view" data-panel="chat" id="view-chat">
+    <!-- v1.2.1: first-launch bar for the CLIs picked on the installer's "Select Installed AI CLIs" page -->
+    <div class="setup-bar" id="setupBar" role="status" hidden></div>
+    <!-- v1.2.30: slim centered title header (active thread title + source / project tag) -->
+    <div class="chat-head" id="chatHead" aria-live="polite"><div class="ch-inner"><span class="ch-title" id="chatHeadTitle">New chat</span><span class="ch-tag" id="chatHeadTag" hidden></span></div><button type="button" class="ch-find-btn" id="btnChatFind" aria-label="Find in chat (Ctrl+F)" data-tip="Find in chat (Ctrl+F)"><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg></button></div>
+    <!-- v1.3.0: floating in-thread Ctrl+F search bar -->
+    <div class="chat-find" id="chatFind" role="search" aria-label="Find in chat" hidden>
+      <input type="search" data-cf-input placeholder="Find in chat…" aria-label="Search messages in this thread">
+      <span class="cf-count" data-cf-count></span>
+      <button type="button" data-cf-prev aria-label="Previous match (Shift+Enter)" data-tip="Previous (Shift+Enter)" disabled>▲</button>
+      <button type="button" data-cf-next aria-label="Next match (Enter)" data-tip="Next (Enter)" disabled>▼</button>
+      <button type="button" data-cf-close aria-label="Close find bar (Esc)" data-tip="Close (Esc)">×</button>
+    </div>
+    <div class="chat-scroll" id="chatScroll"><div class="chat" id="chatList"></div></div>
+    <!-- v1.2.2 Side Preview Panel: images referenced in chat (zoom / fit, Explorer, default app) or a second thread
+         ("Split into side pane"), docked on the right of the chat; drag its left edge to resize, × or Esc to close. -->
+    <aside class="side-preview" id="sidePreview" aria-label="Side preview" hidden>
+      <div class="sp-grip" id="spGrip" role="separator" aria-orientation="vertical" aria-label="Resize the side panel" data-tip="Drag to resize · double-click to reset"></div>
+      <div class="sp-head"><div class="sp-names"><span class="sp-title" id="spTitle"></span><span class="sp-meta" id="spMeta"></span></div><div class="sp-tools" id="spTools"></div><button type="button" class="sp-x" data-sp="close" aria-label="Close the side panel" data-tip="Close (Esc)">×</button></div>
+      <div class="sp-body" id="spBody"></div>
+    </aside>
+    <div class="composer-wrap" id="composerWrap">
+      <div class="slash-pop" id="slashPop" hidden></div>
+      <!-- v1.2.1: the Commands strip attaches HERE (one slim row right above the chat box) while its dock stack sits
+           directly above Chat. Drag its empty space to dock it anywhere else; drop it back on Chat to re-attach. -->
+      <div class="cmd-dock" id="cmdDock" data-drag-space="commands" data-tip="Drag empty space to dock Commands anywhere (drop it on Chat to re-attach)" hidden>
+        <div class="cmd-slot" id="cmdSlot"></div>
+        <button type="button" class="cmd-pop" data-popout="commands" data-tip="Pop out Commands into its own window" aria-label="Pop out Commands">↗</button>
+        <button type="button" class="cmd-redock" data-redock="commands">↗ Commands popped out — click to re-dock</button>
+      </div>
+      <section id="composerMenu" class="composer-menu" aria-label="Composer actions" hidden></section>
+      <!-- v1.2.2 Context popover (opened from the Context % pill in the composer controls) -->
+      <section id="contextPop" class="context-pop" role="dialog" aria-label="Context" hidden></section>
+      <!-- v1.2.2 Draft-to-notes.md relay: "Hand off notes.md to Queen" while notes.md has pending entries -->
+      <div class="handoff-bar" id="handoffBar" hidden></div>
+      <div id="modeRow" class="attach-row" hidden></div>
+      <div class="attach-row" id="attachRow" hidden></div>
+      <!-- v1.2.18 Wave 4: Smart Capability Routing - "which model?" card when several models fit (Esc cancels) -->
+      <div class="cap-pick-row" id="capPick" aria-live="polite" hidden></div>
+      <!-- v2.4 Wave C1: /batch Preview card (planned sub-tasks + providers; Run Batch / Cancel before anything dispatches) -->
+      <div class="batch-card-row" id="batchCard" aria-live="polite" hidden></div>
+      <!-- v1.2.5: messages sent while Queen Bee is busy wait here (Send now / steer, Cancel) -->
+      <div class="queue-row" id="queueRow" aria-live="polite" hidden></div>
+      <!-- Unobtrusive live auto-correct undo hint (auto-hides after a few seconds) -->
+      <div class="spell-undo-row" id="spellUndo" role="status" aria-live="polite" hidden></div>
+      <!-- Docked Queen Bee question panel (one question at a time, same width as the chat box) -->
+      <div class="choice-dock" id="choiceDock" hidden></div>
+      <!-- v2.12.0 Fresh Start: one quiet, dismissible line when the idle chat got long -->
+      <div class="fresh-nudge" id="freshNudge" role="status" hidden></div>
+      <!-- v2.4.1 "Watch Agent": shown while an agent drives a background agent-… Browser tab on this thread -->
+      <div class="watch-agent-row" id="watchAgentRow" aria-live="polite" hidden></div>
+      <div class="composer-resize" id="composerResize" role="separator" aria-orientation="horizontal" aria-label="Resize the chat box" data-tip="Drag to resize the chat box · double-click to reset"></div>
+      <div class="composer" id="composerBox" data-voice="off">
+        <button type="button" id="btnComposerAdd" aria-label="Add Context &amp; Actions" aria-haspopup="dialog"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+        <textarea id="composer" rows="1" spellcheck="false" data-hmd-spell placeholder="Message Queen Bee or type /g /o /a /f /n..."></textarea>
+        <!-- v1.2.19: Tab-to-accept next-prompt suggestion (positioned over the empty chat box; never takes clicks) -->
+        <div class="composer-ghost" id="composerGhost" aria-hidden="true" hidden><span class="cg-text"></span><kbd class="cg-kbd">Tab</kbd></div>
+        <div class="composer-tools">
+          <div class="composer-pills">
+            <div class="composer-pills-track">
+              <button type="button" class="composer-pill" id="btnModel" aria-haspopup="dialog" aria-expanded="false" aria-label="Model and effort"></button>
+              <button type="button" class="composer-pill" id="btnPermissions" aria-haspopup="dialog" aria-expanded="false" aria-label="Conversation permissions"></button>
+              <button type="button" class="composer-pill ctx-pill" id="btnContext" data-level="ok" aria-haspopup="dialog" aria-expanded="false" aria-label="Context window usage" data-tip="Context window usage &amp; auto-compact"></button>
+            </div>
+          </div>
+          <button class="ico sm dictate-btn" id="btnDictate" type="button" aria-label="Dictate into chat box" aria-pressed="false" data-tip="Dictate into chat box (uses your Dictation Engine · click again to stop)"><svg class="db-ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 5.5v5M5.5 3.5v9M8 2v12M10.5 4.5v7M13 6v4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg><span class="db-spin" aria-hidden="true"></span></button>
+          <button class="ico sm" id="btnChatVoice" type="button" aria-pressed="false" data-tip="Voice — talk to Queen Bee (or hold Space while the chat box is empty)"><svg><use href="#i-mic"/></svg></button>
+          <!-- v1.2.15: Stop this thread (Queen / Direct reply + its bees); shown only while the open thread is busy -->
+          <button class="ico sm composer-stop" id="btnStop" type="button" aria-label="Stop this chat" data-tip="Stop — Queen Bee, the Direct reply and this chat's bees (queued messages wait)" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor"/></svg></button>
+          <button class="ico sm" id="btnSend" aria-label="Send" data-tip="Send (Enter) · Alt+Enter sends right away while busy"><svg><use href="#i-send"/></svg></button>
+        </div>
+        <!-- Discord-style inline voice bar: replaces the chat box in the same slot while voice is active -->
+        <div class="voice-bar" id="voiceBar" data-state="ready" role="status" aria-live="polite" hidden>
+          <span class="vb-ico" aria-hidden="true"><svg><use href="#i-mic"/></svg></span>
+          <span class="vb-state" id="voiceState">Ready</span>
+          <span class="vb-time" id="voiceTimer">0:00</span>
+          <span class="vb-wave" aria-hidden="true"></span>
+          <span class="vb-text" id="voiceText">Hold Space · GPT Voice</span>
+          <button class="vb-btn" id="voiceMute" type="button" aria-label="Mute spoken replies">🔊</button>
+          <button class="vb-btn" id="voiceGear" type="button" aria-label="Voice settings" data-tip="Voice settings">⚙</button>
+          <button class="vb-btn vb-close" id="voiceClose" type="button" aria-label="Stop voice and return to the chat box" data-tip="Stop voice · back to typing">×</button>
+        </div>
+        <input type="file" id="fileInput" accept="image/png,image/jpeg,image/gif,image/webp,text/*,.md,.json,.log,.js,.mjs,.ts,.tsx,.jsx,.py,.rs,.cpp,.h,.c,.go,.yml,.yaml,.toml,.sh,.ps1,.css,.html,.xml,.sql,.csv,.java,.rb,.cs,.swift,.kt,.ini,.diff" multiple hidden>
+      </div>
+    </div>
+  </section>
+  <!-- DIFFS -->
+  <section class="dpanel fill view" data-panel="diffs" id="view-diffs">
+    <!-- v1.2.5 Wave 3: view modes + Git Actions (nothing is ever committed / pushed / opened without a click + confirm) -->
+    <div class="diff-toolbar">
+      <div class="seg diff-mode" id="diffMode" role="tablist" aria-label="Diff view mode">
+        <button type="button" class="on" data-mode="uncommitted" data-tip="Uncommitted changes vs HEAD, including untracked files">Uncommitted</button>
+        <button type="button" data-mode="turn" data-tip="What changed in the latest assistant turn (checkpoint diff)">This Turn</button>
+        <button type="button" data-mode="branch" data-tip="Everything this branch adds on top of main (git diff main...HEAD)">Branch vs Main</button>
+      </div>
+      <div class="git-actions" id="gitActions" role="toolbar" aria-label="Git actions">
+        <button type="button" class="btn ghost sm" id="gitActCommit" data-tip="Commit — opens an inline commit form (never automatic)">✓ <span class="lbl">Commit</span></button>
+        <button type="button" class="btn ghost sm" id="gitActPush" data-tip="Push the current branch (git push -u origin &lt;branch&gt;, never --force)">⇡ <span class="lbl">Push</span> <span class="git-branch" id="gitActBranch"></span></button>
+        <button type="button" class="btn ghost sm" id="gitActOpenPr" data-tip="Open a pull request (gh pr create, or the GitHub compare page in your browser)">⤴ <span class="lbl">Open PR</span></button>
+      </div>
+    </div>
+    <div class="git-act-bar" id="gitActBar" hidden></div>
+    <div class="diffs">
+      <div class="diff-files">
+        <div class="pane-head"><button type="button" class="gitind" id="gitInd" data-tip="Refresh"><svg><use href="#i-branch"/></svg><span id="gitText">no git</span></button><span id="diffBranch"></span><label class="chk" data-tip="Show staged changes instead of unstaged"><input type="checkbox" id="diffStaged"><span class="lbl">staged</span></label><button class="btn ghost sm" id="diffRefresh" aria-label="Refresh" data-tip="Refresh the changed-file list"><svg><use href="#i-refresh"/></svg><span class="lbl">Refresh</span></button></div>
+        <ul id="diffFileList" class="file-list"></ul>
+        <div class="diff-wts" id="diffWorktrees" hidden></div>
+      </div>
+      <div class="diff-view"><pre id="diffPre" class="diff-pre"><span class="muted">Select a file to view its diff.</span></pre></div>
+    </div>
+  </section>
+  <!-- TERMINAL -->
+  <section class="dpanel fill view" data-panel="terminal" id="view-terminal">
+    <div class="term">
+      <div class="term-bar"><div class="pills" id="termPills"></div><span class="term-status" id="termStatus">idle</span><button class="btn danger sm" id="termStop" disabled data-tip="Stop the running CLI session"><svg><use href="#i-stop"/></svg><span class="lbl">Stop</span></button></div>
+      <pre class="term-out" id="termOut"></pre>
+      <form class="term-in" id="termForm"><span class="prompt">›</span><input id="termInput" autocomplete="off" spellcheck="false" placeholder="Start a session above, then type a command and press Enter" disabled></form>
+    </div>
+  </section>
+  <!-- STUDIO (data-panel="board" kept so saved layouts still match) -->
+  <!-- v1.2.24 DOCKABLE PLANNED.MD CHECKLIST (web/plan_panel.js) -->
+  <section class="dpanel fill view" data-panel="plan" id="view-plan"></section>
+  <!-- v1.2.22 BUILT-IN BROWSER (web/browser_panel.js) -->
+  <section class="dpanel fill view" data-panel="browser" id="view-browser"></section>
+  <section class="dpanel fill view" data-panel="board" id="view-board"></section>
+  <!-- ARCADE -->
+  <section class="dpanel fill view" data-panel="arcade" id="view-arcade"></section>
+  <section class="dpanel fill view" data-panel="scheduled" id="view-scheduled"></section>
+  <section class="dpanel fill view" data-panel="sketch" id="view-sketch"></section>
+  <!-- v2.11.0 MEDIA STUDIO (web/media_studio.js, loaded on first open only) -->
+  <section class="dpanel fill view" data-panel="media" id="view-media"></section>
+  <!-- DASHBOARD -->
+  <div class="dpanel" data-panel="charts">
+    <!-- v1.2 Live Usage: Expanded (stacked full-width bars) / Minimal (single pill tracks with markers + pace needles).
+         Every bar, marker and pace tick shows the instant .u-tip pill on hover and highlights its provider. -->
+    <div class="usage" id="usage" data-mode="expanded">
+      <!-- v1.2.1: chips + toggle ride inline on the pane's single slimline "LIVE USAGE" header (moved there by the dock) -->
+      <div class="u-head" id="uHead">
+        <span class="u-chips" id="uChips"></span>
+        <button type="button" class="btn ghost sm u-toggle" id="uToggle" data-tip="Switch to the Minimal view"><span class="u-tg-ico" aria-hidden="true">▴</span><span class="lbl">Minimal</span></button>
+      </div>
+      <div class="u-exp" id="uExp">
+        <div class="card chart-card">
+          <div class="dh"><span>LIVE WEEKLY (DAY 1–7)</span><span class="legend" id="wkLegend"></span></div>
+          <div class="hbars" id="wkChart"></div>
+        </div>
+        <div class="card chart-card">
+          <div class="dh"><span>LIVE 5-HOUR LIMIT (1H–5H)</span><span class="legend" id="fhLegend"></span></div>
+          <div class="hbars" id="fhChart"></div>
+        </div>
+      </div>
+      <div class="u-min" id="uMin">
+        <div class="u-group"><div class="u-lbl"><span>LIVE WEEKLY</span><span class="muted">vs pace</span></div><div class="u-track" id="uTrackWk"></div></div>
+        <div class="u-group"><div class="u-lbl"><span>LIVE 5-HOUR</span><span class="muted">vs pace</span></div><div class="u-track slim" id="uTrackFh"></div></div>
+        <div class="u-status" id="uStatus"></div>
+      </div>
+      <div class="u-tip" id="uTip" role="tooltip" hidden></div>
+    </div>
+  </div>
+  <div class="dpanel" data-panel="models">
+    <div class="card">
+      <div class="dh"><span>LIVE READS</span><span class="muted">Drag left ↔ right for priority</span><button type="button" class="models-refresh" id="btnModelsRefresh" data-models-refresh aria-label="Update models" data-tip="Update Models — check your CLIs, local servers &amp; the GitHub model catalog for new models"><svg aria-hidden="true"><use href="#i-refresh"/></svg><span class="mr-lbl">Models</span></button></div>
+      <div class="models" id="models"></div>
+      <!-- v2.8.4 (HST-12): Nano Banana's own cooldown + the local GPU generator (web/tool_cooldowns.js); not a model quota -->
+      <div class="tcool" id="toolCooldowns" role="group" aria-label="Image tools" hidden></div>
+    </div>
+  </div>
+  <div class="dpanel" data-panel="protocol">
+    <div class="card proto">
+      <div class="proto-row">
+        <button class="btn go" id="btnStartPause" data-tip="Resume work (protocol Normal)"><svg><use href="#i-play"/></svg><span class="lbl">Start</span></button>
+        <div class="seg" id="protoSeg">
+          <button data-p="full_tilt" data-tip="Full Tilt — run workers in parallel up to the safety cap"><svg><use href="#i-bolt"/></svg><span class="lbl">Full Tilt</span></button><button data-p="normal" data-tip="Normal — standard pacing"><svg><use href="#i-normal"/></svg><span class="lbl">Normal</span></button><button data-p="wind_down" data-tip="Wind Down — finish active work, start nothing new"><svg><use href="#i-wind"/></svg><span class="lbl">Wind Down</span></button><button data-p="end_now" class="end" data-tip="End Now — stop every worker immediately (click twice to confirm)"><svg><use href="#i-stop"/></svg><span class="lbl">End Now</span></button>
+        </div>
+        <button type="button" class="wt-pill" id="wtPill" aria-expanded="false" aria-controls="wtPanel" aria-label="Work timers" data-tip="Start &amp; stop work timers"><span class="wt-ico" aria-hidden="true">⏱</span><span class="wt-dot" id="wtDot" hidden></span></button>
+      </div>
+      <div class="wt" id="workTimers" hidden>
+        <div class="wt-panel" id="wtPanel" role="group" aria-label="Work timers" hidden>
+          <div class="wt-head"><span class="wt-ico" aria-hidden="true">⏱</span><span class="wt-sum" id="wtSummary">Timers</span><span class="wt-cd" id="wtCountdown" hidden></span><button type="button" class="wt-x" id="wtClose" aria-label="Close timers" data-tip="Close (Esc)">×</button></div>
+          <div class="wt-row" data-kind="start"><span class="wt-lbl">Start work at</span><input type="time" class="wt-time" id="wtStartTime" value="09:00" aria-label="Start work at"><select class="wt-repeat" id="wtStartRepeat" aria-label="Start repeat"><option value="once">Once</option><option value="daily">Daily</option></select><select class="wt-act" id="wtStartProto" aria-label="Start protocol"><option value="full_tilt">Full Tilt</option><option value="normal">Normal</option></select><button type="button" class="wt-btn go" data-wt-set="start" id="wtStartSet">Set</button><button type="button" class="wt-btn" data-wt-clear="start" id="wtStartClear" disabled>Clear</button><span class="wt-st" id="wtStartState">off</span></div>
+          <div class="wt-row" data-kind="stop"><span class="wt-lbl">Stop work at</span><input type="time" class="wt-time" id="wtStopTime" value="17:00" aria-label="Stop work at"><select class="wt-repeat" id="wtStopRepeat" aria-label="Stop repeat"><option value="once">Once</option><option value="daily">Daily</option></select><select class="wt-act" id="wtStopMode" aria-label="Stop mode"><option value="end_now">End Now</option><option value="wind_down">Wind Down</option></select><button type="button" class="wt-btn go" data-wt-set="stop" id="wtStopSet">Set</button><button type="button" class="wt-btn" data-wt-clear="stop" id="wtStopClear" disabled>Clear</button><span class="wt-st" id="wtStopState">off</span></div>
+          <div class="wt-quick"><span class="muted">Quick stop:</span><button type="button" class="wt-chip" data-wt-quick="30">+30m</button><button type="button" class="wt-chip" data-wt-quick="60">+1h</button><button type="button" class="wt-chip" data-wt-quick="120">+2h</button></div>
+        </div>
+      </div>
+      <!-- v2.6.0 Hive Studio: one slim row (web/app.js renderStudioRow) -->
+      <div class="hs-switchrow" id="studioRow"><button type="button" class="hs-toggle" id="studioToggle" role="switch" aria-checked="false" data-tip="Split this project into departments with their own Lead bees"><span aria-hidden="true">⬢</span><span class="lbl">Hive Studio</span><b id="studioState">OFF</b></button><span class="muted hs-rowmeta" id="studioMeta"></span><button type="button" class="btn sm" id="studioSetup">Set up</button></div>
+      <div class="wave-box" id="waveBox"><div class="wave-top"><span id="waveTitle">No active wave</span><span class="muted" id="waveMeta"></span></div><div class="wave-bar"><i id="waveFill"></i></div></div>
+    </div>
+  </div>
+  <div class="dpanel" data-panel="bees">
+    <div class="card bees-card"><div class="bees" id="bees"></div></div>
+  </div>
+  <!-- v1.2 COMMANDS strip: provider / effort / context pills that edit the chat composer's leading slash prefix. -->
+  <div class="dpanel" data-panel="commands" data-tone="side">
+    <div class="cmds" id="cmdStrip" role="toolbar" aria-label="Slash commands"></div>
+  </div>
+</div>
+
+<div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+<div class="toast" id="toast" hidden></div>
+<div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Image viewer (press Escape or click outside the image to close)" tabindex="-1" hidden><button type="button" class="lightbox-annotate" id="lightboxAnnotate" data-lb-annotate aria-label="Annotate this image in the side panel" data-tip="Sketch &amp; pin comments in the side panel (queued to your next message)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13l1-3.5L11 2.5l2.5 2.5L6.5 12z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg><span>Annotate</span></button><button type="button" class="lightbox-close" id="lightboxClose" aria-label="Close image viewer" data-tip="Close (Esc)">×</button><img id="lightboxImg" alt=""></div>
+<div class="modal-back" id="modalBack" hidden></div>
+<input type="file" id="layoutImport" accept="application/json,.json" hidden>
+<canvas id="seasons" class="seasons" aria-hidden="true" hidden></canvas>
+
+<script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,511 @@
+// v2.12.2 (HST-17): the one file check in front of every isolated worktree and every merge.
+//
+// A worktree starts from a commit, so a file that is not in Git yet is missing in it. This module lists those files, saves the ones
+// the user ticks as a local commit (never pushed), and holds the open cards until the user answers. git_worktrees.mjs asks it right
+// before `git worktree add`, so no caller can start an isolated bee without a clean project or the user's answer to that exact list.
+//
+// Does NOT own: worktrees and merging (git_worktrees.mjs), or what happens after an answer (studio.mjs, orchestrator.mjs).
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { git, gitEnv, headCommit, repoRoot } from "./checkpoints.mjs";
+import { spawnHidden } from "./subprocess.mjs";
+
+export const FILE_CHOICES = Object.freeze(["save", "folder", "without", "cancel"]);
+export const FILES_CODE = "uncommitted_files";
+/** Files above this size start unticked. */
+export const BIG_FILE_BYTES = 50 * 1024 * 1024;
+/** More files than this are not offered for saving: that is a project without a .gitignore, not a few forgotten files. */
+export const MAX_CHECK_FILES = 2000;
+export const FILE_ANSWER_WAIT_MS = 30 * 60_000;
+/** The waits between the tries to bring the staged list up to date after a save (about 3 seconds in all). */
+export const REFRESH_WAITS_MS = Object.freeze([150, 400, 900, 1600]);
+const NOTE_PATHS = 100;
+const COMMIT_TIMEOUT_MS = 5 * 60_000;
+const ADD_TIMEOUT_MS = 10 * 60_000;
+const CHUNK = 1024 * 1024;
+const OVERLAP = 4096;
+
+const fail = (msg, status = 409, extra = {}) => Object.assign(new Error(msg), { status, ...extra });
+const errText = (r, fallback) => String(r?.stderr || r?.stdout || r?.error || fallback).trim().slice(0, 600);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ==== One lock per project folder — a save and a merge both move the checked-out branch, so they never overlap ====
+const rootKey = (root) => (process.platform === "win32" ? path.resolve(root).toLowerCase() : path.resolve(root));
+const locks = new Map(); // project root -> the end of its waiting line
+/** Run fn alone for this project root, in order of arrival. Always released, also when fn throws. Not reentrant: fn never asks for the same root again. */
+export async function withProjectLock(root, fn) {
+  const key = rootKey(root);
+  const mine = (locks.get(key) || Promise.resolve()).then(() => fn());
+  const end = mine.then(() => {}, () => {});
+  locks.set(key, end);
+  try { return await mine; } finally { if (locks.get(key) === end) locks.delete(key); }
+}
+
+// ==== Secrets — a file that matches is never saved to Git by the app, whatever the user or a client asks for ====
+const SECRET_NAMES = [
+  /^\.env/i, /\.env$/i, /\.(?:pem|key|p12|pfx|ppk|jks|keystore|kdbx)$/i, /^id_(?:rsa|dsa|ecdsa|ed25519)$/i, /^(?:\.netrc|_netrc|\.pypirc|\.git-credentials|\.htpasswd|credentials)$/i,
+  /^(?:credentials?|secrets?)\.(?:json|ya?ml|toml|ini|txt|xml)$/i, /^(?:service[-_]?account|client[-_]secret)[^/]*\.json$/i,
+];
+const SECRET_FOLDERS = /(?:^|\/)\.(?:ssh|aws|gnupg)\//i;
+const SECRET_WORD = "(?:api[_-]?key|secret|access[_-]?token|auth[_-]?token|refresh[_-]?token|password|passwd|passphrase|private[_-]?key)";
+const PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/;
+const SECRET_TEXT = [
+  PRIVATE_KEY, /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/, /\bgh[pousr]_[A-Za-z0-9]{30,}/, /\bgithub_pat_\w{40,}/, /\bglpat-[\w-]{20,}/,
+  /\bsk-(?=[\w-]*[A-Z])(?=[\w-]*\d)[\w-]{20,}/, /\b[sr]k_live_[A-Za-z0-9]{16,}/, /\bAIza[\w-]{35}/, /\bxox[abeprs]-[\w-]{10,}/, /\bnpm_[A-Za-z0-9]{36}/, /\bhf_[A-Za-z0-9]{30,}/,
+  /\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}/, /\b_auth(?:Token)?\s*=\s*(?!\$)\S{8,}/, /\bBearer\s+(?=[\w.~+/-]*\d)[\w.~+/-]{24,}/, /:\/\/[^\s/:@"'<>${}]+:(?=[^\s/@"'<>]*\d)[^\s/@"'<>${}]{8,}@/,
+];
+const PLACEHOLDER = /example|placeholder|changeme|your[-_]|xxxx|<|\$\{|process\.env/i;
+const SECRET_PAIRS = [new RegExp(`${SECRET_WORD}\\w*["']?\\s*[:=]\\s*["']([^"'\\s]{12,})["']`, "gi"), new RegExp(`^[ \\t]*[\\w.-]*${SECRET_WORD}[\\w.-]*[ \\t]*=[ \\t]*([\\w+/=-]{16,})[ \\t]*\\r?$`, "gim")];
+// "password: value" of YAML and notes, with or without quotes around the value. Only a key that ENDS in a secret word counts (not secretName or password_file), and the
+// value must be one word that mixes letters with digits or signs. In source code an unquoted value is a type or a call, never a secret.
+const YAML_PAIR = /^[ \t]*(?:-[ \t]+)?["']?[\w.-]*?(password|passwd|passphrase|api[_-]?key|secret|(?:access|auth|refresh)[_-]?token|private[_-]?key|(?:secret|access)[_-]?(?:access[_-]?)?key(?:[_-]?base)?)["']?[ \t]*:[ \t]+(?:"([^\s"]{6,})"[ \t]*,?|'([^\s']{6,})'[ \t]*,?|([^\s"'#]\S{5,}))[ \t]*(?:#.*)?\r?$/gim;
+const SOURCE_CODE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|pyi?|go|rs|java|kts?|scala|groovy|swift|dart|cs|fsx?|vb|c|cc|cpp|cxx|h|hh|hpp|mm?|php|rb|lua|gd|gdshader|shader|hlsl|glsl|wgsl|graphqls?|gql|proto|prisma|sql|css|scss|sass|less|r|jl|exs?|erl|hs|mli?|clj|sol|zig|nim|pas)$/i;
+const NOT_A_VALUE = [
+  /[,;({[]$|[(){}]|=>|::|\[\]/, /^(?:[!*|>]|&\w|\$\{?[a-z_]|%\w+%?$)/i, // code, YAML tags and anchors, variables
+  /^(?:https?:|\.{0,2}[\\/]|~[\\/]|[a-z]:[\\/])|\.(?:pem|key|crt|cer|txt|json|ya?ml|env|p12|pfx)$/i, // where the secret is, not the secret
+  /^[a-z_$][\w$]*(?:\??\.[a-z_$][\w$]*)+$/i, // config.password1
+  /^(?:u?int|float|double|bytes?|n?varchar2?|n?char|string|sha|md|base|utf|rsa|ed|aes|argon|bcrypt|scrypt|pbkdf)[-_]?\d+\w{0,2}$/i, // types and methods
+];
+const NAME_LIKE = /^[a-z]+(?:[-_.](?:[a-z]+|v?\d{1,4}))+$/i; // my-app-secret-2, OPENAI_KEY_V2: the name of a secret
+function yamlSecret([, key, double, single, bare]) {
+  const value = double ?? single ?? bare;
+  if (PLACEHOLDER.test(value) || NOT_A_VALUE.some((re) => re.test(value)) || !/[a-z]/i.test(value)) return false;
+  if (/^pass/i.test(key)) return /\d|[@#$%^&*+=~]|!(?=.)/.test(value);
+  return value.length >= 12 && /\d/.test(value) && !NAME_LIKE.test(value);
+}
+
+export function secretName(rel) {
+  const p = String(rel || "").replace(/\\/g, "/");
+  return SECRET_FOLDERS.test(`${p}`) || SECRET_NAMES.some((re) => re.test(p.split("/").pop() || ""));
+}
+export const isSourceCode = (file) => SOURCE_CODE.test(String(file || ""));
+/** code: the text is source code, where "password: string" is a type and an unquoted value is never the secret itself. */
+export function secretText(text, { code = false } = {}) {
+  if (SECRET_TEXT.some((re) => re.test(text))) return true;
+  if (!code) for (const m of text.matchAll(YAML_PAIR)) if (yamlSecret(m)) return true;
+  return SECRET_PAIRS.some((re) => [...text.matchAll(re)].some((m) => /\d/.test(m[1]) && /[a-z]/i.test(m[1]) && !PLACEHOLDER.test(m[1])));
+}
+const scanned = new Map(); // file|size|mtime -> true (looks like a secret) | false
+const scanKey = (file, st) => `${file}|${st.size}|${st.mtimeMs}`;
+/** utf8 | utf16le | utf16be, or null for a binary file. Without a mark, UTF-16 shows in its zero bytes: (nearly) all on the same side of each pair. */
+export function textEncoding(head) {
+  if (head[0] === 0xff && head[1] === 0xfe) return "utf16le";
+  if (head[0] === 0xfe && head[1] === 0xff) return "utf16be";
+  const zeros = [0, 0];
+  for (let i = 0; i < Math.min(head.length, 8192); i++) if (!head[i]) zeros[i % 2]++;
+  if (!zeros[0] && !zeros[1]) return "utf8";
+  if (zeros[1] > zeros[0] * 20) return "utf16le";
+  return zeros[0] > zeros[1] * 20 ? "utf16be" : null;
+}
+/**
+ * Looks for tokens in a file that arrives in pieces of any size. add(piece) and end() answer true once something was found. A binary
+ * file holds no readable text, but a private key inside one has the same first line, so that line is looked for in every file.
+ */
+function secretScanner(name) {
+  const code = isSourceCode(name);
+  let enc; let waiting = []; let size = 0; let tail = ""; let hit = false;
+  const look = (part) => {
+    if (enc === undefined) enc = textEncoding(part);
+    if (enc === "utf16be") part.subarray(0, part.length & ~1).swap16();
+    const text = tail + (enc ? part.toString(enc === "utf8" ? "utf8" : "utf16le") : part.toString("latin1").replaceAll("\0", ""));
+    hit ||= enc ? secretText(text, { code }) : PRIVATE_KEY.test(text);
+    tail = text.slice(-OVERLAP);
+  };
+  const flush = (keep) => { // whole pairs of bytes only, so a UTF-16 sign is never cut in half
+    const all = Buffer.concat(waiting); const n = keep ? all.length & ~1 : all.length;
+    waiting = n < all.length ? [all.subarray(n)] : []; size = all.length - n;
+    if (n) look(Buffer.from(all.subarray(0, n)));
+  };
+  return {
+    add(piece) { if (!hit && piece.length) { waiting.push(piece); size += piece.length; if (size >= CHUNK) flush(true); } return hit; },
+    end() { if (!hit) flush(false); return hit; },
+  };
+}
+/** Read a whole file and look for tokens. */
+async function holdsSecret(file, st) {
+  const key = scanKey(file, st);
+  if (scanned.has(key)) return scanned.get(key);
+  const scan = secretScanner(file);
+  let hit = false;
+  const fh = await fs.promises.open(file, "r");
+  try {
+    const buf = Buffer.alloc(CHUNK);
+    for (let pos = 0; !hit;) {
+      const { bytesRead } = await fh.read(buf, 0, CHUNK, pos);
+      if (!bytesRead) break;
+      hit = scan.add(Buffer.from(buf.subarray(0, bytesRead)));
+      pos += bytesRead;
+    }
+    hit = scan.end();
+  } finally { await fh.close(); }
+  if (scanned.size > 20_000) scanned.clear();
+  scanned.set(key, hit);
+  return hit;
+}
+
+/**
+ * What Git itself holds for these files, read back from its own store: exactly the bytes that a commit would take, whatever size or
+ * time the file on disk has now. entries: [{ path, blob }]. -> the first path that holds a secret, or null.
+ */
+function blobWithSecret(root, entries) {
+  if (!entries.length) return Promise.resolve(null);
+  return new Promise((resolve, reject) => {
+    const p = spawnHidden("git", ["--no-optional-locks", "cat-file", "--batch"], { cwd: root, env: gitEnv(), stdio: ["pipe", "pipe", "ignore"] });
+    let at = 0; let left = -1; let scan = null; let head = Buffer.alloc(0); let over = false; // left: bytes of the current file, -1 = its first line comes next
+    const done = (error, hit = null) => { if (over) return; over = true; clearTimeout(timer); p.kill(); if (error) reject(fail(`Nothing was saved: ${error}`)); else resolve(hit); };
+    const timer = setTimeout(() => done("the files could not be checked in time."), ADD_TIMEOUT_MS);
+    p.on("error", () => done("Git could not read the files back."));
+    p.on("close", () => done("Git could not read all files back."));
+    p.stdin.on("error", () => {});
+    p.stdout.on("data", (data) => {
+      let d = data;
+      while (d.length && !over) {
+        if (left < 0) {
+          const nl = d.indexOf(10);
+          head = Buffer.concat([head, nl < 0 ? d : d.subarray(0, nl)]);
+          if (nl < 0) return;
+          const m = /^([0-9a-f]+) blob (\d+)$/.exec(head.toString("latin1"));
+          if (!m || m[1] !== entries[at].blob) return done("Git could not read the files back.");
+          head = Buffer.alloc(0); left = Number(m[2]) + 1; scan = secretScanner(entries[at].path); d = d.subarray(nl + 1);
+          continue;
+        }
+        const n = Math.min(left, d.length); left -= n; // the last byte is the line end Git adds
+        if (scan.add(Buffer.from(d.subarray(0, left ? n : n - 1))) || (!left && scan.end())) return done(null, entries[at].path);
+        d = d.subarray(n);
+        if (!left) { left = -1; at++; if (at === entries.length) return done(null); }
+      }
+    });
+    p.stdin.end(`${entries.map((e) => e.blob).join("\n")}\n`);
+  });
+}
+
+// ==== The list — what the project folder holds that its last commit does not ====
+/** Parse `git status --porcelain=v2 -z --no-renames`. Ignored files are never asked for, so they can never be offered. */
+export function parseStatus(out) {
+  const byPath = new Map();
+  for (const rec of String(out || "").split("\0")) {
+    const kind = rec[0];
+    if (kind === "?") {
+      const p = rec.slice(2);
+      const had = byPath.get(p);
+      byPath.set(p, had ? { ...had, partial: true } : { path: p, state: "new", staged: false });
+      continue;
+    }
+    const m = kind === "1" ? /^1 (..) (\S+) (?:\S+ ){5}([\s\S]+)$/.exec(rec) : kind === "u" ? /^u (..) (\S+) (?:\S+ ){7}([\s\S]+)$/.exec(rec) : null;
+    if (!m) continue;
+    const [, xy, sub, p] = m;
+    const state = kind === "u" ? "changed" : xy[1] === "D" || (xy[0] === "D" && xy[1] === ".") ? "deleted" : xy[0] === "A" || xy[1] === "A" ? "new" : "changed";
+    byPath.set(p, { path: p, state, staged: xy[0] !== ".", ...(kind === "u" ? { conflict: true } : {}), ...(xy[0] !== "." && xy[1] !== "." ? { partial: true } : {}), ...(sub[0] === "S" ? { repo: true } : {}) });
+  }
+  return [...byPath.values()].sort((a, b) => (a.path < b.path ? -1 : 1));
+}
+const sha = (parts) => crypto.createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+/**
+ * at: { root, ref, head }. An approval is good for one repository, branch, commit and list, with what is staged in it.
+ * filesKey is the list alone, on this branch: a recorded answer about these files stays good when a finished bee was merged meanwhile.
+ */
+const keysOf = (files, { root, ref, head }) => ({
+  fingerprint: sha([rootKey(root), ref || "", head || "", files.map((f) => [f.path, f.state, Boolean(f.staged), Boolean(f.partial), Boolean(f.conflict)])]),
+  filesKey: sha([rootKey(root), ref || "", files.map((f) => [f.path, f.state])]),
+});
+
+/** Why nothing can be committed right now, in words for the card. null = it can. */
+async function saveProblem(root, files) {
+  const dirR = await git(["rev-parse", "--absolute-git-dir"], { cwd: root });
+  if (!dirR.ok) return "Git could not be asked about this project.";
+  const at = (n) => fs.existsSync(path.join(dirR.stdout.trim(), n));
+  if (at("rebase-merge") || at("rebase-apply")) return "A rebase is in progress. Finish or abort it first.";
+  if (at("MERGE_HEAD") || files.some((f) => f.conflict)) return "A merge is in progress. Finish or abort it first.";
+  if (at("CHERRY_PICK_HEAD") || at("REVERT_HEAD")) return "A cherry-pick or revert is in progress. Finish or abort it first.";
+  if (at("index.lock")) return "Another Git program is working in this project right now.";
+  if (!(await git(["symbolic-ref", "--quiet", "HEAD"], { cwd: root })).ok) return "No branch is checked out (detached HEAD), so a commit could get lost.";
+  if (files.length > MAX_CHECK_FILES) return `${files.length} files are too many to save here. Commit them yourself, or add a .gitignore.`;
+  return null;
+}
+
+/** A project without any commit: there is nothing an isolated copy could start from, whatever the user answers. */
+const NO_COMMIT = "This project has no commit yet, so Git has no saved version that an isolated copy could start from. Make the first commit yourself, then try again.";
+
+// ---- saves whose files Git still lists as staged changes, because the staged list could not be brought up to date
+const lateAt = new Map(); // project root -> [{ before, commit, paths: Set }]
+// "..." means the same in cmd, PowerShell and sh, as long as nothing in it is special in one of them. Everything else goes in '...'.
+const shellWord = (w) => (!/[$`"\\!%\u201c-\u201e]/.test(w) ? `"${w}"` : `'${process.platform === "win32" ? w.replace(/['\u2018-\u201b]/g, "$&$&") : w.replace(/'/g, "'\\''")}'`);
+/** The words and the exact command for the user. It touches the staged list only, and only these paths: other staged work and the files stay. */
+export function lateWarning(root, commit, paths) {
+  const lines = chunked(paths, 6000).map((c) => `git -C ${shellWord(process.platform === "win32" ? root.replaceAll("\\", "/") : root)} --literal-pathspecs reset -q -- ${c.map(shellWord).join(" ")}`);
+  return `Your files were saved as ${commit.slice(0, 10)}, but Git's staged list is out of date: another program was using it. Nothing is lost. Close other Git programs and run this in a terminal. It refreshes only the saved files and keeps everything else you staged:\n${lines.join("\n")}`;
+}
+/** Run fn(env) with an index of its own, so the user's staged list is not touched. */
+async function withIndex(fn) {
+  const tmp = path.join(os.tmpdir(), `hmd-save-${process.pid}-${crypto.randomBytes(6).toString("hex")}`);
+  try { return await fn({ GIT_INDEX_FILE: tmp }); } finally { for (const f of [tmp, `${tmp}.lock`]) { try { fs.rmSync(f, { force: true }); } catch { /* best effort */ } } }
+}
+/** Of these paths: the ones whose file on disk is not what the last commit holds. */
+const editedSince = (root, paths) => withIndex(async (env) => {
+  if (!(await git(["read-tree", "HEAD"], { cwd: root, env })).ok) return new Set(paths);
+  const out = new Set();
+  for (const c of chunked(paths)) {
+    const d = await git(["--literal-pathspecs", "diff", "--name-only", "-z", "--no-renames", "--", ...c], { cwd: root, env });
+    for (const p of d.ok ? d.stdout.split("\0").filter(Boolean) : c) out.add(p);
+  }
+  return out;
+});
+/** Which of the listed files are only there because of such a save. Settled ones are forgotten. -> Map(path -> { commit, edited }) */
+async function lateFiles(root, files) {
+  const out = new Map();
+  const had = lateAt.get(rootKey(root));
+  if (!had) return out;
+  const both = new Set(files.filter((f) => f.partial).map((f) => f.path));
+  const still = [];
+  for (const b of had) {
+    const d = await git(["diff", "--cached", "--name-only", "-z", "--no-renames", b.before, "--"], { cwd: root });
+    if (!d.ok) { still.push(b); continue; }
+    const staged = new Set(d.stdout.split("\0")); // the user staged something here since: that is their work, not a leftover
+    const paths = new Set([...b.paths].filter((p) => both.has(p) && !staged.has(p)));
+    if (!paths.size) continue;
+    const edited = await editedSince(root, [...paths]);
+    for (const p of paths) out.set(p, { commit: b.commit, edited: edited.has(p) });
+    still.push({ ...b, paths });
+  }
+  if (still.length) lateAt.set(rootKey(root), still); else lateAt.delete(rootKey(root));
+  return out;
+}
+
+const lockReason = (f) => (f.folder ? "There is a folder with this name now. Commit this change yourself." : f.conflict ? "This file has an open merge conflict." : f.repo || f.path.endsWith("/") ? "This is a Git project of its own." : f.late ? `${f.late.edited ? "Changed again after it was" : "Already"} saved as ${f.late.commit.slice(0, 10)}. Git's staged list is out of date.` : f.partial ? "You staged only a part of this file. Commit it yourself." : null);
+/**
+ * -> { root, branch, ref, head, files, total, fingerprint, filesKey, saveBlocked, startBlocked, notice } or null when the folder is no Git project.
+ * startBlocked: why no isolated copy is possible at all (no commit yet). notice: a save whose files Git still lists as staged changes.
+ * file: { path, state: new|changed|deleted, staged, size, big, secret, locked, reason, ticked }. scan: false only lists paths.
+ */
+export async function listUncommitted(projectPath, { ownFiles = [], scan = true } = {}) {
+  const root = await repoRoot(projectPath);
+  if (!root) return null;
+  const r = await git(["status", "--porcelain=v2", "--branch", "-z", "--no-renames", "--untracked-files=all"], { cwd: root });
+  if (!r.ok) throw fail(errText(r, "git status failed"), 500);
+  let mine = new Set();
+  if (ownFiles.length) {
+    const pre = await git(["rev-parse", "--show-prefix"], { cwd: projectPath });
+    if (!pre.ok) throw fail(errText(pre, "git rev-parse failed"), 500);
+    mine = new Set(ownFiles.map((f) => pre.stdout.replace(/\r?\n$/, "") + f));
+  }
+  const all = parseStatus(r.stdout).filter((f) => !mine.has(f.path)); // unchanged copies the server wrote itself (docs/production)
+  const told = (word) => r.stdout.split("\0").find((l) => l.startsWith(`# branch.${word} `))?.slice(`# branch.${word} `.length) || null; // from the same answer as the files
+  const startBlocked = told("oid") === "(initial)" ? NO_COMMIT : null;
+  const on = { ref: told("head") && told("head") !== "(detached)" ? `refs/heads/${told("head")}` : null, head: startBlocked ? null : told("oid") };
+  const base = { root, ...on, total: all.length, ...keysOf(all, { root, ...on }), startBlocked };
+  const late = await lateFiles(root, all);
+  const known = all.map((f) => (late.has(f.path) ? { ...f, late: late.get(f.path) } : f));
+  if (!scan) return { ...base, files: known };
+  const files = known.slice(0, MAX_CHECK_FILES);
+  let next = 0;
+  const worker = async () => { while (next < files.length) { const i = next++; files[i] = await describe(root, files[i]); } };
+  await Promise.all(Array.from({ length: 8 }, worker));
+  const br = await git(["symbolic-ref", "--quiet", "--short", "HEAD"], { cwd: root });
+  return { ...base, branch: br.ok ? br.stdout.trim() : null, files, saveBlocked: startBlocked || (await saveProblem(root, all)), notice: late.size ? lateWarning(root, [...late.values()].at(-1).commit, [...late.keys()]) : null };
+}
+async function describe(root, f, { full = false } = {}) {
+  let st = null;
+  try { st = await fs.promises.lstat(path.join(root, f.path)); } catch { /* deleted */ }
+  const size = st?.isFile() ? st.size : 0;
+  const big = size > BIG_FILE_BYTES;
+  let secret = secretName(f.path) || (big && scanned.get(scanKey(path.join(root, f.path), st)) === true); // a big file is read when it is saved; what was found then stays known
+  let unread = false;
+  if (!secret && st?.isFile() && (full || !big)) { try { secret = await holdsSecret(path.join(root, f.path), st); } catch { unread = true; } }
+  const reason = secret ? "This looks like a password or key, so it is never saved to Git." : lockReason({ ...f, folder: st?.isDirectory() && !f.repo && !f.path.endsWith("/") }) || (unread ? "This file cannot be read right now." : null);
+  return { path: f.path, state: f.state, staged: f.staged, size, big, secret, locked: Boolean(reason), reason: reason || (big ? "Larger than 50 MB. GitHub refuses files over 100 MB." : f.staged ? "You already staged this file yourself." : null), ticked: !reason && !big && !f.staged, mtimeMs: st?.mtimeMs ?? null, late: f.late, partial: Boolean(f.partial), conflict: Boolean(f.conflict), repo: Boolean(f.repo) };
+}
+/** What leaves the server: no internal fields. */
+export const checkView = (c) => ({ branch: c.branch, total: c.total, fingerprint: c.fingerprint, saveBlocked: c.saveBlocked, startBlocked: c.startBlocked || null, notice: c.notice || null, files: c.files.map(({ mtimeMs, late, partial, conflict, repo, ...f }) => f) });
+/** What an isolated copy would not have. A saved file is in the commit, also while Git still lists it. */
+export const missingOf = (list) => list.files.filter((f) => !f.late || f.late.edited).slice(0, MAX_CHECK_FILES).map((f) => ({ path: f.path, state: f.state }));
+/** HST-17: may work start with this list? Only when it is empty, or the user's recorded answer was about exactly this list. */
+export const coversFiles = (choice, list) => !list.total || (["save", "without"].includes(choice?.choice) && (choice.fingerprint === list.fingerprint || Boolean(choice.filesKey) && choice.filesKey === list.filesKey));
+
+/** The part of a brief that names what is not in a bee's copy. "" = nothing is missing. */
+export function missingFilesNote(missing) {
+  if (!missing?.length) return "";
+  const what = { new: "not in your copy at all", changed: "your copy is an older version", deleted: "deleted by the user, still in your copy" };
+  return ["## Files your copy does not have", "The user started this work without these files, because they are not saved in Git yet. Do not recreate or guess them. If you need one, say so in your answer.",
+    ...missing.slice(0, NOTE_PATHS).map((f) => `- ${f.path} (${what[f.state] || what.new})`), ...(missing.length > NOTE_PATHS ? [`- and ${missing.length - NOTE_PATHS} more`] : [])].join("\n");
+}
+
+// ==== Saving — a local commit of the ticked files only ====
+const chunked = (paths, max = 20_000) => {
+  const out = [[]];
+  let n = 0;
+  for (const p of paths) {
+    if (n && n + p.length > max) { out.push([]); n = 0; }
+    out.at(-1).push(p);
+    n += p.length + 3;
+  }
+  return out;
+};
+const branchRef = async (root) => { const r = await git(["symbolic-ref", "--quiet", "HEAD"], { cwd: root }); return r.ok ? r.stdout.trim() || null : null; };
+const MOVED = "Nothing was saved: another commit was made, or the branch was switched, at the same moment. Check the new list.";
+/** The commit this `git commit` made, or null. Git names it itself: a hook or another program may have moved HEAD in the meantime. */
+async function madeCommit(root, c, start, subject) {
+  const id = c.ok ? /^\[[^\n]* ([0-9a-f]{40})\] /m.exec(c.stdout)?.[1] : null;
+  if (id) {
+    const full = await git(["rev-parse", "--verify", "--quiet", `${id}^{commit}`], { cwd: root });
+    if (full.ok) return full.stdout.trim();
+  }
+  const [sha, parents, said] = (await git(["log", "-1", "--format=%H%n%P%n%s"], { cwd: root })).stdout.split("\n"); // e.g. stopped by the time limit after the commit was made
+  return parents === start && said === subject ? sha : null;
+}
+/** Bring the staged list up to date for the saved paths only. -> the paths that are still old after a few short waits. */
+async function refreshStaged(root, chunks, waits) {
+  let left = chunks;
+  for (let i = 0; ; i++) {
+    const old = [];
+    for (const c of left) if (!(await git(["--literal-pathspecs", "reset", "-q", "HEAD", "--", ...c], { cwd: root })).ok) old.push(c);
+    left = old;
+    if (!left.length || i >= waits.length) return left.flat();
+    await sleep(waits[i]);
+  }
+}
+/**
+ * Commit exactly `paths` on the checked-out branch. Built in an index of its own, so what the user staged is neither committed nor
+ * changed. The project's own hooks run; when one refuses, the branch, the staged work and the files are as they were. The index starts
+ * from the commit read first, so a commit of somebody else in between is noticed before and after: the save is then taken back.
+ * -> { commit, left, fingerprint, filesKey, warning? }: the files that were not ticked, and the list they make. warning: saved, but the staged list is
+ * out of date. Throws { code: "list_changed" } when the folder or the branch is not the one the user saw.
+ */
+export async function saveTicked(projectPath, o) {
+  const { paths } = o;
+  if (!Array.isArray(paths) || !paths.length || paths.length > MAX_CHECK_FILES || paths.some((p) => typeof p !== "string")) throw fail("Tick at least one file.", 400);
+  const root = await repoRoot(projectPath);
+  if (!root) throw fail("not a git repository", 400);
+  return withProjectLock(root, () => saveLocked(projectPath, root, o));
+}
+async function saveLocked(projectPath, root, { paths, fingerprint, message, ownFiles = [], identity = async () => ({ args: [], env: {} }), refreshWaits = REFRESH_WAITS_MS }) {
+  const ref = await branchRef(root);
+  const before = await headCommit(root);
+  const list = await listUncommitted(projectPath, { ownFiles });
+  if (!list) throw fail("not a git repository", 400);
+  if (list.fingerprint !== fingerprint) throw fail("The files changed since this list was made. Check the new list.", 409, { code: "list_changed" });
+  if (list.saveBlocked) throw fail(list.saveBlocked, 409, { code: "save_blocked" });
+  if (list.ref !== ref || list.head !== before) throw fail(MOVED, 409, { code: "list_changed" });
+  const known = new Map(list.files.map((f) => [f.path, f]));
+  const locked = (p, f) => [`${p} cannot be saved: ${f.reason}`, 409, { code: "file_locked" }];
+  const want = [...new Set(paths)];
+  const picked = [];
+  for (const p of want) {
+    if (!known.has(p)) throw fail("The files changed since this list was made. Check the new list.", 409, { code: "list_changed" });
+    if (known.get(p).locked) throw fail(...locked(p, known.get(p))); // what is locked stays locked, whatever a second look would say
+    const f = known.get(p).big ? await describe(root, known.get(p), { full: true }) : known.get(p); // a big file is read completely now
+    if (f.locked) throw fail(...locked(p, f));
+    picked.push(f);
+  }
+  const unmoved = async () => (await branchRef(root)) === ref && (await headCommit(root)) === before;
+  const chunks = chunked(want);
+  const subject = String(message || "Save project files").slice(0, 500);
+  return withIndex(async ({ GIT_INDEX_FILE: tmp }) => {
+    const env = { GIT_INDEX_FILE: tmp, GIT_LITERAL_PATHSPECS: "1" };
+    if (!ref || !before) throw fail(MOVED, 409, { code: "list_changed" });
+    const rt = await git(["read-tree", before], { cwd: root, env });
+    if (!rt.ok) throw fail(errText(rt, "git read-tree failed"), 500);
+    for (const c of chunks) {
+      const a = await git(["add", "-A", "--", ...c], { cwd: root, env, timeout: ADD_TIMEOUT_MS });
+      if (!a.ok) throw fail(`Nothing was saved. Git could not add the files: ${errText(a, "git add failed")}`);
+    }
+    // what was approved is what gets committed: the prepared list may hold nothing else, and its contents are read back from Git
+    const raw = await git(["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", before, "--"], { cwd: root, env });
+    if (!raw.ok) throw fail(`Nothing was saved: ${errText(raw, "the prepared files could not be read")}`);
+    const rec = raw.stdout.split("\0"); const ticked = new Set(want); const blobs = [];
+    for (let i = 0; i + 1 < rec.length; i += 2) {
+      const m = /^:\d+ (\d+) [0-9a-f]+ ([0-9a-f]+) ([A-Z])/.exec(rec[i]);
+      if (!m || !ticked.has(rec[i + 1])) throw fail(`Nothing was saved: Git would also save ${rec[i + 1]}, and you did not tick it. Commit these files yourself.`, 409, { code: "list_changed" });
+      if (m[1] === "160000") throw fail(...locked(rec[i + 1], { reason: "This is a Git project of its own." }));
+      if (m[3] !== "D") blobs.push({ path: rec[i + 1], blob: m[2] });
+    }
+    const leak = await blobWithSecret(root, blobs);
+    if (leak) throw fail(...locked(leak, { reason: "This looks like a password or key, so it is never saved to Git." }));
+    for (const f of picked) { // and nothing changed on disk since the user looked
+      let st = null;
+      try { st = await fs.promises.lstat(path.join(root, f.path)); } catch { /* deleted */ }
+      if ((st?.mtimeMs ?? null) !== f.mtimeMs) throw fail(`Nothing was saved: ${f.path} changed just now. Try again.`, 409, { code: "list_changed" });
+    }
+    const id = await identity(root);
+    if (!(await unmoved())) throw fail(MOVED, 409, { code: "list_changed" });
+    const c = await git([...id.args, "-c", "core.abbrev=40", "commit", "-m", subject], { cwd: root, env: { ...id.env, GIT_INDEX_FILE: tmp }, timeout: COMMIT_TIMEOUT_MS });
+    const made = await madeCommit(root, c, before, subject);
+    if (!made) {
+      if (!(await unmoved())) throw fail(MOVED, 409, { code: "list_changed" });
+      const same = (await git(["diff", "--cached", "--quiet", before, "--"], { cwd: root, env: { GIT_INDEX_FILE: tmp } })).ok;
+      throw fail(same ? "Nothing was saved: the ticked files are the same as in Git." : `Nothing was saved. The commit was refused: ${errText(c, "git commit failed")}`, 409, { code: "commit_failed" });
+    }
+    const [, ...parents] = (await git(["rev-list", "--parents", "-n", "1", made], { cwd: root })).stdout.trim().split(/\s+/);
+    if (parents.length !== 1 || parents[0] !== before || !(await git(["merge-base", "--is-ancestor", made, ref], { cwd: root })).ok) {
+      // It landed on a commit it does not know, so it would undo that one. Compare-and-swap: a still newer commit is never lost.
+      let back = false;
+      for (const r of new Set([(await branchRef(root)) || "HEAD", ref])) if (!back && parents[0]) back = (await git(["update-ref", r, parents[0], made], { cwd: root })).ok;
+      throw fail(back ? MOVED : `Another commit was made at the same moment, and there is already a newer one on top of the save, so nothing was moved back. Look at commit ${made.slice(0, 10)}: it may undo changes of the commit before it.`, 409, { code: "list_changed" });
+    }
+    const old = await refreshStaged(root, chunks, refreshWaits); // everything else the user staged stays staged
+    if (old.length) lateAt.set(rootKey(root), [...(lateAt.get(rootKey(root)) || []), { before, commit: made, paths: new Set(old) }]);
+    const left = list.files.filter((f) => !want.includes(f.path));
+    return { commit: made, left, ...keysOf(left, { root, ref, head: made }), ...(old.length ? { warning: lateWarning(root, made, old) } : {}) }; // a file a hook made meanwhile is not in it, so it is asked about again
+  });
+}
+
+// ==== Open cards — asked once, answered once by the user ====
+/**
+ * The cards that wait in the chat. They live in memory only: after a restart nothing waits any more, and a paused job asks again.
+ * worktrees: createWorktreeManager(); emit(type, data): "file_check" { checkId, projectId, threadId, kind, total } and "file_check_done".
+ * An answer that arrived in time counts, also when carrying it out takes longer than the card waits.
+ */
+export function createFileChecks({ worktrees, emit = () => {}, waitMs = FILE_ANSWER_WAIT_MS }) {
+  const open = new Map();
+  const slim = (c) => ({ checkId: c.id, projectId: c.projectId, threadId: c.threadId, kind: c.kind, folder: c.folder, total: c.total });
+  function settle(c, answer) {
+    if (open.get(c.id) !== c) return;
+    open.delete(c.id);
+    clearTimeout(c.timer);
+    c.signal?.removeEventListener("abort", c.onAbort);
+    emit("file_check_done", { checkId: c.id, projectId: c.projectId, threadId: c.threadId });
+    c.resolve(answer);
+  }
+  /**
+   * Show the card and wait. -> { choice: "save"|"without", fingerprint, missing } | { choice: "folder"|"cancel"|"timeout"|"stopped" }
+   * kind: studio | bees. folder: may the work run in the project folder instead? busy(): a bee edits that folder right now.
+   */
+  function ask({ projectId, projectPath, threadId = null, kind = "bees", folder = true, total = 0, busy = () => false, signal = null }) {
+    return new Promise((resolve) => {
+      if (signal?.aborted) return resolve({ choice: "stopped" });
+      const c = { id: `fc_${crypto.randomBytes(8).toString("hex")}`, projectId, projectPath, threadId, kind, folder, total, busy, signal, resolve, answering: false };
+      c.onAbort = () => settle(c, { choice: "stopped" });
+      c.timer = setTimeout(() => { if (c.answering) c.late = true; else settle(c, { choice: "timeout" }); }, waitMs);
+      c.timer.unref?.();
+      signal?.addEventListener("abort", c.onAbort, { once: true });
+      open.set(c.id, c);
+      emit("file_check", slim(c));
+    });
+  }
+  const need = (id) => open.get(id) || (() => { throw fail("This card was already answered.", 404); })();
+  async function view(id) {
+    const c = need(id);
+    const list = await worktrees.checkFiles(c.projectPath);
+    if (list && c.busy() && !list.saveBlocked) list.saveBlocked = "A bee is changing files in this folder right now.";
+    return { ...slim(c), check: list ? checkView(list) : { branch: null, total: 0, files: [], fingerprint: "", saveBlocked: null } };
+  }
+  /** The user's click. A refusal changes nothing and the card stays open. */
+  async function answer(id, { choice, paths = [], fingerprint = "" } = {}) {
+    const c = need(id);
+    if (!FILE_CHOICES.includes(choice) || (choice === "folder" && !c.folder)) throw fail("unknown choice", 400);
+    if (c.answering) throw fail("This card is being answered.");
+    c.answering = true;
+    try {
+      if (choice === "cancel" || choice === "folder") { settle(c, { choice }); return { ok: true, choice }; }
+      if (choice === "save" && c.busy()) throw fail("A bee is changing files in this folder right now.", 409, { code: "save_blocked" });
+      const { warning, ...done } = await worktrees.chooseFiles(c.projectPath, { choice, paths, fingerprint, message: "Save project files before a Royal-Swarm run" });
+      settle(c, done);
+      return { ok: true, choice, commit: done.commit || null, left: done.missing.length, ...(warning ? { warning } : {}) };
+    } finally {
+      c.answering = false;
+      if (c.late) settle(c, { choice: "timeout" });
+    }
+  }
+  return { ask, view, answer, list: () => [...open.values()].map(slim), closeAll: () => { for (const c of [...open.values()]) settle(c, { choice: "stopped" }); } };
+}
