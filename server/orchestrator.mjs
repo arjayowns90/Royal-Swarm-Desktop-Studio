@@ -24,6 +24,7 @@ import { detectStopOrder, detectChatStartIntent, detectChoiceStartIntent, detect
 import { cleanQuickLaunchSuggestions } from "./quick_launch.mjs"; // v1.2.34
 import { extractSteps, createBatchChecklist, resultStatus } from "./step_checklist.mjs"; // v1.2.34
 import { QUEEN_PICTURE_LIMIT, QUEEN_PICTURE_RULE, attachedPicturePaths, createPictureCounter, queenPictureNote, queenPictureRetryNote } from "./queen_pictures.mjs"; // v2.14.0 (CTX-06)
+import { QUEEN_READ_RULE, createReadWatch } from "./queen_reads.mjs"; // v1.1.1 (CTX-08)
 import { planWave, rawNeeds, waitTargets, launchOrder, formatReaderReports, cleanOwns, cleanNeeds, cleanContract, formatContractSuffix, extractBlockedQuestion, hideQuotedMarks, showQuotedMarks, neutralizeControlMarkers, auditBatchChanges, formatAuditBlock } from "./wave_planner.mjs"; // v1.3.20
 import { parseBatchCommand, buildBatchWave } from "./batch_planner.mjs"; // v2.0.0 Int 5A
 import { createClaimRegistry, createHandoffNoteBoard } from "./handoff_notes.mjs"; // v2.0.0 Int 5A
@@ -811,7 +812,7 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     lines.push(`#${i + 1} ${id} [${p.tier}] ${String(p.prio || "").toUpperCase()} ${p.available ? "available" : "missing"} · 7d ${fmtPct(t.weeklyPct)} (pace ${fmtPct(t.weeklyPacePct)}) · 5h ${fmtPct(t.fiveHPct)} · caps: ${(p.capabilities || []).join(",")}`);
   });
   if (hardware) lines.push("", ...formatHardwareContext(hardware));
-  lines.push("", "## Delegation rules", ...DELEGATION_RULES.map((r) => `- ${r}`), `- ${BATCHING_RULE}`, `- ${CONSOLIDATED_REVIEW_RULE}`, `- ${scoutRule(autoDelegateReads !== false, scoutLabel || undefined)}`, `- ${NO_PREREAD_RULE}`, `- ${QUEEN_PICTURE_RULE}`);
+  lines.push("", "## Delegation rules", ...DELEGATION_RULES.map((r) => `- ${r}`), `- ${BATCHING_RULE}`, `- ${CONSOLIDATED_REVIEW_RULE}`, `- ${scoutRule(autoDelegateReads !== false, scoutLabel || undefined)}`, `- ${NO_PREREAD_RULE}`, `- ${QUEEN_PICTURE_RULE}`, `- ${QUEEN_READ_RULE}`);
   if (appIndex) lines.push("", appIndex); // v2.10.0 (ACT-04): what she may look up and propose in this app
   // v1.2.15: the user's own global + project rules, as text (Royal-Swarm rules.md, Antigravity, Claude Code, Codex, project)
   if (rulesText) lines.push("", "## User rules (follow strictly - they override Royal-Swarm defaults)", rulesText);
@@ -2498,7 +2499,7 @@ export class Orchestrator {
    * The worker always leaves the active set (finally), even when a state save or the runner throws, so a crash can
    * never leave NORMAL protocol permanently "one worker busy".
    */
-  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false, resume = null, model = null, record = null, web = false, addDirs = [], checkPermission = null, explicitModel = null, onHandle = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [], noteQuota = false, tieredModel = false, imageRun = false, pictures = null, limits = null, maxTurns = 0, noTools = false }) {
+  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false, resume = null, model = null, record = null, web = false, addDirs = [], checkPermission = null, explicitModel = null, onHandle = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [], noteQuota = false, tieredModel = false, imageRun = false, pictures = null, reads = null, limits = null, maxTurns = 0, noTools = false }) {
     if (!cwd) throw new Error("run needs a working folder");
     let imageLimit = false; // v2.8.4 (HST-12): Nano Banana's own limit never rests the seat's text quota
     const restIfEmpty = (res) => { if (imageLimit) return res; if (noteQuota && classifyWorkerFailure(res) === "quota") this.noteQuotaExhausted(provider.id, res); return res; };
@@ -2602,10 +2603,12 @@ export class Orchestrator {
           ...(noSubagents ? { noSubagents: true, disableFeatures } : {}), // v2.6.0: a Studio seat does its own work
           ...(readOnlyDirs.length ? { readOnlyDirs } : {}),
           ...(maxTurns ? { maxTurns } : {}), ...(noTools ? { noTools: true } : {}),
+          ...(role === "queen" ? { queenReads: true } : {}), // v1.1.1 (CTX-08): big files in parts, no raw transcripts
           ...(effectiveAddDirs.length ? { addDirs: effectiveAddDirs } : {}), // v1.2.15 read-only grants + v1.2.24 project.extraFolders + v1.3.8 attachments
           onEvent: (ev) => {
             // v2.14.0 (CTX-06): the picture past the limit ends this run; runQueenUnlocked() starts it again without it
             if (pictures?.note(ev) && handle) void Promise.resolve(this.runners.stopRun?.(handle.runId, { confirm: true })).catch(() => {});
+            reads?.note(ev);
             // v1.2.19: a Queen / Direct reply never shows a raw (or half-streamed) <!--hmd-next: ...--> tag
             if ((role === "queen" || role === "direct") && ev?.type === "text" && typeof ev.text === "string") {
               const visible = (streamFilter ||= createSuggestionStreamFilter()).push(ev.text);
@@ -2876,13 +2879,15 @@ export class Orchestrator {
       return this.suggestionsOn() ? fitPromptBytes(p, SUGGEST_PROMPT_HINT, cap) : clipMiddleBytes(p, Number.isFinite(cap) ? cap : Infinity, { headShare: 0.3 });
     };
     let pictures = null;
+    let reads = null; // v1.1.1 (CTX-08): Claude Code refuses a transcript itself, but reports the call all the same
     const once = async (resume) => {
       pictures = createPictureCounter({ attached });
+      reads = runner === "claude" ? null : createReadWatch();
       const id = `queen_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
       this.emit("orchestrator", { threadId, phase: "queen", providerId: pick.providerId, resumed: Boolean(resume), web: web === true });
       const m = modelFor(resume);
       lastRunModel = startedModel(resume);
-      return this.runProvider({ provider: pick.provider, prompt: await make(Boolean(resume)), cwd: project?.path || this.standaloneCwd(threadId), effort, readOnly: true, role: "queen", workerId: id, threadId, task: "queen", resume, web, pictures, ...(opts.onHandle ? { onHandle: opts.onHandle } : {}), addDirs: this.grantedFolders(threadId), ...(typeof m === "string" ? { model: m, explicitModel: Boolean(m) && m === runModel } : {}), ...(tierInfo ? { record: { queenTier: tierInfo.tier } } : {}) });
+      return this.runProvider({ provider: pick.provider, prompt: await make(Boolean(resume)), cwd: project?.path || this.standaloneCwd(threadId), effort, readOnly: true, role: "queen", workerId: id, threadId, task: "queen", resume, web, pictures, reads, ...(opts.onHandle ? { onHandle: opts.onHandle } : {}), addDirs: this.grantedFolders(threadId), ...(typeof m === "string" ? { model: m, explicitModel: Boolean(m) && m === runModel } : {}), ...(tierInfo ? { record: { queenTier: tierInfo.tier } } : {}) });
     };
     const t0 = Date.now();
     let res = await once(stored);
@@ -2926,7 +2931,7 @@ export class Orchestrator {
       session = { ...(session || { runner, resumed: false }), sessionId: res.sessionId, ...(lastRunModel ? { model: lastRunModel } : {}) };
     }
     const rotated = continuity && !res.pictureLimit && res.sessionId
-      ? await this.rotateFullSession({ threadId, project, runner, sessionId: res.sessionId, providerId: pick.providerId, runHint, windowTokens: sessionWindowTokens(lastUsage) }) : null;
+      ? await this.rotateFullSession({ threadId, project, runner, sessionId: res.sessionId, providerId: pick.providerId, runHint, transcriptRead: reads?.transcript(res) === true, windowTokens: sessionWindowTokens(lastUsage) }) : null;
     const sessionRotated = rotated || (continuity ? dropped : null);
     const out = { ...res, providerId: pick.providerId, durationMs: Date.now() - t0, ...(session ? { session } : {}), ...(sessionRotated ? { sessionRotated } : {}), ...(pick.warning ? { warning: pick.warning } : {}), ...(tierInfo ? { queenTier: tierInfo.tier, queenModel: tierInfo.label, tierReason: tierInfo.reason } : {}) };
     if (typeof out.text === "string")
@@ -2961,14 +2966,15 @@ export class Orchestrator {
   /**
    * v1.1.1 (CTX-07): a resumed session keeps every file, picture and tool result it ever read. Once it is over the ceiling
    * and a fresh one would be clearly smaller, it is forgotten: the next turn starts from the chat's own history.
+   * A session that swallowed a raw CLI transcript goes at any size (transcriptRead, CTX-08).
    * Returns { tokens, ceiling } for the reply's meta, or null when the session stays.
    */
-  async rotateFullSession({ threadId, project, runner, sessionId, providerId, runHint, windowTokens }) {
-    if (!(windowTokens > 0)) return null;
+  async rotateFullSession({ threadId, project, runner, sessionId, providerId, runHint, windowTokens, transcriptRead = false }) {
+    if (!(windowTokens > 0) && !transcriptRead) return null;
     let ctx = null;
     try { ctx = await this.threadContext(threadId, { project }); } catch { /* then only the window of the model counts */ }
     const limitTokens = Math.min(contextLimitTokens({ modelHint: runHint }), ctx?.limitTokens || Infinity);
-    if (!queenSessionOverCeiling({ windowTokens, limitTokens, freshTokens: ctx?.estimatedTokens ?? ctx?.usedTokens ?? 0 })) return null;
+    if (!queenSessionOverCeiling({ windowTokens, limitTokens, freshTokens: ctx?.estimatedTokens ?? ctx?.usedTokens ?? 0, transcriptRead })) return null;
     try {
       if (typeof this.store.clearCliSessions === "function") this.store.clearCliSessions(threadId);
       else this.forgetSession(threadId, runner, sessionId);
@@ -2976,9 +2982,11 @@ export class Orchestrator {
       this.emit("error", { threadId, error: `full session not cleared: ${String(e?.message || e)}` });
       return null;
     }
-    const rotated = { tokens: windowTokens, ceiling: queenSessionCeiling(limitTokens) };
+    const ceiling = queenSessionCeiling(limitTokens);
+    const byTranscript = !(windowTokens >= ceiling);
+    const rotated = { tokens: windowTokens || 0, ceiling, ...(byTranscript ? { reason: "transcript" } : {}) };
     this.emit("orchestrator", { threadId, phase: "session_rotated", providerId, ...rotated });
-    this.emit("notice", { threadId, text: `Queen Bee's session was full (${windowTokens.toLocaleString("en-US")} tokens). Her next reply starts a new session with this chat's history.` });
+    this.emit("notice", { threadId, text: byTranscript ? "Queen Bee read a raw CLI transcript, so her next reply starts a new session with this chat's history." : `Queen Bee's session was full (${windowTokens.toLocaleString("en-US")} tokens). Her next reply starts a new session with this chat's history.` });
     return rotated;
   }
 

@@ -154,8 +154,12 @@ export const QUEEN_SESSION_MIN_SHED_TOKENS = 40_000;
 export function queenSessionCeiling(limitTokens) {
   return Number(limitTokens) > 0 ? Math.min(QUEEN_SESSION_CEILING_TOKENS, Math.floor(Number(limitTokens) * QUEEN_SESSION_CEILING_SHARE)) : QUEEN_SESSION_CEILING_TOKENS;
 }
-/** freshTokens = what the first prompt of a fresh session would take (0 = unknown). A chat that is big by itself is never rotated in a circle. */
-export function queenSessionOverCeiling({ windowTokens, limitTokens, freshTokens = 0 }) {
+/**
+ * freshTokens = what the first prompt of a fresh session would take (0 = unknown). A chat that is big by itself is never rotated in a circle.
+ * transcriptRead (CTX-08): a raw CLI transcript went into the session, so it is given up at any size.
+ */
+export function queenSessionOverCeiling({ windowTokens, limitTokens, freshTokens = 0, transcriptRead = false }) {
+  if (transcriptRead === true) return true;
   const ceiling = queenSessionCeiling(limitTokens);
   return windowTokens >= ceiling && (freshTokens <= 0 || windowTokens - freshTokens >= Math.min(QUEEN_SESSION_MIN_SHED_TOKENS, Math.floor(ceiling / 4)));
 }

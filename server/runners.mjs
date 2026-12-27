@@ -14,6 +14,7 @@ import path from "node:path";
 import { scrubWorkerText } from "./keystore.mjs";
 import { paidDenyList } from "./extensions.mjs"; // v2.11.0 (MED-05)
 import { deniedPathOf } from "./tool_denied.mjs"; // v2.12.2 (WRK-30)
+import { QUEEN_READ_MAX_TOKENS, transcriptRoots } from "./queen_reads.mjs"; // v1.1.1 (CTX-08)
 import { stripAccessToken, resolveDirectCommand, wrapWithExecHelper, execHidden, execHiddenAsync, psHiddenArgs, withCodexGitKeys, withSafeGitDirs, withZeroFlashEnv } from "./subprocess.mjs";
 import { isValidModelId, MODEL_ID_RE } from "./discovery.mjs";
 import { getExtraCliSpec } from "./extra_clis.mjs"; // v2.4 Wave C2: Cursor CLI / Grok Build adapters (stdin-only)
@@ -864,7 +865,11 @@ export function claudeRulePath(dir) {
   const m = /^([a-z]):(.*)$/i.exec(p);
   return m ? `//${m[1].toLowerCase()}${m[2]}` : `/${p}`;
 }
-export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [], mcpConfig = mcpLaunch.mcpConfig, disallowMcp = mcpLaunch.disallow, emptyMcpConfig = emptyMcpConfigPath, web = false, noSubagents = false, readOnlyDirs = [], cwd = null, configDir = null, homeDir = os.homedir(), maxTurns = 0, noTools = false }) {
+/** v1.1.1 (CTX-08): Queen Bee may not load a raw transcript. A Read rule stops a Grep over the same file too (measured on claude.exe 2.1.358). */
+export function queenDenyRules({ homeDir = os.homedir(), configDir = null, codexHome = process.env.CODEX_HOME } = {}) {
+  return transcriptRoots({ homeDir, configDir, codexHome }).map((d) => `Read(${claudeRulePath(d)}/**/*.jsonl)`);
+}
+export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [], mcpConfig = mcpLaunch.mcpConfig, disallowMcp = mcpLaunch.disallow, emptyMcpConfig = emptyMcpConfigPath, web = false, noSubagents = false, readOnlyDirs = [], cwd = null, configDir = null, homeDir = os.homedir(), maxTurns = 0, noTools = false, queenReads = false }) {
   const mid = model || "claude-opus-5-5";
   // v1.2.34: partial messages are the watchdog's heartbeat (without them a long reply or file write prints nothing until
   // its whole block is finished). The stream parser ignores them; the complete messages still follow.
@@ -885,6 +890,7 @@ export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [],
     // v2.5.0 (PLG-03): no plugin / user hook may fire inside a read-only run (fresh or resumed). Never `--bare`, which
     // also drops the Claude Max OAuth sign-in; `--settings` only switches hooks off for this one child.
     a.push("--settings", JSON.stringify(CLAUDE_READONLY_SETTINGS));
+    if (queenReads) a[a.length - 1] = JSON.stringify({ ...CLAUDE_READONLY_SETTINGS, permissions: { deny: queenDenyRules({ homeDir, configDir }) } }); // v1.1.1 (CTX-08)
   } else {
     // Writable runs keep the user's own servers: only an existing RSDS config file is added, never with strict mode.
     if (mcpConfig && fs.existsSync(mcpConfig)) a.push("--mcp-config", mcpConfig);
@@ -1083,7 +1089,7 @@ export function argvLength(file, args = []) { return [file, ...args].reduce((n, 
  * this, so tests can check every provider / model without a real CLI. Prompts ride on stdin for claude / agy / codex /
  * qwen; Copilot / Aider / OpenCode get a temp prompt file past ARGV_PROMPT_MAX (caller must promptFile.cleanup()).
  */
-export function buildRunInvocation({ provider, fullPrompt = "", model = "", effort = "medium", readOnly = false, resume = null, addDirs = [], cwd, web = false, tmpDir, noSubagents = false, readOnlyDirs = [], disableFeatures = [], configDir = null, maxTurns = 0, noTools = false } = {}) {
+export function buildRunInvocation({ provider, fullPrompt = "", model = "", effort = "medium", readOnly = false, resume = null, addDirs = [], cwd, web = false, tmpDir, noSubagents = false, readOnlyDirs = [], disableFeatures = [], configDir = null, maxTurns = 0, noTools = false, queenReads = false } = {}) {
   const text = String(fullPrompt || "");
   const long = text.length > ARGV_PROMPT_MAX;
   let args;
@@ -1092,9 +1098,9 @@ export function buildRunInvocation({ provider, fullPrompt = "", model = "", effo
   let promptFile = null;
   const fileIfLong = () => (long ? (promptFile = writePromptFile(text, tmpDir ? { tmpDir } : {})) : null);
   switch (provider?.runner) {
-    case "claude": args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: web === true, cwd, configDir }); parserKind = "claude"; // v1.2.14: web = WebSearch + WebFetch for a read-only run
+    case "claude": args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: web === true, cwd, configDir, queenReads }); parserKind = "claude"; // v1.2.14: web = WebSearch + WebFetch for a read-only run
       if (noSubagents || readOnlyDirs.length || maxTurns || noTools)
-        args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: true === web, noSubagents, readOnlyDirs, cwd, configDir, maxTurns, noTools }); // v2.6.0 Studio seats only
+        args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: true === web, noSubagents, readOnlyDirs, cwd, configDir, maxTurns, noTools, queenReads }); // v2.6.0 Studio seats only
       break;
     case "agy": args = buildAgyArgs({ model, effort, readOnly, resume, addDirs, planMode: provider.agyPlanMode }); stdinText = agyStdinLine(text); parserKind = "agy"; break; // v2.4.1: prompt over stdin as one stream-json user event
     case "codex":
@@ -1363,7 +1369,7 @@ export function createStreamParser(kind, { activity = null } = {}) {
         const rt = typeof item.text === "string" ? item.text : (Array.isArray(item.summary) ? item.summary.map((x) => (typeof x === "string" ? x : x?.text || "")).join(" ") : "");
         if (rt.trim()) out.push({ type: "thinking", text: rt.trim().slice(0, 400) });
       }
-      else if (item.type === "command_execution") { codexToolCalls++; out.push({ type: "tool", name: "shell", detail: item.command || "" }); }
+      else if (item.type === "command_execution") { codexToolCalls++; out.push({ type: "tool", name: "shell", detail: item.command || "", ...(typeof item.aggregated_output === "string" ? { bytes: Buffer.byteLength(item.aggregated_output, "utf8") } : {}) }); } // bytes: what the command printed into the session (CTX-08)
       else if (item.type === "file_change") {
         codexToolCalls++;
         out.push({ type: "tool", name: "edit", detail: (item.changes || []).map((c) => c.path).join(", ") });
@@ -1588,7 +1594,7 @@ export function resolveReadOnly(readOnly, provider = {}) {
  * { timedOut, stallKind: "silence" | "poll" | "deadline" | "no_progress", lastTool? }.
  * v2.12.2 activityCheckMs (0 = off): the regular look at the bee's real work; onActivityCheck gets { active, text, summary, … }.
  */
-export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, maxRunMs = 0, pollStallMs = null, pollStreakMin = 3, watchTickMs = null, activityCheckMs = 0, onActivityCheck = null, checkActivity = null, firstTokenGraceMs = null, browserScope = null, browserTabKey = null, imageWorkerId = null, accountEnv = null, checkPermission = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [], maxTurns = 0, noTools = false } = {}) {
+export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, maxRunMs = 0, pollStallMs = null, pollStreakMin = 3, watchTickMs = null, activityCheckMs = 0, onActivityCheck = null, checkActivity = null, firstTokenGraceMs = null, browserScope = null, browserTabKey = null, imageWorkerId = null, accountEnv = null, checkPermission = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [], maxTurns = 0, noTools = false, queenReads = false } = {}) {
   if (!provider) throw new Error("provider required");
   // v1.2.6 explicit per-run model override (Direct model chat): strictly validated, never a flag-looking value.
   if (model != null && model !== "" && !isValidModelId(model)) throw new Error("invalid model id");
@@ -1626,7 +1632,7 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   if (!provider.binPath) throw new Error(`${provider.id}: CLI not installed`);
   if (m && !isValidModelId(m)) throw new Error("invalid model id"); // a CLI argument: never flag-looking
   // v1.2.33: one shared builder (prompt over stdin, or a temp prompt file for long Copilot / Aider / OpenCode prompts)
-  const { args, stdinText, parserKind, promptFile } = buildRunInvocation({ provider, fullPrompt, model: m, effort: eff, readOnly: ro, resume, addDirs, cwd, web, noSubagents, readOnlyDirs, disableFeatures, configDir: sanitizeAccountEnv(accountEnv).CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || null, maxTurns, noTools });
+  const { args, stdinText, parserKind, promptFile } = buildRunInvocation({ provider, fullPrompt, model: m, effort: eff, readOnly: ro, resume, addDirs, cwd, web, noSubagents, readOnlyDirs, disableFeatures, configDir: sanitizeAccountEnv(accountEnv).CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || null, maxTurns, noTools, queenReads });
   const cleanupPrompt = () => promptFile?.cleanup();
   const activity = createActivityTracker();
   const parser = createStreamParser(parserKind, { activity });
@@ -1643,6 +1649,7 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   // v2.4 Wave C2: a pooled account only adds its provider's config-dir variable; spawnTracked() still strips the access
   // token from the merged env (BG-02 stripAccessToken) before the child starts.
   const baseEnv = { ...withoutImageEnv(provider.runner === "claude" ? claudeChildEnv(process.env) : process.env), ...image.env, ...sanitizeAccountEnv(accountEnv), ...browser.env };
+  if (queenReads && provider.runner === "claude" && !Object.keys(baseEnv).some((k) => k.toUpperCase() === "CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS")) baseEnv.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS = String(QUEEN_READ_MAX_TOKENS); // v1.1.1 (CTX-08): a limit the user set wins
   const env = provider.runner === "codex" ? withSafeGitDirs(baseEnv, cwd) : baseEnv; // v2.12.2 (WRK-31)
   const runArgs = provider.runner === "codex" ? withCodexGitKeys(args, env) : args;
   const spawnNow = (runId) => {

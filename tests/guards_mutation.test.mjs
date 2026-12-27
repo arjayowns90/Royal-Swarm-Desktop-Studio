@@ -45,6 +45,14 @@ describe("permanent guard suite", () => {
   const cases = [
     // CTX-07 (v1.1.1): a full Queen session is not resumed again
     ["bees:queen-session-ceiling", (f) => edit(f, "server/orchestrator.mjs", "this.store.clearCliSessions(threadId);", "void 0;")],
+    // CTX-08 (v1.1.1): Queen Bee reads big files in parts and never loads raw transcripts
+    ["bees:queen-read-limits", (f) => edit(f, "server/orchestrator.mjs", "...(role === \"queen\" ? { queenReads: true } : {}),", "")],
+    ["bees:queen-read-limits", (f) => edit(f, "server/orchestrator.mjs", "transcriptRead: reads?.transcript(res) === true, ", "")],
+    ["bees:queen-read-limits", (f) => edit(f, "server/orchestrator.mjs", ", `- ${QUEEN_READ_RULE}`", "")],
+    ["bees:queen-read-limits", (f) => edit(f, "server/orchestrator.mjs", "            reads?.note(ev);\n", "")],
+    ["bees:queen-read-limits", (f) => edit(f, "server/runners.mjs", "{ ...CLAUDE_READONLY_SETTINGS, permissions:", "{ permissions:")],
+    ["bees:queen-read-limits", (f) => edit(f, "server/runners.mjs", "configDir, maxTurns, noTools, queenReads }); // v2.6.0", "configDir, maxTurns, noTools }); // v2.6.0")],
+    ["bees:queen-read-limits", (f) => edit(f, "server/runners.mjs", "baseEnv.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS = String(QUEEN_READ_MAX_TOKENS);", "void 0;")],
     // WRK-40 (v1.1.1): an edit runs the checks of what it changed
     ["workers:scoped-verification", (f) => edit(f, "server/orchestrator.mjs", "at most 4 full-window screenshots in total", "as many screenshots as you like")],
     // ART-01: light from inside a picture stays behind its front parts

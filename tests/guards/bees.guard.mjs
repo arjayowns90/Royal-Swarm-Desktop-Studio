@@ -1,4 +1,4 @@
-// Mechanism: Workers and Data & Isolation, v2.14.0 — the four bands of the Bees panel (BEE-01), 8 pictures per Queen turn (CTX-06), the ceiling of her session (CTX-07),
+// Mechanism: Workers and Data & Isolation, v2.14.0 — the four bands of the Bees panel (BEE-01), 8 pictures per Queen turn (CTX-06), the ceiling of her session (CTX-07), her reads (CTX-08),
 // readers that wait for readers (WRK-36) and Astra's web switch (WRK-37). See docs/DESIGN_RULES.md.
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -7,17 +7,17 @@ import { stripJsComments, verdict } from "./_scan.mjs";
 export const guardMeta = {
   id: "bees",
   mechanism: "Workers",
-  rules: ["bees:grouped-panel", "bees:queen-picture-limit", "bees:reader-reports", "bees:codex-web-switch", "bees:queen-session-ceiling"],
+  rules: ["bees:grouped-panel", "bees:queen-picture-limit", "bees:reader-reports", "bees:codex-web-switch", "bees:queen-session-ceiling", "bees:queen-read-limits"],
 };
 
 const ORCH = "server/orchestrator.mjs"; const PICS = "server/queen_pictures.mjs"; const WAVE = "server/wave_planner.mjs"; const RUN = "server/runners.mjs";
-const PANEL = "web/bees_panel.js"; const APP = "web/app.js"; const STORE = "server/state_store.mjs"; const CSS = "web/styles.css"; const FILL = "server/bees_backfill.mjs"; const METER = "server/context_meter.mjs"; const STUDIO = "server/studio.mjs";
+const PANEL = "web/bees_panel.js"; const APP = "web/app.js"; const STORE = "server/state_store.mjs"; const CSS = "web/styles.css"; const FILL = "server/bees_backfill.mjs"; const METER = "server/context_meter.mjs"; const STUDIO = "server/studio.mjs"; const READS = "server/queen_reads.mjs";
 const mod = (ctx, rel) => import(pathToFileURL(path.join(ctx.root, rel)).href);
 const between = (s, from, to) => { const i = s.indexOf(from); const j = i < 0 ? -1 : s.indexOf(to, i + from.length); return j < 0 ? "" : s.slice(i, j); };
 
 export async function run(ctx) {
   const out = [];
-  const code = Object.fromEntries([ORCH, PICS, WAVE, RUN, PANEL, APP, STORE, FILL, METER, STUDIO].map((f) => [f, stripJsComments(ctx.text(f) || "")]));
+  const code = Object.fromEntries([ORCH, PICS, WAVE, RUN, PANEL, APP, STORE, FILL, METER, STUDIO, READS].map((f) => [f, stripJsComments(ctx.text(f) || "")]));
   const orch = code[ORCH];
   const check = (list) => (ok, detail) => { if (!ok) list.push(detail); };
   const selfTest = async (list, file, fn) => { try { await fn(await mod(ctx, file)); } catch (e) { list.push(`${file}: self-test failed: ${e?.message || e}`); } };
@@ -93,6 +93,27 @@ export async function run(ctx) {
     full(P.queenSessionOverCeiling({ windowTokens: 160_000, limitTokens: 400_000 }) && !P.queenSessionOverCeiling({ windowTokens: 170_000, limitTokens: 400_000, freshTokens: 150_000 }), `${METER}: rotate at the ceiling, but never when a fresh session is as big`);
   });
   out.push(verdict("bees:queen-session-ceiling", sc));
+
+  // CTX-08
+  const qr = []; const reads = check(qr);
+  reads(/\.\.\.\(role === "queen" \? \{ queenReads: true \} : \{\}\)/.test(orch), `${ORCH}: every Queen run must ask for the read limits`);
+  reads(/`- \$\{QUEEN_READ_RULE\}`/.test(orch) && /never pass allow_large/.test(code[READS]), `${ORCH}: she must be told the rule`);
+  reads(/reads = runner === "claude" \? null : createReadWatch\(\);/.test(queen) && /, web, pictures, reads,/.test(queen) && /\n\s*reads\?\.note\(ev\);/.test(orch), `${ORCH}: every run of a CLI without deny rules must be watched`);
+  reads(/await this\.rotateFullSession\(\{[^\n]*transcriptRead: reads\?\.transcript\(res\) === true, windowTokens:/.test(queen) && /if \(!\(windowTokens > 0\) && !transcriptRead\) return null;/.test(rotate) && /if \(!queenSessionOverCeiling\(\{[^\n]*, transcriptRead \}\)\) return null;/.test(rotate), `${ORCH}: a session with a transcript in it must be given up, whatever its size`);
+  reads(/if \(queenReads\) a\[a\.length - 1\] = JSON\.stringify\(\{ \.\.\.CLAUDE_READONLY_SETTINGS, permissions: \{ deny: queenDenyRules\(\{ homeDir, configDir \}\) \} \}\);/.test(code[RUN]) && (code[RUN].match(/args = buildClaudeArgs\(\{[^\n]*queenReads \}\)/g) || []).length === 2, `${RUN}: both Claude calls must carry the deny rules, next to the switch that turns hooks off`);
+  reads(/if \(queenReads && provider\.runner === "claude" && [^\n]*\) baseEnv\.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS = String\(QUEEN_READ_MAX_TOKENS\);/.test(code[RUN]) && /bytes: Buffer\.byteLength\(item\.aggregated_output, "utf8"\)/.test(code[RUN]), `${RUN}: one read has a limit, and Codex commands tell how much they printed`);
+  const LOG = "C:/u/.codex/sessions/2026/r.jsonl"; const roots = ["C:/u/.codex/sessions"];
+  await selfTest(qr, READS, (P) => {
+    const seen = (ev, res) => { const w = P.createReadWatch({ roots }); w.note({ type: "tool", ...ev }); return w.transcript(res); };
+    reads(P.QUEEN_READ_MAX_TOKENS === 12_000 && seen({ name: "shell", detail: `cat ${LOG}`, bytes: 90_000 }) && seen({ name: "view_file", detail: LOG }), `${READS}: a transcript that went into her session must be noticed`);
+    reads(!seen({ name: "shell", detail: `cat ${LOG}`, bytes: 200 }) && !seen({ name: "view_file", detail: LOG, sub: true }) && !seen({ name: "view_file", detail: LOG }, { deniedTools: [{ tool: "view_file", path: LOG }] }) && !seen({ name: "view_file", detail: "C:/repo/train.jsonl" }), `${READS}: a glance, a sub-agent, a refused read and any other .jsonl file cost no session`);
+  });
+  await selfTest(qr, RUN, (P) => {
+    const deny = P.queenDenyRules({ homeDir: "C:/u", codexHome: null });
+    reads(deny.length === 2 && deny.every((r) => /^Read\(\/.*\/\*\*\/\*\.jsonl\)$/.test(r)), `${RUN}: one Read rule per transcript folder: ${deny.join(" ")}`);
+  });
+  await selfTest(qr, METER, (P) => reads(P.queenSessionOverCeiling({ windowTokens: 0, limitTokens: 400_000, transcriptRead: true }), `${METER}: a transcript is reason enough`));
+  out.push(verdict("bees:queen-read-limits", qr));
 
   // WRK-36
   const rr = []; const rep = check(rr); const wave = code[WAVE];
