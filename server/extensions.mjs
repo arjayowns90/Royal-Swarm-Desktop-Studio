@@ -625,8 +625,8 @@ export function findSkillForSlash(skills, token) {
 /**
  * Compact summary of enabled skills + rules for the Queen Bee context and worker briefs. v2.5.0 (PLG-03): skills are
  * sorted by SKILL_PRIORITY, deduplicated by slug and — for a bee's `cli` — stripped of the skills that CLI already
- * loads natively, all BEFORE the `maxSkills` slice (so Codex skills never crowd out project skills). `cli: null`
- * (the Queen) stays unfiltered.
+ * loads natively, all BEFORE the `maxSkills` slice (so Codex skills never crowd out project skills). v1.1.1: skills of
+ * Antigravity plugins reach only Antigravity, so they leave before the dedupe. `cli: null` (the Queen) stays unfiltered.
  */
 export function extensionsSummary({ skills = [], rules = [] } = {}, { maxSkills = 40, cli = null } = {}) {
   const lines = [];
@@ -634,6 +634,7 @@ export function extensionsSummary({ skills = [], rules = [] } = {}, { maxSkills 
   const seenSlugs = new Set();
   const on = skills
     .filter((s) => s.enabled)
+    .filter((s) => !cli || cli === "agy" || s.source !== "antigravity-plugin") // v1.1.1: only Antigravity can load these
     .map((s, order) => ({ s, order }))
     .sort((a, b) => skillRank(a.s.source) - skillRank(b.s.source) || a.order - b.order)
     .map(({ s }) => s)

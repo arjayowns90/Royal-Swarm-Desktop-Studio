@@ -80,6 +80,11 @@ const DEEP_FILE_COUNT = 4;
 // asks for both in every coding brief. A negated word ("do not refactor") does not count.
 const DEEP_HINT_RE = /(?<!\b(?:not|no|never|without|don't|avoid)\s(?:\w+\s)?)\b(?:architect\w*|refactor\w*|redesign\w*|rewrit\w*|migrat\w*|race conditions?|deadlock\w*|concurrency|memory leaks?|intermittent\w*|flaky|multi-file|tricky|complex|deep audit|security audit|spatial|ui layout|visual design)\b/i;
 
+/** v1.1.1: how many different files or folders of the program itself a task names. Its tests and docs do not make it harder. */
+const NOT_PROGRAM_RE = /(?:^|\/)(?:tests|docs)(?:\/|$)|\.(?:test|spec|guard)\.[^/]+$|\.md$/;
+const programFiles = (paths) => new Set((Array.isArray(paths) ? paths : [])
+  .map((p) => String(p).trim().replace(/[\\/]+/g, "/").replace(/^(?:\.\/)+|\/$/g, "").toLowerCase()).filter((p) => p && !NOT_PROGRAM_RE.test(p))).size;
+
 /** "claude-opus-5-6" -> "Opus 5.6". */
 export function claudeModelLabel(id) {
   const m = CLAUDE_ID_RE.exec(String(id || ""));
@@ -94,7 +99,7 @@ export function difficultyOf(item = {}, { specialty = null } = {}) {
   const attempt = Math.max(Number(item.attempt) || 1, Number(item.studio?.attempt) || 1);
   const type = item.taskType || "code";
   const text = String(item.studio?.title || item.task || "").slice(0, 4000);
-  const files = Math.max(item.owns?.length || 0, item.studio?.files?.length || 0);
+  const files = Math.max(programFiles(item.owns), programFiles(item.studio?.files));
   if (attempt >= 2) return { tier: "deep", why: `attempt ${attempt}, so the strongest model takes over` };
   if (["high", "xhigh", "max", "ultra"].includes(item.effort)) return { tier: "deep", why: `${item.effort} effort` };
   if (item.effort === "low") return { tier: "light", why: "low effort" };

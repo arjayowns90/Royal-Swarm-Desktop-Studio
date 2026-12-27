@@ -1160,6 +1160,7 @@ describe("permanent guard suite", () => {
     ["cli_plugins:readonly-hooks-and-skill-summary", (f) => edit(f, "server/runners.mjs", "    a.push(\"--settings\", JSON.stringify(CLAUDE_READONLY_SETTINGS));\n", "")],
     ["cli_plugins:readonly-hooks-and-skill-summary", (f) => append(f, "server/runners.mjs", "export const zzBare = [\"--bare\"];")],
     ["cli_plugins:readonly-hooks-and-skill-summary", (f) => edit(f, "server/extensions.mjs", "  const on = skills\n    .filter((s) => s.enabled)", "  const on = skills.slice(0, maxSkills)\n    .filter((s) => s.enabled)")],
+    ["cli_plugins:readonly-hooks-and-skill-summary", (f) => edit(f, "server/extensions.mjs", "    .filter((s) => !cli || cli === \"agy\" || s.source !== \"antigravity-plugin\")", "")],
     ["cli_plugins:readonly-hooks-and-skill-summary", (f) => edit(f, "server/extensions.mjs", "return idx < 0 ? 999 : idx; };", "return idx; };")],
     ["cli_plugins:readonly-hooks-and-skill-summary", (f) => edit(f, "server/cli_plugins.mjs", "reach: computeReach(inst ? { kind: \"plugin\", cli } : null, { homeDir }) };", "reach: { claude: \"native\", agy: \"none\", codex: \"none\" } };")],
     ["cli_plugins:readonly-hooks-and-skill-summary", (f) => edit(f, "server/extensions.mjs", "fileSha256(c) === srcHash", "fs.existsSync(c)")],

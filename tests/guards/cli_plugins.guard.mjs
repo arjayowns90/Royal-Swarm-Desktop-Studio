@@ -176,6 +176,8 @@ export async function run(ctx) {
     const iFilter = sum.indexOf("!native || !native.has(s.source)");
     const iSlice = sum.indexOf(".slice(0, maxSkills)");
     if (iSort < 0 || iFilter < 0 || iSlice < 0 || !(iSort < iSlice && iFilter < iSlice)) p.push(`${EXT}: extensionsSummary() must sort by SKILL_PRIORITY and drop natively loaded skills BEFORE slicing to maxSkills`);
+    const iAgyOnly = sum.indexOf('.filter((s) => !cli || cli === "agy" || s.source !== "antigravity-plugin")');
+    if (iAgyOnly < 0 || iAgyOnly > sum.indexOf("seenSlugs.has(") || iAgyOnly > iSlice) p.push(`${EXT}: extensionsSummary() must drop antigravity-plugin skills for every other CLI, before the dedupe and the slice`);
     if (/skills\.slice\(|\.slice\(0, maxSkills\)[\s\S]*?\.filter\(/.test(sum)) p.push(`${EXT}: extensionsSummary() must never slice before filtering`);
     const reach = fnBody(ext, /export function computeReach\(/);
     if (!reach || !/fileSha256\(c\) === srcHash/.test(reach) || !/accountScope: "Default account"/.test(reach)) p.push(`${EXT}: computeReach() must mark "bridged" only for a hash-equal SKILL.md copy and label the Default account`);
