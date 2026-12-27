@@ -177,6 +177,16 @@ export class LineParser {
 /** All commands of one finished text. */
 export function parseText(text, opts) { const p = new LineParser(opts); return [...p.feed(text), ...p.end()]; }
 
+/** Enter and Tab inside a text are keys that send or move on, not text. They become steps of their own, so each Enter is
+ * asked for alone. The shell refuses a text that still holds one. */
+export const MAX_SPLIT_STEPS = 40;
+export function splitTyped(a) {
+  if (a?.type !== "type" || !/[\r\n\t]/.test(a.text)) return [a];
+  const out = a.text.replace(/\r\n?/g, "\n").split(/([\n\t])/).filter(Boolean).map((s) => (s === "\n" ? { type: "press", combo: "enter" } : s === "\t" ? { type: "press", combo: "tab" } : { type: "type", text: s }));
+  if (out.length > MAX_SPLIT_STEPS) throw bad("type", `the text has too many lines, at most ${MAX_SPLIT_STEPS} parts fit into one step`);
+  return out;
+}
+
 /** An action as the one line that parses back to it (what the edit box shows). */
 export function formatAction(a) {
   const q = (s) => `"${String(s).replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\t/g, "\\t")}"`;

@@ -9,8 +9,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { backupFile } from "./data_layout.mjs";
-import { computeUiaDelta, formatAction, indexBadges, instantMatch, normalizeElements, parseLine, parseText } from "./royal_sky_dsl.mjs";
-import { createEchoGuard, DEFAULT_MODE, MODES, resolveOpenUrl, SafetyGate } from "./royal_sky_safety.mjs";
+import { computeUiaDelta, formatAction, indexBadges, instantMatch, normalizeElements, parseLine, parseText, splitTyped } from "./royal_sky_dsl.mjs";
+import { createEchoGuard, DEFAULT_MODE, MODES, resolveOpenUrl, SafetyGate, validateOpenUrl } from "./royal_sky_safety.mjs";
 import { writeJsonAtomic } from "./state_store.mjs";
 
 export const ROYAL_SKY_FILE = "royal_sky.json";
@@ -36,6 +36,8 @@ export const signTicket = (key, payload) => crypto.createHmac("sha256", Buffer.f
 // ==== Workflows with {{field}} ====
 const FIELD_RE = /\{\{([A-Za-z][A-Za-z0-9_]{0,31})\}\}/g;
 const TEXT_VERBS = /^(?:type|focus|open_url|ask|done)$/;
+/** The limits of parseLine() once more: it only saw the short marks, not the values. */
+const FILLED_MAX = Object.freeze({ text: 2000, title: 200, url: 2048, question: 500, summary: 500 });
 const MARK = (i) => `\uE000${i}\uE001`;
 /** One workflow line with its values -> an action. Values go into the parsed text, so a value can never become a command. */
 function bindLine(line, values, opts) {
@@ -52,6 +54,7 @@ function bindLine(line, values, opts) {
   if (/\{\{|\}\}/.test(marked)) throw err(400, "A field must look like {{name}}, with letters, digits and _ only", "bad_field");
   const action = parseLine(marked, opts); const fill = (s) => s.replace(/\uE000(\d+)\uE001/g, (_, i) => names[Number(i)]);
   for (const k of ["text", "title", "url", "question", "summary"]) if (typeof action[k] === "string") action[k] = fill(action[k]);
+  for (const [k, max] of Object.entries(FILLED_MAX)) if (typeof action[k] === "string" && action[k].length > max) throw err(400, `The ${k} is too long with these values (at most ${max} characters)`, "too_long");
   return action;
 }
 /** Checks a workflow text and names its fields: { lines, fields }. Throws with the number of the bad line. */
@@ -79,7 +82,7 @@ function cleanObservation(o, now) {
   if (!isObj(o)) throw err(400, "an observation is required");
   const width = int(o.width); const height = int(o.height); if (!(width > 0 && height > 0 && width <= 32768 && height <= 32768)) throw err(400, "the picture size is missing");
   const windows = (Array.isArray(o.windows) ? o.windows.slice(0, 80) : []).map((w) => ({
-    hwnd: /^\d{1,20}$/.test(String(w?.hwnd ?? "")) ? String(w.hwnd) : "", title: text(w?.title, 200), process: text(w?.process, 80), rect: rectOf(w?.rect), elevated: w?.elevated === false ? false : true, own: w?.own === true,
+    hwnd: /^\d{1,20}$/.test(String(w?.hwnd ?? "")) ? String(w.hwnd) : "", title: text(w?.title, 200), process: text(w?.process, 80), rect: rectOf(w?.rect), elevated: w?.elevated === false ? false : true, own: w?.own === true, desktop: w?.desktop === true,
   })).filter((w) => w.hwnd && w.rect);
   return {
     captureId: text(o.captureId, 64), width, height, windows, targetHwnd: String(o.targetHwnd ?? ""), elements: normalizeElements(o.elements), focusPassword: o.focusPassword === false ? false : o.focusPassword === true ? true : null,
@@ -96,7 +99,7 @@ const area = (r) => (r[2] - r[0]) * (r[3] - r[1]);
 export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openUrl = async () => ({ ok: false, error: "not available" }), planTask = null, lookup = undefined, echo = null, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
   const key = typeof signKey === "string" && /^[0-9a-f]{64}$/.test(signKey) ? signKey : null;
   const file = path.join(dataDir, ROYAL_SKY_FILE); const ears = echo || createEchoGuard({ now });
-  let mode = DEFAULT_MODE; let stopped = null; let look = null; let badges = []; let delta = null; let stale = true; let plan = null; let planning = null; let log = []; let epoch = 0; let timer = null; let seq = 0; let closed = false;
+  let mode = DEFAULT_MODE; let stopped = null; let look = null; let badges = []; let delta = null; let stale = true; let zoom = null; let plan = null; let planning = null; let log = []; let epoch = 0; let timer = null; let seq = 0; let closed = false;
   let saved = load();
 
   function load() {
@@ -113,8 +116,8 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
   const persist = () => writeJsonAtomic(file, { version: 1, ...saved });
   const changed = () => { if (!closed) emit("royal_sky", { at: now() }); };
   const note = (kind, message, extra = {}) => { log = [{ id: ++seq, at: now(), kind, text: text(message, 300), ...extra }, ...log].slice(0, LOG_MAX); };
-  /** What the log and the spoken text may say about a step: never the typed words. */
-  const label = (a) => (a.type === "type" ? `type ${a.text.length} characters` : a.type === "click" && a.label ? `click "${a.label}"` : formatAction(a));
+  /** What the log and the spoken text may say about a step: never the typed words, a question, or more of a link than its host. */
+  const label = (a) => (a.type === "type" ? `type ${a.text.length} characters` : a.type === "open_url" ? `open ${validateOpenUrl(a.url).host || "a link"}` : a.type === "ask" || a.type === "done" ? a.type : a.type === "click" && a.label ? `click "${a.label}"` : formatAction(a));
   const say = (s) => { if (s && saved.speakBack) ears.spoke(s); return s; };
 
   // ==== Classify ====
@@ -126,8 +129,8 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
     if (a.type === "focus") { const q = a.title.toLowerCase(); return { window: look?.windows.find((w) => !w.own && w.title.toLowerCase().includes(q)) || null, element: null }; }
     if (a.x !== undefined) {
       const window = look?.windows.find((w) => !w.own && inside(w.rect, a.x, a.y)) || null; const el = window && window.hwnd === look.targetHwnd ? elementAt(a.x, a.y) : null;
-      const end = a.type === "drag" ? look?.windows.find((w) => !w.own && inside(w.rect, a.x2, a.y2)) || null : window;
-      return { window: end === window ? window : null, element: el }; // a drag from one window into another counts as unknown
+      const endElement = a.type === "drag" && el ? elementAt(a.x2, a.y2) : null; const end = a.type === "drag" ? look?.windows.find((w) => !w.own && inside(w.rect, a.x2, a.y2)) || null : window;
+      return { window: end === window ? window : null, element: el, endElement }; // a drag from one window into another counts as unknown
     }
     return { window: targetWindow(), element: null, focusPassword: look ? look.focusPassword : null };
   }
@@ -138,6 +141,8 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
     step.action = { type: "click", x: step.pin.x, y: step.pin.y, button: step.badge.button, count: step.badge.count, label: step.pin.name };
     return "";
   }
+  /** What a step really goes to: this window in this place, and this control in this place. */
+  const targetOf = (ctx) => JSON.stringify([ctx.window?.hwnd, ctx.window?.rect, ...[ctx.element, ctx.endElement].map((e) => e && [e.name, e.role, e.rect])]);
   function classify(step) {
     if (!["pending", "preview", "approved", "blocked"].includes(step.state)) return;
     if (step.broken) { Object.assign(step, { state: "blocked", risk: "critical", lock: true, reasons: [step.broken], codes: ["invalid"] }); return; }
@@ -145,10 +150,11 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
     const ctx = contextOf(step); const d = new SafetyGate({ mode }).decide(step.action, ctx);
     const why = miss || d.blocked || (look && !ctx.window && d.decision !== "run" && step.action.type !== "open_url" ? noWindow(step.action) : "");
     Object.assign(step, { risk: d.risk, lock: d.lock, reasons: d.reasons, codes: d.codes, window: ctx.window ? { title: ctx.window.title, process: ctx.window.process, hwnd: ctx.window.hwnd, rect: ctx.window.rect } : null, error: why || null });
-    step.sig = crypto.createHash("sha256").update(JSON.stringify([formatAction(step.action), d.risk, d.codes, step.window?.hwnd, step.window?.title, why])).digest("hex").slice(0, 16);
+    step.target = step.action.type === "open_url" ? "" : targetOf(ctx);
+    step.sig = crypto.createHash("sha256").update(JSON.stringify([formatAction(step.action), d.risk, d.codes, step.window?.hwnd, step.window?.title, step.target, why])).digest("hex").slice(0, 16);
     if (why) step.state = "blocked";
     else if (mode !== "approve_each") step.state = "preview";
-    else if (step.state !== "approved" || d.lock || step.batchHwnd !== (step.window?.hwnd || null)) { step.state = "pending"; step.batch = false; } // riskier now, or another window: ask again
+    else if (step.state !== "approved" || d.lock || step.approvedTarget !== step.target) { step.state = "pending"; step.batch = false; } // riskier now, or another window, control or place: ask again
   }
   const noWindow = (a) => (a.type === "focus" ? "No open window has this title" : a.type === "drag" ? "A drag must start and end in the same window" : "There is no window to control at this place");
   const reclassify = () => { for (const s of plan?.steps || []) classify(s); };
@@ -156,10 +162,18 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
 
   // ==== Plans ====
   function closePlan(state, why) { for (const s of plan?.steps || []) if (OPEN.includes(s.state)) { s.state = state; s.error ||= why || null; } clearTimer(timer); timer = null; }
+  const newStep = (a, { line = "", error = null } = {}) => ({ id: crypto.randomUUID(), action: a, badge: a.type === "click_badge" ? a : null, pin: null, broken: error, state: "pending", batch: false, line: line || formatAction(a), at: 0 });
+  /** One command -> its steps: a text with Enter or Tab inside becomes several, a broken line one that says why. */
+  function stepsOf(it) {
+    if (it.error || !it.action) return [newStep({ type: "done", summary: "" }, it)];
+    let parts; try { parts = splitTyped(it.action); } catch (e) { return [newStep({ type: "done", summary: "" }, { line: formatAction(it.action).slice(0, 200), error: e.message })]; }
+    return parts.map((a) => newStep(a, { line: parts.length === 1 ? it.line : "" }));
+  }
+  const PLAN_FROM = Object.freeze({ instant: "a direct command", typed: "typed steps", ai: "the AI", workflow: "a workflow" });
   function newPlan(items, { source, title, by = null }) {
     closePlan("cancelled", "Replaced by a newer request");
-    plan = { id: crypto.randomUUID(), title: text(title, 200), source, by, at: now(), question: null, summary: null, steps: items.map((it) => { const a = it.action || { type: "done", summary: "" }; return { id: crypto.randomUUID(), action: a, badge: a.type === "click_badge" ? a : null, pin: null, broken: it.error || null, state: "pending", batch: false, line: it.line || formatAction(a), at: 0 }; }) };
-    reclassify(); note("plan", `New plan: ${plan.title}`, { steps: plan.steps.length }); advance(); changed(); return plan;
+    plan = { id: crypto.randomUUID(), title: text(title, 200), source, by, at: now(), question: null, summary: null, steps: items.flatMap(stepsOf) };
+    reclassify(); const n = plan.steps.length; note("plan", `New plan from ${PLAN_FROM[source] || "a request"}, ${n} step${n === 1 ? "" : "s"}`, { steps: n }); advance(); changed(); return plan; // the words of the request stay out of the log
   }
   /** Steps that only look, wait or talk need nobody. In Dry-Run nothing runs, not even those. */
   function advance() {
@@ -169,8 +183,9 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
       const a = s.action;
       if (a.type === "wait") { s.state = "running"; s.at = now(); const mine = epoch; const planId = plan.id; timer = setTimer(() => { timer = null; if (mine !== epoch || plan?.id !== planId || s.state !== "running") return; s.state = "done"; advance(); changed(); }, a.ms); timer?.unref?.(); return; }
       if (a.type === "show_numbers") saved.showNumbers = a.on;
+      if (a.type === "zoom") zoom = { x: a.x, y: a.y, w: a.w, h: a.h, n: ++seq }; // the page enlarges this part of its picture
       if (a.type === "ask") { s.state = "done"; plan.question = a.question; closePlan("cancelled", "Waiting for your answer"); return; }
-      if (a.type === "done") { s.state = "done"; plan.summary = a.summary || "Done"; closePlan("cancelled"); note("done", plan.summary); return; }
+      if (a.type === "done") { s.state = "done"; plan.summary = a.summary || "Done"; closePlan("cancelled"); note("done", "Plan finished"); return; }
       s.state = "done";
     }
   }
@@ -183,11 +198,13 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
   function ticket(kind, body) { const t = now(); const payload = JSON.stringify({ v: 1, kind, nonce: crypto.randomBytes(16).toString("hex"), iat: t, exp: t + TICKET_TTL_MS, ...body }); return { payload, sig: signTicket(key, payload) }; }
   /** Signs the step that is due now. Links are opened here and need no ticket. */
   async function issue(s) {
-    const a = s.action; const mine = epoch; s.state = "running"; s.at = now();
+    const a = s.action; const mine = epoch; const planId = plan.id; s.state = "running"; s.at = now();
+    /** After every wait: a stop, another mode or a newer plan ends this step for good. */
+    const still = () => { if (mine === epoch && plan?.id === planId && s.state === "running") return; throw stopped ? err(409, "Stopped.", "stopped") : err(409, "This plan is not open any more.", "cancelled"); };
     if (a.type === "open_url") {
       const fail = (m) => { s.state = "failed"; s.error = m; closePlan("cancelled", "An earlier step did not work"); note("failed", m); changed(); return { step: view(s), opened: false }; };
-      const v = await resolveOpenUrl(a.url, lookup ? { lookup } : {}); if (mine !== epoch) throw err(409, "Stopped.", "stopped"); if (!v.ok) return fail(v.error);
-      const r = await openUrl(v.url); if (mine !== epoch) throw err(409, "Stopped.", "stopped"); if (r?.ok === false) return fail(r.error || "The link could not be opened");
+      const v = await resolveOpenUrl(a.url, lookup ? { lookup } : {}); still(); if (!v.ok) return fail(v.error);
+      let r; try { r = await openUrl(v.url); } catch (e) { r = { ok: false, error: e?.message }; } still(); if (r?.ok === false) return fail(r.error || "The link could not be opened");
       s.state = "done"; stale = true; note("done", `Opened ${v.host}`); advance(); changed(); return { step: view(s), opened: true };
     }
     const { label: _l, ...action } = a;
@@ -214,7 +231,7 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
   const snapshot = () => (expire(), {
     mode, stopped, executor: Boolean(key), speakBack: saved.speakBack, showNumbers: saved.showNumbers, planning: planning ? { text: planning.text, steps: planning.steps } : null, lookNeeded: stale || !look,
     plan: plan && { id: plan.id, title: plan.title, source: plan.source, by: plan.by, question: plan.question, summary: plan.summary, steps: plan.steps.map(view), currentId: current()?.id || null },
-    look: look && { captureId: look.captureId, width: look.width, height: look.height, at: look.at, window: targetWindow() && { title: targetWindow().title, process: targetWindow().process, elevated: targetWindow().elevated }, elements: look.elements.length, elementsOk: look.elementsOk, redacted: look.redacted },
+    look: look && { captureId: look.captureId, width: look.width, height: look.height, at: look.at, window: targetWindow() && { title: targetWindow().title, process: targetWindow().process, elevated: targetWindow().elevated }, elements: look.elements.length, elementsOk: look.elementsOk, redacted: look.redacted }, zoom,
     badges: badges.map(({ n, name, role, x, y, rect }) => ({ n, name, role, x, y, rect })), delta, log: log.slice(0, 60), workflows: saved.workflows.map(({ id, name, lines, fields }) => ({ id, name, lines, fields })),
   });
   const coordsOpts = (coords) => ({ coords: coords === "norm1000" ? "norm1000" : "pixels", width: look?.width, height: look?.height });
@@ -228,14 +245,17 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
         if (b.mode === "approve_each") { if (stopped) throw err(409, "Royal-Sky is stopped. Click Resume first.", "stopped"); if (!key) throw err(409, "Only the Royal-Swarm desktop window can control other programs.", "no_shell"); }
         if (b.mode !== mode) { epoch++; if (plan?.steps.some((s) => s.state === "running")) closePlan("cancelled", "The mode was changed"); mode = b.mode; for (const s of plan?.steps || []) if (s.state === "approved") { s.state = "pending"; s.batch = false; } reclassify(); note("mode", mode === "dry_run" ? "Dry-Run is on" : "Approve Each is on"); advance(); }
       }
+      if (b.zoom !== undefined) { if (b.zoom !== null) throw err(400, "zoom can only be ended here"); zoom = null; }
       for (const k of ["speakBack", "showNumbers"]) if (b[k] !== undefined) { if (typeof b[k] !== "boolean") throw err(400, `${k} must be true or false`); saved = { ...saved, [k]: b[k] }; persist(); }
       changed(); return snapshot();
     },
     /** `full`: a new picture came with it. Without one only windows and controls are looked at again, the shown picture stays. */
     observe(raw) {
-      const next = cleanObservation(raw, now()); const d = computeUiaDelta(look?.targetHwnd === next.targetHwnd ? look.elements : null, next.elements); look = next; stale = false;
+      const next = cleanObservation(raw, now()); const d = computeUiaDelta(look?.targetHwnd === next.targetHwnd ? look.elements : null, next.elements); if (look?.targetHwnd !== next.targetHwnd) zoom = null; look = next; stale = false;
       badges = indexBadges(next.elements, next); delta = { full: d.full, added: d.added, changed: d.changed, removed: d.removed, lines: d.lines }; reclassify(); advance(); changed(); return snapshot();
     },
+    /** The screen could not be looked at. The last look is of another moment, maybe of another program: it is forgotten. */
+    forgetLook() { look = null; badges = []; delta = null; zoom = null; stale = true; reclassify(); changed(); return snapshot(); },
     async command({ text: raw, source = "text", coords } = {}) {
       const t = String(raw ?? "").trim(); if (!t || t.length > 4000) throw err(400, "Say or type what to do");
       const hit = instantMatch(t); const answer = (kind, spoken, extra = {}) => ({ kind, spoken: say(spoken) || "", ...extra, state: snapshot() });
@@ -244,7 +264,8 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
       if (stopped) throw err(409, "Royal-Sky is stopped. Click Resume first.", "stopped");
       if (hit?.kind === "control") {
         if (hit.control === "show_numbers") this.settings({ showNumbers: hit.on });
-        if (hit.control === "dry_run") this.settings({ mode: hit.on ? "dry_run" : "approve_each" });
+        if (hit.control === "dry_run" && (hit.on || source !== "voice")) this.settings({ mode: hit.on ? "dry_run" : "approve_each" });
+        else if (hit.control === "dry_run") return answer("control", "Dry run stays on. Please click Approve Each", { control: "dry_run", on: true }); // a voice from a video could say it too
         return answer("control", hit.spoken, { control: hit.control, on: hit.on });
       }
       planning?.abort.abort(); planning = null;
@@ -255,7 +276,7 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
       if (!planTask) throw err(503, "Free-form tasks need a signed-in AI. Direct commands still work.");
       const mine = { abort: new AbortController(), text: text(t, 200), steps: 0 }; planning = mine; changed();
       try {
-        const r = await planTask({ request: t, window: targetWindow(), badges, coordsOpts: coordsOpts("pixels"), signal: mine.abort.signal, onStep: (n) => { if (planning === mine) { mine.steps = n; changed(); } } });
+        const r = await planTask({ request: t, window: stale ? null : targetWindow(), badges: stale ? [] : badges, coordsOpts: coordsOpts("pixels"), signal: mine.abort.signal, onStep: (n) => { if (planning === mine) { mine.steps = n; changed(); } } });
         if (planning !== mine) throw err(409, "Stopped.", "stopped");
         planning = null; newPlan(r.steps, { source: "ai", title: t, by: r.by }); return answer("plan", plan.question || (mode === "dry_run" ? "Dry run. Here is the plan" : "Here is the plan. Please check it"));
       } finally { if (planning === mine) { planning = null; changed(); } }
@@ -264,7 +285,7 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
     async approve({ stepId, sig, rest = false } = {}) {
       mustRun(); const s = stepOf(stepId); due(s); if (s.state !== "pending") throw err(409, s.error || "This step cannot be approved", "not_pending");
       if (sig !== s.sig) throw err(409, "The screen changed. Please check this step again.", "changed");
-      s.batch = false; if (rest === true) for (const x of plan.steps) if (x !== s && x.state === "pending" && !x.lock && ["low", "medium"].includes(x.risk)) { x.state = "approved"; x.batch = true; x.batchHwnd = x.window?.hwnd || null; }
+      s.batch = false; if (rest === true) for (const x of plan.steps) if (x !== s && x.state === "pending" && !x.lock && ["low", "medium"].includes(x.risk)) { x.state = "approved"; x.batch = true; x.approvedTarget = x.target; }
       note("approved", label(s.action), { risk: s.risk }); return issue(s);
     },
     /** The next step of a plan whose safe steps were approved together, or { step: null }. */
@@ -272,8 +293,8 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
     reject({ stepId } = {}) { const s = stepOf(stepId); if (!["pending", "preview", "approved", "blocked"].includes(s.state)) throw err(409, "This step is not open any more", "gone"); s.state = "rejected"; note("rejected", label(s.action)); closePlan("cancelled", "An earlier step was rejected"); changed(); return snapshot(); },
     edit({ stepId, line } = {}) {
       const s = stepOf(stepId); if (!["pending", "preview", "blocked", "approved"].includes(s.state)) throw err(409, "This step cannot be changed any more", "gone");
-      let a; try { a = parseLine(line, coordsOpts()); } catch (e) { throw err(400, e.message); }
-      Object.assign(s, { action: a, badge: a.type === "click_badge" ? a : null, pin: null, broken: null, state: "pending", batch: false, line: formatAction(a), error: null }); classify(s); advance(); changed(); return snapshot();
+      let parts; try { parts = splitTyped(parseLine(line, coordsOpts())); } catch (e) { throw err(400, e.message); }
+      const { id: _id, ...first } = newStep(parts[0]); Object.assign(s, first, { error: null }); plan.steps.splice(plan.steps.indexOf(s) + 1, 0, ...parts.slice(1).map((a) => newStep(a))); reclassify(); advance(); changed(); return snapshot();
     },
     result({ stepId, ok, error, code } = {}) {
       const s = stepOf(stepId); if (s.state !== "running") return snapshot(); // stopped or answered meanwhile
@@ -282,8 +303,9 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
       else { s.state = "failed"; s.error = text(error, 300) || "This step did not work"; closePlan("cancelled", "An earlier step did not work"); note("failed", s.error, { code: text(code, 40) }); }
       changed(); return snapshot();
     },
-    /** Ends the stop. The mode stays Dry-Run. The shell needs the ticket to clear its own flag. */
-    resume() { if (!stopped) return { state: snapshot(), ticket: null }; stopped = null; epoch++; stale = true; note("resume", "Ready again, in Dry-Run"); changed(); return { state: snapshot(), ticket: key ? ticket("resume", {}) : null }; },
+    /** Ends the stop, always in Dry-Run. The shell needs the ticket to clear its own flag, and gets one even when only the
+     * shell was stopped: otherwise the two halves could never agree again. */
+    resume() { if (stopped || mode !== DEFAULT_MODE) { epoch++; closePlan("cancelled", "Stopped"); note("resume", "Ready again, in Dry-Run"); } stopped = null; mode = DEFAULT_MODE; stale = true; reclassify(); changed(); return { state: snapshot(), ticket: key ? ticket("resume", {}) : null }; },
     workflows: {
       save({ id, name, steps } = {}) {
         const n = text(name, 80); if (!n) throw err(400, "Please give the workflow a name"); const c = compileWorkflow(steps); const was = id ? findWf(id) : null;
@@ -292,7 +314,7 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
         const w = { id: was?.id || crypto.randomUUID(), name: n, ...c, createdAt: was?.createdAt || now() }; saved = { ...saved, workflows: was ? saved.workflows.map((x) => (x === was ? w : x)) : [...saved.workflows, w] }; persist(); changed(); return { workflow: w };
       },
       remove(id) { const w = findWf(id); saved = { ...saved, workflows: saved.workflows.filter((x) => x !== w) }; persist(); changed(); return { removed: w.id }; },
-      preview({ id, values } = {}) { const gate = new SafetyGate(); return { steps: bindWorkflow(findWf(id), values, coordsOpts()).map((a) => { const s = { action: a, badge: a.type === "click_badge" ? a : null, pin: null }; const miss = s.badge ? pin(s) : ""; const d = gate.decide(s.action, contextOf(s)); return { line: formatAction(a), risk: d.risk, lock: d.lock, reasons: d.reasons, error: miss || d.blocked || null }; }) }; },
+      preview({ id, values } = {}) { const gate = new SafetyGate(); return { steps: bindWorkflow(findWf(id), values, coordsOpts()).flatMap(splitTyped).map((a) => { const s = { action: a, badge: a.type === "click_badge" ? a : null, pin: null }; const miss = s.badge ? pin(s) : ""; const d = gate.decide(s.action, contextOf(s)); return { line: formatAction(a), risk: d.risk, lock: d.lock, reasons: d.reasons, error: miss || d.blocked || null }; }) }; },
       run({ id, values } = {}) { if (stopped) throw err(409, "Royal-Sky is stopped. Click Resume first.", "stopped"); const w = findWf(id); const actions = bindWorkflow(w, values, coordsOpts()); planning?.abort.abort(); planning = null; newPlan(actions.map((action) => ({ action })), { source: "workflow", title: w.name }); return { state: snapshot() }; },
     },
     /** For voice.mjs: every sentence the app speaks, so it is never heard as a command. */

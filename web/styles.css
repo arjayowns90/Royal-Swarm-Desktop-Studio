@@ -5211,7 +5211,8 @@ body[data-palette="light"] .v2-board-seg button.on { color: #ffffff; background:
 .sky-stage { margin-top: 6px; border: 1px solid var(--line); border-radius: 10px; background: #0b0d12; overflow: hidden; }
 .sky-stage.empty { display: grid; place-items: center; min-height: 190px; padding: 20px; color: var(--muted); font-size: 12.5px; line-height: 1.5; text-align: center; }
 .sky-stage.empty span { max-width: 380px; }
-.sky-shot { position: relative; width: 100%; cursor: crosshair; }
+.sky-frame { position: relative; width: 100%; overflow: clip; }
+.sky-shot { position: absolute; left: 0; top: 0; width: 100%; height: 100%; cursor: crosshair; }
 .sky-shot img { display: block; width: 100%; height: 100%; user-select: none; }
 .sky-shot > i, .sky-num { position: absolute; }
 .sky-black { box-sizing: border-box; border: 1px dashed rgba(245,184,60,.75); background: #000; }

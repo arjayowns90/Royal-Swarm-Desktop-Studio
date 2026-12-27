@@ -16,11 +16,12 @@ All notable changes to Royal-Swarm Desktop Studio (RSDS). Build files are on the
 
 **Safety**
 - **Dry-Run first:** every start and every Resume begins in Dry-Run, where nothing is clicked or typed.
-- **You approve every step:** easy steps of one plan can be approved together. Payments, sign-ins, passwords, command lines, system tools, unknown programs, Send and Delete are always asked one by one, with a mouse click.
+- **You approve every step:** easy steps of one plan can be approved together. Payments, sign-ins, passwords, links, Enter, command lines, code editors, system tools, the taskbar, unknown programs and places, Send and Delete are always asked one by one, with a mouse click. Password fields are never clicked.
 - **Secrets are black:** password fields, password managers and windows that could not be checked are painted black before the picture exists. The picture is never saved and never sent to an AI.
-- **Nothing is clicked on a changed screen:** the place is compared with the picture you approved right before the click.
-- **Stops at once:** `Esc` twice, the red button, the word "stop" or End Now. An approval from before the stop is void.
-- **Links:** only public `https://` addresses open. No new network port.
+- **Nothing is clicked on a changed screen:** the place is compared with the picture you approved, once more right before the click. If you move the mouse meanwhile, the step ends.
+- **Stops at once:** `Esc` twice, the red button, the word "stop" or End Now. An approval from before the stop is void, and Resume never continues an old step. Dry-Run works at once too, also while a step runs.
+- **Links:** only public `https://` addresses open. Where a site forwards you afterwards is up to your browser. No new network port.
+- **Administrator windows:** they are always marked, also when the app itself runs as administrator.
 
 **Under the hood**
 - Four new design rules (SKY-01 to SKY-04), each with an automatic check. The marks are drawn inside the app window: there is no second window over your screen.

@@ -5,7 +5,7 @@ export const skyDemoOptions = (extra = {}) => ({ signKey: SKY_DEMO_KEY, openUrl:
 
 /** Runs inside the page before its own code. `window.__sky` holds the calls and lets a test change what the shell answers. */
 export const SKY_SHELL_JS = `(() => {
-  const W = 1920, H = 1080; const sky = window.__sky = { calls: [], fail: {}, guard: false, title: "Acme Orders - Order 1042", process: "excel.exe", focusPassword: false, n: 0 };
+  const W = 1920, H = 1080; const sky = window.__sky = { calls: [], fail: {}, slow: {}, guard: false, title: "Acme Orders - Order 1042", process: "excel.exe", focusPassword: false, n: 0 };
   const els = [["Orders", "TabItem", 330, 176, 440, 212], ["Customers", "TabItem", 446, 176, 580, 212], ["Invoices", "TabItem", 586, 176, 700, 212], ["Search orders", "Edit", 1180, 176, 1560, 212],
     ["Order 1042", "ListItem", 330, 250, 860, 304], ["Order 1041", "ListItem", 330, 312, 860, 366], ["Order 1040", "ListItem", 330, 374, 860, 428], ["Order 1039", "ListItem", 330, 436, 860, 490],
     ["Customer name", "Edit", 930, 312, 1540, 354], ["Delivery note", "Edit", 930, 406, 1540, 500], ["Save draft", "Button", 930, 760, 1090, 806], ["Print", "Button", 1106, 760, 1226, 806], ["Send order", "Button", 1380, 760, 1540, 806]];
@@ -25,5 +25,5 @@ export const SKY_SHELL_JS = `(() => {
     detect_gpu_adapters: () => [{ name: "AMD Radeon RX 6950 XT", vendor: "AMD", vramMb: 16337, backend: "DirectML / Vulkan / CPU", software: false }, { name: "Microsoft Basic Render Driver", vendor: "Other", vramMb: 0, backend: "CPU", software: true }],
     sky_capture: () => { sky.n++; return look(draw()); }, sky_observe: () => look(null), sky_guard: (a) => (sky.guard = a.on), sky_execute: () => null, sky_stop: () => null, sky_resume: () => null,
   };
-  window.__TAURI_INTERNALS__ = { transformCallback: () => 1, invoke: async (cmd, args = {}) => { if (!does[cmd]) return null; sky.calls.push([cmd, args]); if (sky.fail[cmd]) { const e = sky.fail[cmd]; delete sky.fail[cmd]; throw e; } return does[cmd](args); } };
+  window.__TAURI_INTERNALS__ = { transformCallback: () => 1, invoke: async (cmd, args = {}) => { if (!does[cmd]) return null; sky.calls.push([cmd, args]); if (sky.slow[cmd]) { const ms = sky.slow[cmd]; delete sky.slow[cmd]; await new Promise((r) => setTimeout(r, ms)); } if (sky.fail[cmd]) { const e = sky.fail[cmd]; delete sky.fail[cmd]; throw e; } return does[cmd](args); } };
 })();`;

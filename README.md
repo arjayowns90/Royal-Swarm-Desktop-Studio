@@ -4,7 +4,7 @@
 
 A Windows desktop app that runs the AI coding CLIs you already use as one coordinated team, from your own computer.
 
-**Version 1.1.0 (RSDS)** · GPL-3.0
+**Version 1.1.0 (RSDS)** · GPL-3.0-only
 
 [Download](../../releases/latest) · [Tutorial](docs/TUTORIAL.md) · [FAQ](docs/FAQ.md) · [Changelog](CHANGELOG.md)
 
@@ -49,7 +49,7 @@ RSDS is the clean third-generation relaunch of the original multi-CLI studio eng
   "scroll down" or "click 11" need no AI; a free sentence becomes a list of steps from an AI you are signed in to.
 
 It starts in Dry-Run, where nothing is clicked, and later every step waits for your approval. Payments, sign-ins, passwords,
-Send and Delete are always asked one by one. If the screen changed, nothing is clicked, and `Esc` twice stops everything.
+links, Enter, Send and Delete are always asked one by one. If the screen changed, nothing is clicked, and `Esc` twice stops everything.
 Password fields and password managers are painted black before the picture of the screen exists.
 
 ### Workspace

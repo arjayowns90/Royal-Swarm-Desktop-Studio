@@ -23,7 +23,9 @@ const PASSWORD_APPS = Object.freeze(["1password", "bitwarden", "keepass", "keepa
 const MONEY_RE = /\b(?:bank|banking|banque|banco|sparkasse|paypal|checkout|check out|payment|payments|billing|credit card|debit card|wallet|stripe|venmo|cash app|zelle|klarna|coinbase|binance|kraken|brokerage|place order|your order|zahlung|kasse|paiement|pago)\b/i;
 const CREDENTIAL_RE = /\b(?:password|passwort|passcode|mot de passe|contraseña|credential|credentials|sign in|log in|login|two-factor|2fa|verification code|one-time code|recovery key|seed phrase|private key|windows security|user account control)\b/i;
 const FINAL_RE = /\b(?:pay|buy|purchase|order|checkout|subscribe|donate|send|submit|transfer|withdraw|delete|remove|erase|discard|format|reset|uninstall|install|run|allow|authorize|grant|sign out|log out|publish|post|bezahlen|kaufen|senden|löschen|überweisen|acheter|payer|envoyer|supprimer|comprar|pagar|enviar|eliminar)\b/iu;
-const COMMAND_TEXT_RE = /\b(?:remove-item|invoke-expression|iex|invoke-webrequest|start-process|set-executionpolicy|encodedcommand|powershell|pwsh|cmd(?:\.exe)?\s*\/[ck]|reg(?:\.exe)?\s+(?:add|delete|import)|regedit|format\s+[a-z]:|diskpart|bcdedit|vssadmin|schtasks|shutdown|mshta|wscript|cscript|certutil|bitsadmin|wmic|rundll32|msiexec|takeown|icacls|net\s+user|sudo|mkfs)\b|\brm\s+-[a-z]*[rf]|\bdel\s+\/[a-z]|\brd\s+\/s|\b(?:curl|wget|iwr)\b[^\n]*\|/i;
+const COMMAND_TEXT_RE = /\b(?:remove-item|invoke-expression|iex|invoke-webrequest|start-process|set-executionpolicy|encodedcommand|powershell|pwsh|cmd(?:\.exe)?\s*\/[ck]|reg(?:\.exe)?\s+(?:add|delete|import)|regedit|format\s+[a-z]:|diskpart|bcdedit|vssadmin|schtasks|shutdown|mshta|wscript|cscript|certutil|bitsadmin|wmic|rundll32|msiexec|takeown|icacls|net\s+user|sudo|mkfs)\b|\brm\s+-[a-z]*[rf]|\bdel\s+\/[a-z]|\brd\s+\/s|\b(?:curl|wget|iwr)\b[^\n]*\||\b(?:javascript|vbscript|data|file):/i;
+/** Programs where typed text can run as a command: an editor with a terminal, the address bar of the Explorer. */
+const COMMAND_APPS = Object.freeze(["code", "cursor", "devenv", "explorer"]);
 
 const appOf = (w) => String(w?.process ?? "").trim().toLowerCase().split(/[\\/]/).pop().replace(/\.exe$/, "");
 const named = (list, app) => Boolean(app) && list.some((p) => app === p || (p.length > 5 && app.startsWith(p)));
@@ -33,7 +35,7 @@ export const isPasswordManager = (w) => named(PASSWORD_APPS, appOf(w));
 export function windowRisks(w) {
   if (!w) return [{ risk: "high", code: "unknown_window", reason: "It is not known which window this goes to" }];
   const out = []; const app = appOf(w); const title = String(w.title ?? "");
-  if (w.elevated !== false) out.push({ risk: "critical", code: "uipi", reason: "This window runs as administrator, or its rights could not be read. Windows blocks input to it" });
+  if (w.elevated !== false) out.push({ risk: "critical", code: "uipi", reason: "This window runs as administrator, or its rights could not be read. Windows usually blocks input to it" });
   if (named(PASSWORD_APPS, app)) out.push({ risk: "critical", code: "password_manager", reason: "This is a password manager" });
   if (named(SYSTEM_APPS, app)) out.push({ risk: "critical", code: "system_tool", reason: "This is a Windows system tool" });
   if (named(SHELL_APPS, app)) out.push({ risk: "critical", code: "terminal", reason: "This is a command line. What is typed there runs as a program" });
@@ -63,7 +65,8 @@ export function validateOpenUrl(raw) {
   return { ok: true, url: u.href, host };
 }
 const isPublicIp = (ip) => !isPrivateOrLoopbackIp(ip) && (net.isIP(ip) !== 6 || /^[23]/.test(ip) || /^::ffff:/i.test(ip));
-/** validateOpenUrl() plus the name lookup: a public name that points into this PC or network is refused. */
+/** validateOpenUrl() plus the name lookup: a public name that points into this PC or network is refused. This is about the
+ * first address only: where that page sends the browser afterwards is up to the browser. */
 export async function resolveOpenUrl(raw, { lookup = dns.promises.lookup } = {}) {
   const v = validateOpenUrl(raw); if (!v.ok) return v;
   let list; try { list = await lookup(v.host, { all: true }); } catch { return { ok: false, error: `The address ${v.host} was not found` }; }
@@ -73,15 +76,22 @@ export async function resolveOpenUrl(raw, { lookup = dns.promises.lookup } = {})
 
 // ==== One action ====
 const rank = (r) => RISKS.indexOf(r);
+/** Keys that only move around. The same list stands in NAV_KEYS of src-tauri/src/royal_sky.rs; a Rust test compares them. */
 const NAV_KEYS = new Set(["up", "down", "left", "right", "pageup", "pagedown", "home", "end", "esc", "tab", "shift+tab", "ctrl+tab", "ctrl+shift+tab", "ctrl+c", "ctrl+a", "ctrl+f", "ctrl+equal", "ctrl+minus", "ctrl+0", "alt+left", "alt+right"]);
+const SUBMIT_RE = /(?:^|\+)enter$/i;
+/** Opens the terminal inside an editor (VS Code, Cursor, JetBrains). */
+const TERMINAL_KEYS_RE = /^(?:ctrl\+(?:shift\+)?(?:`|backquote)|alt\+f12)$/;
+/** A key that puts text into a field: a character, also with Shift or AltGr, Enter, or a paste. */
+const TYPING_KEYS_RE = /^(?:(?:shift\+|ctrl\+alt\+)?(?:[a-z0-9`]|space|enter|equal|minus|plus|comma|period|slash|backslash|semicolon|quote|backquote|bracketleft|bracketright)|ctrl\+(?:shift\+)?v|shift\+insert)$/;
 const DESTRUCTIVE_KEYS = Object.freeze({
   "alt+f4": "Alt+F4 closes the program", "shift+del": "Shift+Delete removes files for good", "win+r": "Win+R opens the Run box", "win+x": "Win+X opens the system menu", win: "The Start menu starts whatever is typed next",
   "ctrl+shift+esc": "This opens the Task Manager", "ctrl+esc": "This opens the Start menu", "ctrl+shift+enter": "This can start a program as administrator", "alt+space": "This opens the window menu", "ctrl+shift+del": "This clears browser data", "ctrl+alt+del": "Windows keeps this shortcut for itself",
 });
 
 /**
- * How risky one action is in its place. `ctx`: { window, focusPassword, element } = the window it goes to, whether a
- * password field has the focus (unknown counts as yes for typing), and the control under the point.
+ * How risky one action is in its place. `ctx`: { window, focusPassword, element, endElement } = the window it goes to,
+ * whether a password field has the focus (unknown counts as yes for typing), and the control under the point (of a drag
+ * also the one under its end). No control means: nobody knows what is there.
  * Returns { risk, lock, blocked, reasons: [text], codes }. `lock` = a person approves this one alone, always.
  */
 export function classifyAction(action, ctx = {}) {
@@ -91,7 +101,7 @@ export function classifyAction(action, ctx = {}) {
   if (!INPUT_ACTIONS.includes(type)) return { risk: "critical", lock: true, blocked: "This action is not known", reasons: [], codes: ["unknown_action"] };
   if (type === "open_url") {
     const v = validateOpenUrl(action.url); if (!v.ok) blocked = v.error;
-    add("medium", "link", "Opens a web page in your browser"); if (MONEY_RE.test(decodeURISafe(action.url))) add("critical", "payment", "This link looks like a banking or payment page");
+    add("high", "link", "Opens a web page in your browser"); if (MONEY_RE.test(decodeURISafe(action.url))) add("critical", "payment", "This link looks like a banking or payment page");
   } else {
     if (ctx.window?.own) blocked = "Royal-Sky never clicks or types into Royal-Swarm itself";
     found.push(...windowRisks(ctx.window));
@@ -100,25 +110,31 @@ export function classifyAction(action, ctx = {}) {
   if (type === "focus") add("low", "focus", "Brings a window to the front");
   if (type === "click" || type === "click_badge" || type === "drag") {
     add("medium", "click", type === "drag" ? "Drags something with the mouse" : "Clicks");
-    if (ctx.element?.password) add("critical", "password_field", "This is a password field");
+    if (ctx.element?.password || ctx.endElement?.password) { blocked ||= "Password fields are never clicked"; add("critical", "password_field", "This is a password field"); }
+    if (ctx.window?.desktop) add("high", "desktop", "This is the Windows desktop or the taskbar. A click there can start or switch any program");
+    if (!ctx.element) add("high", "unknown_control", "It is not known what is at this place");
     if (ctx.element && FINAL_RE.test(ctx.element.name)) add("high", "final", `"${ctx.element.name.slice(0, 60)}" may not be undoable`);
   }
   if (type === "type") {
     add("medium", "typing", "Types text");
     if (ctx.focusPassword !== false) add("critical", "password_field", ctx.focusPassword ? "A password field has the focus" : "It is not known whether a password field has the focus");
     if (COMMAND_TEXT_RE.test(action.text)) add("critical", "command_text", "The text looks like a system command");
+    if (COMMAND_APPS.includes(appOf(ctx.window))) add("high", "command_app", "Text can run as a command in this program");
     if (/[\r\n]/.test(action.text)) add("high", "submits", "The text contains Enter and may send something");
   }
   if (type === "press") {
-    const c = action.combo; const k = c.split("+");
+    const c = String(action.combo ?? "").toLowerCase(); const k = c.split("+");
     if (c === "ctrl+alt+del") blocked = DESTRUCTIVE_KEYS[c];
     if (Object.hasOwn(DESTRUCTIVE_KEYS, c)) add("critical", "destructive_shortcut", DESTRUCTIVE_KEYS[c]);
     else if (k.includes("win")) add("high", "system_shortcut", "Shortcuts with the Windows key act on the whole PC");
     else if (k.includes("del") && appOf(ctx.window) === "explorer") add("high", "deletes", "This deletes the selected files");
     else if (k.includes("alt") && k.includes("f4")) add("critical", "destructive_shortcut", DESTRUCTIVE_KEYS["alt+f4"]);
     else if (k.includes("shift") && k.includes("del")) add("critical", "destructive_shortcut", DESTRUCTIVE_KEYS["shift+del"]);
-    else add(NAV_KEYS.has(c) ? "low" : "medium", "key", `Presses ${c.replace(/\+/g, " + ")}`);
-    if ((c === "enter" || c === "space" || c === "ctrl+v" || c.length === 1) && ctx.focusPassword !== false) add("critical", "password_field", ctx.focusPassword ? "A password field has the focus" : "It is not known whether a password field has the focus");
+    else add(NAV_KEYS.has(c) ? "low" : "medium", "key", `Presses ${k.join(" + ")}`);
+    if (SUBMIT_RE.test(c)) add("high", "submits", "Enter can send, confirm or start something");
+    if (TERMINAL_KEYS_RE.test(c)) add("high", "terminal_shortcut", "This shortcut opens a command line in some programs");
+    if (TYPING_KEYS_RE.test(c) && COMMAND_APPS.includes(appOf(ctx.window))) add("high", "command_app", "Text can run as a command in this program");
+    if (!NAV_KEYS.has(c) && ctx.focusPassword !== false) add("critical", "password_field", ctx.focusPassword ? "A password field has the focus" : "It is not known whether a password field has the focus");
   }
   found.sort((a, b) => rank(b.risk) - rank(a.risk)); const risk = found[0].risk;
   return { risk, lock: rank(risk) >= rank("high"), blocked, reasons: found.map((f) => f.reason), codes: found.map((f) => f.code) };

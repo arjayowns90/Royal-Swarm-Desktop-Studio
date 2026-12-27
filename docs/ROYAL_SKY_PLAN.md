@@ -59,24 +59,32 @@ expires after 20 seconds, and is void after any stop.
 - Reticle, number badges, blackout marks and the preview are DOM elements over one image inside the main WebView2 page.
 - The preview is a still picture taken on request. There is no video loop, so nothing draws while the user is away (GPU-13).
 - The panel is loaded on first open and uses no `backdrop-filter`, no `will-change` and no hover layers (GPU-09).
-- The double-Esc listener is a low-level keyboard and mouse hook on its own message-only thread. It has no window. It runs
-  only while Approve Each is on, and it is removed on stop, on a mode change and on exit.
+- The double-Esc listener is a low-level keyboard hook on its own message thread. It has no window. It runs only while
+  Approve Each is on, is set up again before every step, and is removed on stop, on a mode change and on exit. The mouse is
+  hooked only while a step runs, so a game is never slowed down by a mode that is just switched on.
 
 ## 5. Safety limits
 
 1. **Dry-Run is the default at every start.** The mode is never saved. In Dry-Run no ticket can be made.
 2. **Approve Each** needs a click for each step. "Approve safe steps" covers only steps of low or medium risk
    in one shown plan. A step that turns riskier, or lands in another window, is asked again.
-3. **Always asked one by one, never batched:** password fields, payment and banking windows, admin windows, unknown apps,
-   destructive shortcuts, command-line text, and labels such as Pay, Send or Delete.
+3. **Always asked one by one, never batched:** keys for a password field, payment and banking windows, admin windows,
+   unknown apps, places without a known control, the desktop and the taskbar, terminals and code editors, links, Enter,
+   destructive shortcuts, command-line text, and labels such as Pay, Send or Delete. A password field is never clicked.
+   An approval belongs to one window, one control and one place.
 4. **Blackout before encoding:** password managers, Windows sign-in prompts and password fields (plus 4 px) are painted
-   `#000000` in the raw pixels before a PNG exists. A window that could not be checked for password fields is blacked out whole.
+   `#000000` in the raw pixels before a PNG exists. A window that could not be checked for password fields, or has one
+   without a known place, is blacked out whole. So is our own window when Windows could not leave it out of the picture.
 5. **Checks in the shell right before input:** ticket, stop flag, same window in the same place, not RSDS itself, integrity
-   level (UIPI), password focus, and the 240 x 108 patch around the target (at most 0.3 percent changed).
+   level (UIPI), password focus before every piece of text, and the 240 x 108 patch around the target (at most 0.3 percent
+   changed), once at the start and once after the window came to the front. The move and the click are one batch, and a mouse
+   that was moved by hand ends the step.
 6. **Emergency stop:** red button, `Esc` twice within 400 ms anywhere in Windows, or the user's own mouse or keyboard while
-   a step runs. It cancels plans, cards and tickets, and stays on until the user clicks Resume.
+   a step runs. It cancels plans, cards and tickets, and stays on until the user clicks Resume. A step from before the stop
+   never goes on after a Resume.
 7. **Links:** `https://` to public hosts only. No other scheme, no IP in a private range, no local name, no login in the link.
-   The name is also resolved, and a private answer is refused.
+   The name is also resolved, and a private answer is refused. These checks guard the address that is opened. When the site
+   then forwards to another address, the user's browser handles that, and Royal-Sky does not see it.
 8. **No new port.** Everything is under `/api/royal-sky/*` on the existing `127.0.0.1` server behind the launch token. Bee
    tokens and the phone gateway cannot reach it.
 9. **What leaves the PC:** nothing for instant commands. A free-form task sends the request, the window title and the names
@@ -84,6 +92,10 @@ expires after 20 seconds, and is void after any stop.
 
 ## 6. Known limits
 
+- A see-through layer over the whole screen (some game and recording tools draw one) is checked like any window. When it
+  does not answer, everything it covers is black in the picture. Closing that tool helps.
+- A program can draw its own glass inside a plain window. Windows has no way to ask for that, so such a window still counts
+  as covering what is behind it.
 - Windows does not let a normal app control an admin window. Royal-Sky says so and does not try.
 - Apps that draw their own controls without UI Automation get no number badges. Coordinates still work.
 - The secure desktop (UAC, lock screen) cannot be captured.

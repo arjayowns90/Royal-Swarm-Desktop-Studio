@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,14 @@ const ESC_WINDOW_MS: u64 = 400;
 const TAKEOVER_GRACE_MS: u64 = 450;
 const TYPE_CHUNK: usize = 32;
 const WHEEL_NOTCH: i32 = 120;
+/// A hand that rests on the mouse trembles this much. More means: the user moves it, so nothing is clicked.
+const HAND_SLACK: i32 = 24;
+/// While something is dragged, the mouse has to be exactly where we put it.
+const DRAG_SLACK: i32 = 3;
+/// SECURITY_MANDATORY_HIGH_RID: a program that runs as administrator.
+const HIGH_INTEGRITY: u32 = 0x3000;
+const REPORT_TRIES: u32 = 3;
+const REPORT_PAUSE: Duration = Duration::from_millis(150);
 
 /// Every failure has a short code for the page and one plain sentence for the user.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -43,6 +51,8 @@ fn fail<T>(code: &'static str, message: impl Into<String>) -> Res<T> {
 
 /// The user (or the server) stopped everything. Stays on until a signed resume ticket arrives.
 static STOPPED: AtomicBool = AtomicBool::new(false);
+/// Goes up with every stop. A step remembers the number it began with, so a Resume can never bring an old step back.
+static STOP_GEN: AtomicU64 = AtomicU64::new(0);
 /// A step is moving the mouse or typing right now.
 static DRIVING: AtomicBool = AtomicBool::new(false);
 static DRIVING_SINCE: AtomicU64 = AtomicU64::new(0);
@@ -72,10 +82,58 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
+/// Ends the step that runs and voids every ticket made so far, without a stop that needs a Resume (Dry-Run was switched on).
+fn cancel_running() {
+    LAST_STOP.store(now_ms(), Ordering::SeqCst);
+    STOP_GEN.fetch_add(1, Ordering::SeqCst);
+}
 /// Stops everything at once. Safe from any thread, also from a hook.
 fn stop_now() {
+    cancel_running();
     STOPPED.store(true, Ordering::SeqCst);
-    LAST_STOP.store(now_ms(), Ordering::SeqCst);
+}
+/// Clears the stop flag, but never a stop that came after `gen` was read.
+fn clear_stop(gen: u64) -> Res<()> {
+    STOPPED.store(false, Ordering::SeqCst);
+    if STOP_GEN.load(Ordering::SeqCst) != gen {
+        STOPPED.store(true, Ordering::SeqCst);
+        return stopped();
+    }
+    Ok(())
+}
+
+/// One step, bound to the moment it began. Every batch of input asks check() first.
+#[derive(Clone, Copy)]
+struct Run(u64);
+impl Run {
+    fn begin() -> Self {
+        Self(STOP_GEN.load(Ordering::SeqCst))
+    }
+    fn is_current(self) -> bool {
+        STOP_GEN.load(Ordering::SeqCst) == self.0
+    }
+    fn check(self) -> Res<()> {
+        if STOPPED.load(Ordering::SeqCst) {
+            return stopped();
+        }
+        if !self.is_current() {
+            return fail("cancelled", "This step was ended.");
+        }
+        Ok(())
+    }
+}
+
+/// A lock that is waited for only so long: closing the app must never hang on a step that does not end.
+fn lock_within<T>(m: &Mutex<T>, limit: Duration) -> Option<MutexGuard<'_, T>> {
+    let end = Instant::now() + limit;
+    loop {
+        match m.try_lock() {
+            Ok(g) => return Some(g),
+            Err(TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) if Instant::now() >= end => return None,
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
 }
 
 /// A new signing key for a new server start. Only the server process gets it; no command ever returns it.
@@ -95,10 +153,10 @@ pub(crate) fn shutdown(app: &AppHandle) {
     stop_now();
     if let Some(sky) = app.try_state::<RoyalSky>() {
         #[cfg(windows)]
-        if let Ok(mut g) = sky.guard.lock() {
+        if let Some(mut g) = lock_within(&sky.guard, Duration::from_secs(1)) {
             g.take();
         }
-        if let Ok(mut f) = sky.frame.lock() {
+        if let Some(mut f) = lock_within(&sky.frame, Duration::from_millis(500)) {
             f.take();
         }
     }
@@ -200,6 +258,20 @@ fn visible_parts(r: Rect, above: &[Rect]) -> Vec<Rect> {
         parts = next;
     }
     parts
+}
+
+/// Is it known where on the screen this password field is? A field without a place, or with one outside of its window
+/// although it claims to be visible, could be anywhere: then the whole window has to be black.
+fn password_placed(field: &Rect, window: &Rect, scrolled_away: bool) -> bool {
+    !field.empty() && (scrolled_away || !field.cut(window).empty())
+}
+fn near(a: (i32, i32), b: (i32, i32), slack: i32) -> bool {
+    (a.0 - b.0).abs() <= slack && (a.1 - b.1).abs() <= slack
+}
+/// Runs as administrator, has more rights than we have, or could not be asked. Judged by its own level: when Royal-Swarm
+/// itself runs as administrator, such a window is still one that needs the warning.
+fn counts_as_admin(own: Option<u32>, target: Option<u32>) -> bool {
+    !matches!((own, target), (Some(o), Some(t)) if t <= o && t < HIGH_INTEGRITY)
 }
 
 /// 8-bit BGRA, top row first, no padding.
@@ -422,10 +494,14 @@ fn is_takeover(driving: bool, since_ms: u64, now: u64, own_or_injected: bool) ->
 
 // ==== Text and keys ====
 
-/// UTF-16 in pieces of at most 32 units. A surrogate pair is never cut in half.
-fn utf16_chunks(text: &str) -> Vec<Vec<u16>> {
+/// UTF-16 in pieces of at most 32 units. A surrogate pair is never cut in half. Enter, Tab and other control characters
+/// are keys that send or move on, not text: the server makes steps of their own out of them, here they are refused.
+fn typed_text(text: &str) -> Res<Vec<Vec<u16>>> {
+    if text.chars().any(char::is_control) {
+        return fail("text_keys", "Enter and Tab are steps of their own, so this text was not typed.");
+    }
     let mut out: Vec<Vec<u16>> = vec![vec![]];
-    for c in text.chars().filter(|c| *c != '\r') {
+    for c in text.chars() {
         let mut b = [0u16; 2];
         let units = c.encode_utf16(&mut b);
         if out.last().is_some_and(|l| l.len() + units.len() > TYPE_CHUNK) {
@@ -436,8 +512,15 @@ fn utf16_chunks(text: &str) -> Vec<Vec<u16>> {
         }
     }
     out.retain(|c| !c.is_empty());
-    out
+    Ok(out)
 }
+
+/// Keys that only move around: they may go to a window with a password field without the red warning. The same list as
+/// NAV_KEYS in server/royal_sky_safety.mjs (a test compares them).
+const NAV_KEYS: &[&str] = &[
+    "up", "down", "left", "right", "pageup", "pagedown", "home", "end", "esc", "tab", "shift+tab", "ctrl+tab", "ctrl+shift+tab", "ctrl+c", "ctrl+a", "ctrl+f",
+    "ctrl+equal", "ctrl+minus", "ctrl+0", "alt+left", "alt+right",
+];
 
 /// "ctrl+shift+enter" -> virtual key codes in press order, with the extended-key flag. None = not a key we send.
 fn combo_keys(combo: &str) -> Option<Vec<(u16, bool)>> {
@@ -499,6 +582,8 @@ pub struct SeenWindow {
     rect: Rect,
     elevated: bool,
     own: bool,
+    /// The desktop itself or a taskbar: a click there can start anything.
+    desktop: bool,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct SeenElement {
@@ -511,7 +596,7 @@ pub struct SeenElement {
 #[derive(Debug, Clone, Serialize)]
 pub struct Blackout {
     rect: Rect,
-    /// "password_manager" | "password_field" | "not_checked"
+    /// "password_manager" | "password_field" | "not_checked" | "own_window"
     reason: &'static str,
 }
 #[derive(Debug, Clone, Serialize)]
@@ -587,14 +672,13 @@ pub fn sky_observe(webview: Webview, sky: tauri::State<'_, RoyalSky>) -> Res<Loo
 #[tauri::command(async)]
 pub fn sky_execute(webview: Webview, sky: tauri::State<'_, RoyalSky>, payload: String, sig: String) -> Res<()> {
     only_page(&webview)?;
-    if STOPPED.load(Ordering::SeqCst) {
-        return stopped();
-    }
+    let run = Run::begin(); // before the ticket: a stop from here on ends this step, also after a Resume
+    run.check()?;
     let ticket = take_ticket(&sky, &payload, &sig, "action")?;
     #[cfg(windows)]
     {
-        win::ensure_guard(webview.app_handle(), &sky)?;
-        win::execute(&sky, &ticket)
+        win::ensure_guard(webview.app_handle(), &sky, true)?;
+        win::execute(&sky, run, &ticket)
     }
     #[cfg(not(windows))]
     {
@@ -621,21 +705,24 @@ pub fn sky_stop(sky: tauri::State<'_, RoyalSky>) {
 #[tauri::command(async)]
 pub fn sky_resume(webview: Webview, sky: tauri::State<'_, RoyalSky>, payload: String, sig: String) -> Res<()> {
     only_page(&webview)?;
+    let gen = STOP_GEN.load(Ordering::SeqCst);
     take_ticket(&sky, &payload, &sig, "resume")?;
-    STOPPED.store(false, Ordering::SeqCst);
-    Ok(())
+    clear_stop(gen)
 }
 
-/// Double Esc and "hands off" listener: on while Approve Each is on. true = it runs.
+/// The double-Esc listener: on while Approve Each is on. true = it runs. Off also ends a step that is still running.
 #[tauri::command(async)]
 pub fn sky_guard(webview: Webview, sky: tauri::State<'_, RoyalSky>, on: bool) -> Res<bool> {
     only_page(&webview)?;
     #[cfg(windows)]
     {
         if on {
-            win::ensure_guard(webview.app_handle(), &sky)?;
+            win::ensure_guard(webview.app_handle(), &sky, false)?;
         } else if let Ok(mut g) = sky.guard.lock() {
+            cancel_running(); // inside the lock: a step that begins now has to set up its own listener first
             g.take();
+        } else {
+            cancel_running();
         }
         Ok(on)
     }
@@ -646,12 +733,29 @@ pub fn sky_guard(webview: Webview, sky: tauri::State<'_, RoyalSky>, on: bool) ->
     }
 }
 
-/// Tells the local server about a stop that came from the keyboard, over the connection the shell already has.
+/// Tells the local server about a stop that came from the keyboard, over the connection the shell already has. The server
+/// may be busy for a moment, so it is tried a few times. The shell itself has stopped long before this.
 #[cfg(windows)]
 fn report_stop(app: &AppHandle, reason: &str) {
+    try_again(REPORT_TRIES, REPORT_PAUSE, || {
+        let to = app.try_state::<crate::Shell>().and_then(|s| s.endpoint.lock().ok().and_then(|g| g.clone()));
+        to.is_some_and(|(port, token)| post_stop(port, &token, reason))
+    });
+}
+#[cfg_attr(not(windows), allow(dead_code))]
+fn try_again(tries: u32, wait: Duration, mut once: impl FnMut() -> bool) -> bool {
+    (0..tries).any(|i| {
+        if i > 0 {
+            std::thread::sleep(wait);
+        }
+        once()
+    })
+}
+/// true = the server said that it has stopped.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn post_stop(port: u16, token: &str, reason: &str) -> bool {
     use std::io::{Read, Write};
-    let Some((port, token)) = app.try_state::<crate::Shell>().and_then(|s| s.endpoint.lock().ok().and_then(|g| g.clone())) else { return };
-    let Ok(mut s) = std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(500)) else { return };
+    let Ok(mut s) = std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(500)) else { return false };
     let _ = s.set_write_timeout(Some(Duration::from_millis(500)));
     let _ = s.set_read_timeout(Some(Duration::from_millis(1000)));
     let body = format!("{{\"reason\":\"{reason}\"}}");
@@ -659,9 +763,8 @@ fn report_stop(app: &AppHandle, reason: &str) {
         "POST /api/royal-sky/stop HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nx-hivemind-token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
-    if s.write_all(req.as_bytes()).is_ok() {
-        let _ = s.read(&mut [0u8; 256]);
-    }
+    let mut head = [0u8; 12];
+    s.write_all(req.as_bytes()).is_ok() && s.read_exact(&mut head).is_ok() && &head == b"HTTP/1.1 200"
 }
 
 #[cfg(windows)]

@@ -175,11 +175,126 @@ fn a_hand_on_the_mouse_ends_a_running_step() {
 
 #[test]
 fn text_goes_in_pieces_of_32_units_and_keeps_pairs_whole() {
-    let text = format!("{}\u{1F41D}end\r\n", "a".repeat(31));
-    let c = utf16_chunks(&text);
-    assert_eq!(c.iter().map(Vec::len).collect::<Vec<_>>(), [31, 6]);
-    assert_eq!(String::from_utf16(&c.concat()).unwrap(), text.replace('\r', ""));
-    assert!(utf16_chunks("").is_empty());
+    let text = format!("{}\u{1F41D}end", "a".repeat(31));
+    let c = typed_text(&text).unwrap();
+    assert_eq!(c.iter().map(Vec::len).collect::<Vec<_>>(), [31, 5]);
+    assert_eq!(String::from_utf16(&c.concat()).unwrap(), text);
+    assert!(typed_text("").unwrap().is_empty());
+}
+
+#[test]
+fn enter_and_tab_are_never_hidden_inside_a_text() {
+    for bad in ["a\nb", "a\r\n", "user\tpassword", "\u{8}", "\u{1b}"] {
+        assert_eq!(typed_text(bad).unwrap_err().code, "text_keys", "{bad:?}");
+    }
+}
+
+#[test]
+fn keys_that_only_move_around_are_the_same_list_as_on_the_server() {
+    let js = include_str!("../../server/royal_sky_safety.mjs");
+    let list = js.split("const NAV_KEYS = new Set([").nth(1).and_then(|s| s.split(']').next()).unwrap();
+    let names: Vec<&str> = list.split(',').map(|s| s.trim().trim_matches('"')).collect();
+    assert_eq!(names, NAV_KEYS);
+    assert!(NAV_KEYS.iter().all(|k| combo_keys(k).is_some()));
+    assert!(!NAV_KEYS.iter().any(|k| k.contains("enter") || k.contains("space")));
+}
+
+/// All of it in one test: the stop flag belongs to the whole process, and tests run side by side.
+#[test]
+fn a_step_that_was_stopped_never_goes_on_after_a_resume() {
+    let code = |r: Res<()>| r.map_or_else(|e| e.code, |()| "ok");
+    let old = Run::begin();
+    assert_eq!(code(old.check()), "ok");
+    stop_now();
+    assert_eq!(code(old.check()), "stopped");
+    clear_stop(STOP_GEN.load(Ordering::SeqCst)).unwrap();
+    assert_eq!(code(old.check()), "cancelled", "resumed, but this step is from before the stop");
+    let new = Run::begin();
+    assert_eq!(code(new.check()), "ok");
+    #[cfg(windows)]
+    {
+        let (p, _) = signed("action", 'z', 1000, 2000);
+        let t: Ticket = serde_json::from_str(&p).unwrap();
+        assert_eq!(code(win::execute(&RoyalSky::default(), old, &t)), "cancelled");
+        assert_eq!(code(win::execute(&RoyalSky::default(), new, &t)), "no_picture", "the first check after the stop");
+    }
+    cancel_running();
+    assert_eq!(code(new.check()), "cancelled", "Dry-Run was switched on");
+    assert!(!STOPPED.load(Ordering::SeqCst), "and that needs no Resume");
+    assert!(LAST_STOP.load(Ordering::SeqCst) > 0, "tickets from before are void");
+    // Esc is pressed while a Resume is on its way: the stop wins.
+    let seen = STOP_GEN.load(Ordering::SeqCst);
+    stop_now();
+    assert_eq!(code(clear_stop(seen)), "stopped");
+    assert!(STOPPED.load(Ordering::SeqCst));
+    clear_stop(STOP_GEN.load(Ordering::SeqCst)).unwrap();
+}
+
+#[test]
+fn a_stop_is_reported_again_when_the_server_is_busy() {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let mut heads = vec![];
+        for answer in ["", "HTTP/1.1 503 Service Unavailable\r\n\r\n", "HTTP/1.1 200 OK\r\n\r\n"] {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = [0u8; 1024];
+            let n = s.read(&mut buf).unwrap();
+            heads.push(String::from_utf8_lossy(&buf[..n]).to_string());
+            s.write_all(answer.as_bytes()).unwrap();
+        }
+        heads
+    });
+    assert!(try_again(REPORT_TRIES, Duration::from_millis(1), || post_stop(port, "tok", "esc")));
+    let heads = server.join().unwrap();
+    assert_eq!(heads.len(), 3);
+    assert!(heads[2].starts_with("POST /api/royal-sky/stop HTTP/1.1\r\n") && heads[2].contains("x-hivemind-token: tok\r\n") && heads[2].ends_with(r#"{"reason":"esc"}"#), "{}", heads[2]);
+    let mut n = 0;
+    assert!(!try_again(REPORT_TRIES, Duration::from_millis(1), || { n += 1; false }));
+    assert_eq!(n, 3, "it gives up after three tries");
+}
+
+#[test]
+fn closing_never_waits_for_a_step_that_hangs() {
+    let m = std::sync::Arc::new(Mutex::new(1));
+    let held = m.lock().unwrap();
+    let t0 = Instant::now();
+    assert!(lock_within(&m, Duration::from_millis(40)).is_none());
+    assert!(t0.elapsed() < Duration::from_secs(2));
+    drop(held);
+    assert_eq!(lock_within(&m, Duration::from_millis(40)).map(|g| *g), Some(1));
+}
+
+#[test]
+fn a_password_field_without_a_place_makes_the_whole_window_black() {
+    let win = Rect(100, 100, 900, 700);
+    assert!(password_placed(&Rect(200, 200, 400, 230), &win, false));
+    assert!(password_placed(&Rect(200, 2000, 400, 2030), &win, true), "scrolled out of view");
+    assert!(!password_placed(&Rect(200, 2000, 400, 2030), &win, false), "says it can be seen, but is outside");
+    for bad in [Rect(0, 0, 0, 0), Rect(200, 200, 200, 230), Rect(400, 230, 200, 200)] {
+        assert!(!password_placed(&bad, &win, false) && !password_placed(&bad, &win, true), "{bad:?}");
+    }
+}
+
+#[test]
+fn a_moved_mouse_is_noticed_and_a_resting_hand_is_not() {
+    assert!(near((500, 500), (500 + HAND_SLACK, 500 - HAND_SLACK), HAND_SLACK));
+    assert!(!near((500, 500), (501 + HAND_SLACK, 500), HAND_SLACK));
+    assert!(!near((500, 500), (500, 504), DRAG_SLACK));
+}
+
+#[test]
+fn an_administrator_window_is_marked_whatever_rights_we_have() {
+    let (normal, high, system) = (Some(0x2000), Some(0x3000), Some(0x4000));
+    assert!(!counts_as_admin(normal, normal));
+    assert!(!counts_as_admin(normal, Some(0x1000)));
+    assert!(counts_as_admin(normal, high));
+    assert!(counts_as_admin(high, high), "also when Royal-Swarm runs as administrator");
+    assert!(!counts_as_admin(high, normal));
+    assert!(counts_as_admin(system, high) && counts_as_admin(system, system));
+    assert!(counts_as_admin(Some(0x1000), normal), "more rights than we have");
+    assert!(counts_as_admin(normal, None) && counts_as_admin(None, normal), "unknown");
 }
 
 #[test]
@@ -237,6 +352,84 @@ mod live {
             assert!(s.1.iter().any(|(role, name, secret)| *role == "Button" && name == "Send it" && !secret), "{:?}", s.1);
             assert!(s.1.iter().any(|(role, name, secret)| *role == "Edit" && name.is_empty() && *secret), "the field is listed without a name: {:?}", s.1);
         });
+    }
+    #[test]
+    fn a_listener_nobody_waits_for_takes_its_hook_away() {
+        assert!(win::tests_support::orphan_hook_ends());
+    }
+    #[test]
+    fn the_listener_can_be_set_up_again_while_it_runs() {
+        let mut g = win::Guard::start(|_| {}).unwrap();
+        g.rearm().unwrap();
+        assert!(g.alive());
+        let t0 = std::time::Instant::now();
+        drop(g);
+        assert!(t0.elapsed() < std::time::Duration::from_secs(2));
+    }
+    #[test]
+    fn helper_windows_are_no_target_and_the_desktop_is_marked() {
+        const TOOL: u32 = 0x80;
+        const NOACTIVATE: u32 = 0x0800_0000;
+        assert!(win::can_be_target("Notes", 0));
+        assert!(!win::can_be_target("", 0) && !win::can_be_target("Helper", NOACTIVATE) && !win::can_be_target("Tool", TOOL));
+        for c in ["Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW"] {
+            assert!(win::is_desktop(c), "{c}");
+        }
+        assert!(!win::is_desktop("CabinetWClass"), "a folder window is an ordinary window");
+    }
+    #[test]
+    fn only_a_plain_window_hides_what_is_behind_it() {
+        const CAPTION: u32 = 0x00C0_0000;
+        assert!(win::covers_fully(CAPTION, 0, false));
+        assert!(!win::covers_fully(CAPTION, 0, true), "it has a shape of its own");
+        assert!(!win::covers_fully(0x0080_0000, 0, false), "a border only");
+        for (ex, what) in [(0x0008_0000, "layered"), (0x20, "clicks pass"), (0x0020_0000, "drawn without a surface")] {
+            assert!(!win::covers_fully(CAPTION, ex, false), "{what}");
+        }
+    }
+    #[test]
+    fn an_own_window_that_stays_in_the_picture_is_reported() {
+        win::tests_support::with_test_window(|h| {
+            let (gone, exposed, back) = win::tests_support::left_out(h);
+            assert!(gone, "Windows leaves the own window out");
+            assert_eq!(exposed, vec![super::Rect(60, 60, 80, 80)], "only the part on this screen, and only the window that failed");
+            assert!(back, "the old setting is back");
+        });
+    }
+    #[test]
+    fn a_window_with_a_lost_password_field_is_black_as_a_whole() {
+        use super::Rect;
+        let all = Rect(0, 0, 100, 100);
+        assert_eq!(win::tests_support::black_for(true, vec![Rect(0, 0, 0, 0)]), vec![(all, "not_checked")]);
+        assert_eq!(win::tests_support::black_for(false, vec![Rect(20, 20, 60, 40)]), vec![(Rect(20, 20, 60, 40).grow(super::PASSWORD_MARGIN), "password_field")]);
+        assert!(win::tests_support::black_for(false, vec![]).is_empty());
+    }
+    #[test]
+    fn a_changed_button_is_another_button() {
+        use super::{Rect, SeenElement};
+        let e = |name: &str, rect, password| SeenElement { name: name.into(), role: "Button", rect, enabled: true, password };
+        let (page, save, buy) = (e("Page", Rect(0, 0, 500, 500), false), e("Save", Rect(10, 10, 60, 30), false), e("Buy now", Rect(10, 10, 60, 30), false));
+        let same = win::tests_support::same_control;
+        assert!(same(&[page.clone(), save.clone()], &[page.clone(), save.clone()], (20, 20)));
+        assert!(!same(&[page.clone(), save.clone()], &[page.clone(), buy], (20, 20)), "the same place, another name");
+        assert!(!same(&[page.clone(), save.clone()], &[page.clone(), e("Save", Rect(10, 40, 60, 60), false)], (20, 20)), "it moved away");
+        assert!(!same(&[], &[], (20, 20)), "nothing known is no match");
+        let secret = e("", Rect(10, 10, 60, 30), true);
+        assert!(!same(&[secret.clone()], &[secret], (20, 20)), "a password field is never clicked");
+    }
+    #[test]
+    fn every_batch_of_typing_asks_where_the_keyboard_is() {
+        let t = |confirmed: bool, sensitive: bool| {
+            let (p, _) = super::signed("action", 'y', 1000, 2000);
+            let p = p.replace(r#""confirmed":true"#, &format!(r#""confirmed":{confirmed}"#)).replace(r#""sensitive":false"#, &format!(r#""sensitive":{sensitive}"#));
+            serde_json::from_str::<super::Ticket>(&p).unwrap()
+        };
+        let check = win::tests_support::key_check;
+        assert_eq!(check(&t(true, false), Some((true, false))), "password_focus");
+        assert_eq!(check(&t(true, false), None), "password_focus", "not known");
+        assert_eq!(check(&t(false, true), Some((true, false))), "password_focus", "approved as one of a batch");
+        assert_eq!(check(&t(true, true), Some((false, true))), "focus_moved", "another field, also with approval");
+        assert_ne!(check(&t(true, true), Some((true, false))), "password_focus");
     }
     /// Reads the screen into memory, prints sizes only, keeps nothing. Run by hand: `cargo test -- --ignored sky_live --nocapture`.
     #[test]

@@ -13,7 +13,7 @@ import * as G from "../server/royal_sky_safety.mjs";
 import { bindWorkflow, compileWorkflow, createRoyalSky, LOOK_MAX_AGE_MS, RESULT_TIMEOUT_MS, ROYAL_SKY_FILE, signTicket, TICKET_TTL_MS } from "../server/royal_sky.mjs";
 import { buildPlanPrompt, planTask, readPlan } from "../server/royal_sky_planner.mjs";
 import { startServer } from "../server/index.mjs";
-import { gpuText, markStyle } from "../web/royal_sky.js";
+import { gpuText, markStyle, STOP_RE, zoomStyle } from "../web/royal_sky.js";
 import { findBrowser, rmDirRetry } from "../scripts/boot_probe.mjs";
 import { startDemo } from "../scripts/demo_server.mjs";
 import { SKY_DEMO_KEY, SKY_SHELL_JS, skyDemoOptions } from "../scripts/royal_sky_demo.mjs";
@@ -99,15 +99,27 @@ describe("risk and the confirmation lock", () => {
   const c = (a, ctx = {}) => G.classifyAction(a, { window: app(), focusPassword: false, element: null, ...ctx });
   test("risk classes", () => {
     assert.deepEqual([...G.RISKS], ["safe_read", "low", "medium", "high", "critical"]); assert.equal(c({ type: "wait", ms: 1 }).risk, "safe_read"); assert.equal(c({ type: "scroll", dx: 0, dy: 120 }).risk, "low"); assert.equal(c(press("pagedown")).risk, "low");
-    for (const a of [click, typing(), press("ctrl+s")]) assert.deepEqual([c(a).risk, c(a).lock], ["medium", false], J(a));
+    for (const [a, ctx] of [[click, { element: { name: "File", role: "MenuItem" } }], [typing(), {}], [press("ctrl+s"), {}]]) assert.deepEqual([c(a, ctx).risk, c(a, ctx).lock], ["medium", false], J(a));
   });
   const LOCKED = [
     ["password field has the focus", typing(), { focusPassword: true }, "password_field"], ["password focus is not known", typing(), { focusPassword: null }, "password_field"], ["Enter in a password field", press("enter"), { focusPassword: true }, "password_field"], ["paste into a password field", press("ctrl+v"), { focusPassword: true }, "password_field"],
-    ["click on a password field", click, { element: { name: "x", password: true } }, "password_field"], ["bank", click, { window: app({ title: "My Bank - Accounts", process: "chrome.exe" }) }, "payment"], ["checkout", click, { window: app({ title: "Checkout | Shop", process: "msedge.exe" }) }, "payment"], ["PayPal address", click, { window: app({ url: "https://paypal.com/x", process: "chrome.exe" }) }, "payment"],
+    ["bank", click, { window: app({ title: "My Bank - Accounts", process: "chrome.exe" }) }, "payment"], ["checkout", click, { window: app({ title: "Checkout | Shop", process: "msedge.exe" }) }, "payment"], ["PayPal address", click, { window: app({ url: "https://paypal.com/x", process: "chrome.exe" }) }, "payment"],
     ["sign-in page", typing(), { window: app({ title: "Sign in", process: "chrome.exe" }) }, "credentials"], ["administrator window", click, { window: app({ elevated: true }) }, "uipi"], ["rights not readable", click, { window: app({ elevated: undefined }) }, "uipi"], ["Alt+F4", press("alt+f4"), {}, "destructive_shortcut"], ["Shift+Delete", press("shift+del"), {}, "destructive_shortcut"],
     ["Win+R", press("win+r"), {}, "destructive_shortcut"], ["Ctrl+Alt+F4 too", press("ctrl+alt+f4"), {}, "destructive_shortcut"], ["registry", click, { window: app({ process: "regedit.exe" }) }, "system_tool"], ["cmd", typing("dir"), { window: app({ process: "cmd.exe" }) }, "terminal"], ["PowerShell", typing("dir"), { window: app({ process: "C:\\x\\powershell.exe" }) }, "terminal"],
     ["command text", typing("powershell -enc AAAA"), {}, "command_text"], ["unknown program", click, { window: app({ process: "weird-tool.exe" }) }, "unknown_app"], ["unknown window", click, { window: null }, "unknown_window"], ["password manager", click, { window: app({ process: "Bitwarden.exe" }) }, "password_manager"], ["Pay button", click, { element: { name: "Pay now" } }, "final"], ["payment link", { type: "open_url", url: "https://shop.example.org/checkout" }, {}, "payment"],
+    // Audit of v1.1.0: what can send, start or land somewhere unseen
+    ["any link", { type: "open_url", url: "https://example.org/" }, {}, "link"], ["Enter", press("enter"), {}, "submits"], ["Ctrl+Enter", press("ctrl+enter"), {}, "submits"], ["Shift+Enter", press("shift+enter"), {}, "submits"], ["Enter in any case", press("CTRL+Enter"), {}, "submits"],
+    ...["shift+a", "shift+insert", "ctrl+shift+v", "ctrl+z", "f5", "7", "space", "backspace"].map((k) => [`${k} in a password field`, press(k), { focusPassword: true }, "password_field"]), ["shift+a with unknown focus", press("shift+a"), { focusPassword: null }, "password_field"],
+    ...["Code.exe", "cursor.exe", "devenv.exe", "explorer.exe"].flatMap((process) => [[`typing in ${process}`, typing("dir"), { window: app({ process, title: "Work" }) }, "command_app"], [`a letter in ${process}`, press("shift+a"), { window: app({ process, title: "Work" }) }, "command_app"], [`paste in ${process}`, press("ctrl+v"), { window: app({ process, title: "Work" }) }, "command_app"]]),
+    ...["ctrl+backquote", "ctrl+shift+backquote", "ctrl+`", "ctrl+shift+`", "alt+f12"].map((k) => [`terminal shortcut ${k}`, press(k), {}, "terminal_shortcut"]),
+    ...["javascript:alert(1)", "vbscript:x", "data:text/html,x", "open file:///C:/x"].map((s) => [`typed ${s}`, typing(s), {}, "command_text"]),
+    ["a place without a known control", click, { element: null }, "unknown_control"], ["a drag from an unknown place", { type: "drag", x: 1, y: 1, x2: 5, y2: 5 }, { element: null }, "unknown_control"], ["the taskbar", click, { window: app({ process: "explorer.exe", title: "", desktop: true }), element: { name: "Start", role: "Button" } }, "desktop"],
   ];
+  test("a password field is never clicked: blocked, not a card that can never work", () => {
+    for (const a of [click, { type: "click_badge", n: 1 }, { type: "drag", x: 1, y: 1, x2: 5, y2: 5 }]) { const r = new G.SafetyGate({ mode: "approve_each" }).decide(a, { window: app(), element: { name: "x", password: true } }); assert.deepEqual([r.decision, r.blocked], ["block", "Password fields are never clicked"], a.type); }
+    assert.equal(c({ type: "drag", x: 1, y: 1, x2: 5, y2: 5 }, { element: { name: "a" }, endElement: { name: "x", password: true } }).blocked, "Password fields are never clicked");
+  });
+  test("keys that only move around stay easy, also next to a password field", () => { for (const k of ["pagedown", "tab", "esc", "ctrl+tab"]) assert.equal(c(press(k), { focusPassword: true }).lock, false, k); assert.equal(c(press("ctrl+s"), { window: app({ process: "code.exe" }) }).lock, false); });
   test("sensitive steps are locked: no mode and no batch ever runs them without their own click", () => {
     for (const [name, a, ctx, want] of LOCKED) {
       const r = c(a, ctx); assert.ok(r.codes.includes(want), `${name}: ${r.codes}`); assert.equal(r.lock, true, name); assert.ok(r.reasons.length, name); const full = { window: app(), focusPassword: false, element: null, ...ctx };
@@ -116,7 +128,7 @@ describe("risk and the confirmation lock", () => {
   });
   test("Dry-Run is the default, also for a mode nobody knows; batch covers safe steps only", () => {
     assert.equal(G.DEFAULT_MODE, "dry_run"); assert.deepEqual([...G.MODES], ["dry_run", "approve_each"]); for (const mode of [undefined, "turbo", "session", ""]) assert.equal(new G.SafetyGate({ mode }).decide(click, { window: app() }, { batch: true }).decision, "preview", String(mode));
-    const live = new G.SafetyGate({ mode: "approve_each" }); assert.equal(live.decide(click, { window: app() }).decision, "confirm"); assert.equal(live.decide(click, { window: app() }, { batch: true }).decision, "run"); assert.equal(live.decide(click, { window: app({ own: true }) }).decision, "block"); assert.equal(live.decide({ type: "launch" }, {}).decision, "block");
+    const live = new G.SafetyGate({ mode: "approve_each" }); const known = { window: app(), element: { name: "File" } }; assert.equal(live.decide(click, known).decision, "confirm"); assert.equal(live.decide(click, known, { batch: true }).decision, "run"); assert.equal(live.decide(click, { window: app({ own: true }) }).decision, "block"); assert.equal(live.decide({ type: "launch" }, {}).decision, "block");
   });
 });
 
@@ -181,12 +193,54 @@ describe("engine: nothing moves without an approval", () => {
     const bad = engine(t, { lookup: async () => [{ address: "127.0.0.1" }] }); bad.live(); await bad.sky.command({ text: "open_url https://example.org/" }); s = bad.now(); assert.equal((await bad.sky.approve({ stepId: s.id, sig: s.sig })).step.state, "failed"); assert.deepEqual(bad.opened, []); bad.sky.observe(LOOK()); await bad.sky.command({ text: "open_url http://example.org/" }); assert.equal(bad.now().state, "blocked");
   });
   test("typed words never reach the log; Royal-Swarm itself is never a target", async (t) => {
-    const e = engine(t); e.live(); await e.sky.command({ text: 'type "my private words"' }); const s = e.now(); await e.sky.approve({ stepId: s.id, sig: s.sig }); e.sky.result({ stepId: s.id, ok: true }); assert.ok(!e.sky.snapshot().log.some((l) => l.kind !== "plan" && /private/.test(l.text)));
+    const e = engine(t); e.live(); await e.sky.command({ text: 'type "my private words"' }); const s = e.now(); await e.sky.approve({ stepId: s.id, sig: s.sig }); e.sky.result({ stepId: s.id, ok: true }); assert.ok(!/private/.test(J(e.sky.snapshot().log)));
     e.sky.observe(LOOK({ targetHwnd: "9", windows: [{ hwnd: "9", title: "Royal-Swarm", process: "royal-swarm-desktop-studio.exe", rect: [0, 0, 500, 500], elevated: false, own: true }] })); await e.sky.command({ text: "press enter" }); assert.equal(e.now().state, "blocked");
   });
   test("edit reclassifies; a wait runs by itself and a stop ends it", async (t) => {
     const e = engine(t); e.live(); await e.sky.command({ text: "press enter" }); e.sky.edit({ stepId: e.now().id, line: "press alt+f4" }); assert.equal(e.now().risk, "critical"); assert.throws(() => e.sky.edit({ stepId: e.now().id, line: "nonsense" }), /unknown command/);
     await e.sky.command({ text: "wait 50\npress enter" }); assert.equal(e.sky.snapshot().plan.steps[0].state, "running"); e.timers.at(-1).fn(); assert.deepEqual(e.sky.snapshot().plan.steps.map((s) => s.state), ["done", "pending"]); await e.sky.command({ text: "wait 50\npress enter" }); e.sky.emergencyStop("esc"); e.timers.at(-1).fn(); assert.deepEqual(e.sky.snapshot().plan.steps.map((s) => s.state), ["cancelled", "cancelled"]);
+  });
+});
+
+describe("engine: approvals hold for one target, one plan and one look (audit of v1.1.0)", () => {
+  const states = (e) => e.sky.snapshot().plan.steps.map((x) => x.state); const tick = () => new Promise((r) => setImmediate(r));
+  const FILE = LOOK().elements[0]; const SAVE = { name: "Save", role: "Button", rect: [100, 0, 140, 20], enabled: true, password: false }; const W = LOOK().windows;
+  test("a batch approval belongs to one control in one place", async (t) => {
+    for (const [why, next, want] of [["nothing changed", {}, "approved"], ["the control moved", { elements: [FILE, { ...SAVE, rect: [100, 30, 140, 50] }] }, "pending"], ["another control is there now", { elements: [FILE, { ...SAVE, name: "Close" }] }, "pending"], ["another kind of control", { elements: [FILE, { ...SAVE, role: "MenuItem" }] }, "pending"], ["the window moved", { windows: [{ ...W[0], rect: [0, 0, 990, 800] }, W[1]] }, "pending"]]) {
+      const e = engine(t); e.sky.observe(LOOK({ elements: [FILE, SAVE] })); e.sky.settings({ mode: "approve_each" }); await e.sky.command({ text: "click 10 10\nclick 120 10" }); const s = e.now(); await e.sky.approve({ stepId: s.id, sig: s.sig, rest: true }); assert.deepEqual(states(e), ["running", "approved"], why);
+      e.sky.result({ stepId: s.id, ok: true }); e.sky.observe(LOOK({ elements: [FILE, SAVE], ...next })); assert.equal(states(e)[1], want, why); if (want === "pending") assert.deepEqual(await e.sky.next(), { step: null }, why); else assert.ok((await e.sky.next()).ticket, why);
+    }
+  });
+  test("a card shown for one control is not valid for another one in the same place", async (t) => { const e = engine(t); e.sky.observe(LOOK({ elements: [SAVE] })); e.sky.settings({ mode: "approve_each" }); await e.sky.command({ text: "click 120 10" }); const s = e.now(); e.sky.observe(LOOK({ elements: [{ ...SAVE, name: "Close" }] })); await refuses(() => e.sky.approve({ stepId: s.id, sig: s.sig }), "changed"); });
+  test("a plan that was replaced during the name lookup opens nothing", async (t) => {
+    let go; const e = engine(t, { lookup: () => new Promise((r) => { go = () => r([{ address: "93.184.216.34" }]); }) }); e.live(); await e.sky.command({ text: "open_url https://example.org/" }); const s = e.now(); assert.equal(s.lock, true, "every link has its own approval"); const p = e.sky.approve({ stepId: s.id, sig: s.sig }); await tick(); await e.sky.command({ text: "scroll down" }); go(); await refuses(() => p, "cancelled"); assert.deepEqual(e.opened, []); assert.deepEqual(states(e), ["pending"], "the new plan is untouched");
+    const m = engine(t, { lookup: () => new Promise((r) => { go = () => r([{ address: "93.184.216.34" }]); }) }); m.live(); await m.sky.command({ text: "open_url https://example.org/" }); const q = m.sky.approve({ stepId: m.now().id, sig: m.now().sig }); await tick(); m.sky.settings({ mode: "dry_run" }); go(); await refuses(() => q, "cancelled"); assert.deepEqual(m.opened, []);
+  });
+  test("Resume always gives a ticket, so the two halves can agree again; it always ends in Dry-Run", (t) => {
+    const e = engine(t); assert.equal(JSON.parse(e.sky.resume().ticket.payload).kind, "resume", "not stopped here, but maybe in the shell"); e.live(); const r = e.sky.resume(); assert.ok(r.ticket.sig); assert.equal(r.state.mode, "dry_run"); const none = engine(t, { signKey: null }); none.sky.emergencyStop("user"); assert.equal(none.sky.resume().ticket, null); assert.equal(none.sky.snapshot().stopped, null);
+  });
+  test("a failed picture forgets the old one: no title, no numbers, no approval", async (t) => {
+    let seen; const e = engine(t, { planTask: async (o) => { seen = o; return { steps: readPlan("click #1", o.coordsOpts), by: "demo" }; } }); e.live(); await e.sky.command({ text: "click #1" }); const s = e.now(); const st = e.sky.forgetLook(); assert.deepEqual([st.look, st.badges, st.lookNeeded, st.plan.steps[0].state], [null, [], true, "blocked"]); await refuses(() => e.sky.approve({ stepId: s.id, sig: s.sig }), "look_first");
+    await e.sky.command({ text: "save this file for me" }); assert.deepEqual([seen.window, seen.badges], [null, []]); e.sky.observe(LOOK()); assert.equal(e.now().state, "pending", "a new look brings it back");
+    await e.sky.command({ text: "scroll down" }); const d = e.now(); await e.sky.approve({ stepId: d.id, sig: d.sig }); e.sky.result({ stepId: d.id, ok: true }); await e.sky.command({ text: "save this file for me" }); assert.equal(seen.window, null, "an old look is never told to the AI as the present one");
+  });
+  test("a voice can switch Dry-Run on, never off", async (t) => { const e = engine(t); e.sky.observe(LOOK()); const r = await e.sky.command({ text: "dry run off", source: "voice" }); assert.equal(e.sky.snapshot().mode, "dry_run"); assert.match(r.spoken, /click Approve Each/i); await e.sky.command({ text: "dry run off" }); assert.equal(e.sky.snapshot().mode, "approve_each"); e.clock.t += 60_000; await e.sky.command({ text: "dry run on", source: "voice" }); assert.equal(e.sky.snapshot().mode, "dry_run"); });
+  test("the words of a request never reach the log", async (t) => {
+    const e = engine(t, { planTask: async (o) => ({ steps: readPlan('scroll down\ndone "Wrote to Zebrafink"', o.coordsOpts), by: "demo" }) }); e.live(); await e.sky.command({ text: "tell Zebrafink about the surprise" }); let l = e.sky.snapshot().log.find((x) => x.kind === "plan"); assert.deepEqual([l.text, l.steps], ["New plan from the AI, 2 steps", 2]); const s = e.now(); await e.sky.approve({ stepId: s.id, sig: s.sig }); e.sky.result({ stepId: s.id, ok: true }); assert.equal(e.sky.snapshot().plan.summary, "Wrote to Zebrafink");
+    await e.sky.command({ text: "open_url https://example.org/?q=Zebrafink" }); const o = e.now(); e.sky.observe(LOOK()); await e.sky.approve({ stepId: o.id, sig: o.sig }); await e.sky.command({ text: 'ask "Is it for Zebrafink?"' }); assert.ok(!/Zebrafink/.test(J(e.sky.snapshot().log)), J(e.sky.snapshot().log));
+  });
+  test("Enter and Tab inside a text become steps of their own, and Enter is asked alone", async (t) => {
+    const e = engine(t); e.live(); await e.sky.command({ text: 'type "Dear Ann,\\r\\n\\tthank you\\n"'.replace("\\r", "") }); assert.deepEqual(e.sky.snapshot().plan.steps.map((s) => [s.line, s.lock]), [['type "Dear Ann,"', false], ["press enter", true], ["press tab", false], ['type "thank you"', false], ["press enter", true]]);
+    await e.sky.command({ text: "press ctrl+s\nscroll down" }); e.sky.edit({ stepId: e.now().id, line: 'type "a\\nb"' }); assert.deepEqual(e.sky.snapshot().plan.steps.map((s) => s.line), ['type "a"', "press enter", 'type "b"', "scroll 0 -360"]);
+    const { workflow: w } = e.sky.workflows.save({ name: "Two lines", steps: 'type "{{text}}"' }); assert.deepEqual(e.sky.workflows.preview({ id: w.id, values: { text: "a\nb" } }).steps.map((s) => s.line), ['type "a"', "press enter", 'type "b"']); e.sky.workflows.run({ id: w.id, values: { text: "a\nb" } }); assert.equal(e.sky.snapshot().plan.steps.length, 3);
+    await e.sky.command({ text: `type "${"x\\n".repeat(60)}"` }); assert.equal(e.now().state, "blocked", "a text with very many lines is refused, not turned into a hundred cards");
+  });
+  test("zoom enlarges the preview, and Fit ends it", async (t) => {
+    const e = engine(t); e.live(); await e.sky.command({ text: "zoom 900 500 200 100" }); const z = e.sky.snapshot().zoom; assert.deepEqual([z.x, z.y, z.w, z.h], [900, 500, 200, 100]); e.sky.observe(LOOK()); assert.ok(e.sky.snapshot().zoom, "a new picture of the same window keeps it"); e.sky.observe(LOOK({ targetHwnd: "12" })); assert.equal(e.sky.snapshot().zoom, null, "another window does not");
+    await e.sky.command({ text: "zoom 1 1" }); assert.ok(e.sky.snapshot().zoom); e.sky.settings({ zoom: null }); assert.equal(e.sky.snapshot().zoom, null); const dry = engine(t); dry.sky.observe(LOOK()); await dry.sky.command({ text: "zoom 1 1" }); assert.deepEqual([dry.sky.snapshot().zoom, dry.now().state], [null, "preview"], "Dry-Run only shows it");
+  });
+  test("the taskbar is asked one by one, and a click-through layer is no target", async (t) => {
+    const bar = { hwnd: "13", title: "", process: "explorer.exe", rect: [0, 1040, 1920, 1080], elevated: false, desktop: true }; const e = engine(t); e.sky.observe(LOOK({ windows: [...W, bar] })); e.sky.settings({ mode: "approve_each" }); await e.sky.command({ text: "click 10 1060" }); assert.equal(e.now().lock, true); assert.ok(e.now().codes.includes("desktop"));
   });
 });
 
@@ -220,6 +274,8 @@ describe("workflows with {{field}}", () => {
   test("fields are found, values stay text, and a hole stops everything", () => {
     const w = compileWorkflow(FLOW); assert.deepEqual(w.fields, ["app", "name", "steps", "key"]); const values = { app: "Notes", name: 'Bob"\npress alt+f4 \\', steps: "2", key: "ctrl+s" }; const a = bindWorkflow(w, values); assert.deepEqual(a.map((x) => x.type), ["focus", "type", "scroll", "press"]); assert.equal(a[1].text, `Dear ${values.name},\nthank you`);
     for (const bad of [{ name: "" }, { name: undefined }, { name: "{{app}}" }, { steps: "2 3" }, { key: "enter\npress alt+f4" }, { app: "a\nb" }, { key: "a b" }]) assert.throws(() => bindWorkflow(w, { ...values, ...bad }), J(bad)); assert.throws(() => bindWorkflow(w, Object.create({ app: "x" })), /fill in/);
+    const one = (line, v) => bindWorkflow(compileWorkflow(line), v); assert.equal(one('type "{{a}}"', { a: "x".repeat(2000) })[0].text.length, 2000);
+    for (const [line, v] of [['type "Dear {{a}}"', { a: "x".repeat(1998) }], ['type "{{a}}{{b}}"', { a: "x".repeat(1500), b: "y".repeat(1500) }], ['focus "{{a}}"', { a: "x".repeat(201) }], ['ask "{{a}}"', { a: "x".repeat(501) }], ['done "{{a}}"', { a: "x".repeat(501) }]]) assert.throws(() => one(line, v), /too long/, line);
     for (const bad of ["", "{{verb}} 1 2", 'type "{{1x}}"', 'type "{{a b}}"', 'type "{{a"', "fly 1 2", "press {{a}}\n".repeat(41)]) assert.throws(() => compileWorkflow(bad), bad.slice(0, 20));
   });
   test("save, preview without a click, run through the gate, delete, survive a restart", async (t) => {
@@ -246,6 +302,7 @@ describe("routes behind the launch token", () => {
     r = await call("POST", "/approve", { body: { stepId: s.id, sig: "old" } }); assert.deepEqual([r.status, r.body.code], [409, "changed"]); r = await call("POST", "/approve", { body: { stepId: s.id, sig: s.sig } }); assert.equal(signTicket(KEY, r.body.ticket.payload), r.body.ticket.sig);
     assert.equal((await call("POST", "/stop", { body: { reason: "esc" } })).body.stopped.reason, "esc"); assert.equal((await call("POST", "/command", { body: { text: "undo" } })).body.code, "stopped"); assert.ok((await call("POST", "/resume", { body: {} })).body.ticket.sig);
     assert.equal((await call("POST", "/nothing", { body: {} })).status, 404); assert.equal((await call("GET", "/approve")).status, 404); assert.equal((await call("DELETE", "/workflows/nope")).status, 404);
+    const f = await call("POST", "/forget-look", { body: {} }); assert.deepEqual([f.status, f.body.look, f.body.badges], [200, null, []]);
     await app.jobRegistry.stopAll("end_now"); assert.equal((await call("GET", "")).body.stopped.reason, "end_now");
   });
 });
@@ -254,12 +311,30 @@ describe("routes behind the launch token", () => {
 test("page helpers", () => { assert.equal(gpuText([{ name: "Basic", backend: "CPU", software: true }, { name: "AMD Radeon RX 6950 XT", backend: "DirectML / Vulkan / CPU" }]), "AMD Radeon RX 6950 XT · DirectML / Vulkan / CPU"); assert.equal(gpuText([]), ""); assert.equal(markStyle([960, -20, 5000, 540], { width: 1920, height: 1080 }), "left:50%;top:0%;width:50%;height:50%"); });
 
 const chrome = findBrowser(); const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-describe("cockpit in the window", { skip: chrome ? false : "no Chrome / Edge", timeout: 120_000 }, () => {
-  let demo; let page; const ev = (x) => page.evaluate(x); const see = (x, ms = 8000) => page.waitFor(x, ms); const click = (sel) => ev(`(() => { const b = document.querySelector(${J(sel)}); if (!b) throw new Error("no " + ${J(sel)}); b.click(); return true; })()`);
+describe("cockpit helpers", () => {
+  test("the page and the server know the same words for a stop, and nothing longer", () => {
+    for (const s of ["stop", "Stop!", "cancel", "cancel that", "never mind", "nevermind", "emergency stop", "stop everything", "abort now.", "halt"]) { assert.ok(STOP_RE.test(s), s); assert.equal(D.instantMatch(s)?.control, "stop", s); }
+    for (const s of ["cancel order", "stop timer", "stop the music", "cancel my order", "abort mission", "do not stop", "stopwatch"]) { assert.ok(!STOP_RE.test(s), s); assert.notEqual(D.instantMatch(s)?.control, "stop", s); }
+  });
+  test("a zoom keeps the proportions and never shows anything beside the picture", () => {
+    assert.equal(zoomStyle(null, SIZE), ""); assert.equal(zoomStyle({ x: 720, y: 405, w: 480, h: 270 }, SIZE), "width:400%;height:400%;left:-150%;top:-150%");
+    assert.equal(zoomStyle({ x: 0, y: 0, w: 480, h: 270 }, SIZE), "width:400%;height:400%;left:0%;top:0%"); assert.equal(zoomStyle({ x: 1900, y: 1070, w: 480, h: 270 }, SIZE), "width:400%;height:400%;left:-300%;top:-300%");
+    assert.match(zoomStyle({ x: 5, y: 5, w: 1, h: 1 }, SIZE), /^width:1600%/); assert.match(zoomStyle({ x: 0, y: 0, w: 9000, h: 9000 }, SIZE), /^width:100%;height:100%;left:0%;top:0%/);
+  });
+});
+
+/** The window with a made-up desktop: every group below gets a page of its own. */
+function cockpit() {
+  let demo; let page; const ev = (x) => page.evaluate(x); const see = (x, ms = 6000) => page.waitFor(x, ms); const click = (sel) => ev(`(() => { const b = document.querySelector(${J(sel)}); if (!b) throw new Error("no " + ${J(sel)}); b.click(); return true; })()`);
   const act = (id) => click(`#view-sky [data-sky-act="${id}"]`); const text = () => ev(`document.querySelector("#view-sky").innerText`); const calls = (c) => ev(`window.__sky.calls.filter((x) => x[0] === ${J(c)}).map((x) => x[1])`); const state = () => ev(`window.__hmd.royalSky().state`); const say = async (s) => { await ev(`(() => { const i = document.querySelector("[data-sky-input]"); i.value = ${J(s)}; i.form.requestSubmit(); return true; })()`); };
   const key = async (code, k, vk) => { for (const type of ["rawKeyDown", "keyUp"]) await page.S("Input.dispatchKeyEvent", { type, code, key: k, windowsVirtualKeyCode: vk }); };
   before(async () => { demo = await startDemo({ serverOptions: { requireAuth: true, royalSkyOptions: skyDemoOptions() } }); page = await openCdpPage(`${demo.url}/?noReveal=1#token=${encodeURIComponent(demo.app.accessToken)}`); await page.S("Page.addScriptToEvaluateOnNewDocument", { source: SKY_SHELL_JS }); await page.openThread(demo.threadId); });
   after(async () => { await page?.close(); try { await demo?.close(); } catch { /* closed */ } await rmDirRetry(demo?.dataDir); });
+  return { ev, see, click, act, text, calls, state, say, key, page: () => page, demo: () => demo };
+}
+
+describe("cockpit in the window", { skip: chrome ? false : "no Chrome / Edge", timeout: 90_000 }, () => {
+  const { ev, see, click, act, text, calls, state, say, key, page } = cockpit();
 
   test("opens in Dry-Run with the real card's name, takes no picture by itself", async () => {
     assert.equal(await ev(`performance.getEntriesByType("resource").some((r) => /royal_sky\\.js/.test(r.name))`), false, "not fetched before the first open"); await click('#tabs .tab[data-tab="sky"]'); await see(`/AMD Radeon RX 6950 XT/.test(document.querySelector("#view-sky")?.innerText || "")`);
@@ -289,10 +364,50 @@ describe("cockpit in the window", { skip: chrome ? false : "no Chrome / Edge", t
   });
   test("nothing is cut off at any size, and nothing threw", async () => {
     for (const [w, h, zoom] of [[1440, 900, 1], [1440, 900, 1.3], [960, 720, 1], [960, 720, 1.3]]) {
-      await page.viewport(Math.round(w / zoom), Math.round(h / zoom)); await sleep(350); const o = await ev(`(() => { const p = document.querySelector("#view-sky"); const r = p.getBoundingClientRect(); const stop = document.querySelector('[data-sky-act="stop"]'); const s = stop.getBoundingClientRect(); const under = document.elementFromPoint(s.left + s.width / 2, s.top + s.height / 2); const body = p.querySelector(".sky-body");
+      await page().viewport(Math.round(w / zoom), Math.round(h / zoom)); await sleep(350); const o = await ev(`(() => { const p = document.querySelector("#view-sky"); const r = p.getBoundingClientRect(); const stop = document.querySelector('[data-sky-act="stop"]'); const s = stop.getBoundingClientRect(); const under = document.elementFromPoint(s.left + s.width / 2, s.top + s.height / 2); const body = p.querySelector(".sky-body");
         return { page: document.documentElement.scrollWidth - innerWidth, body: body.scrollWidth - body.clientWidth, stop: stop.contains(under), out: [...p.querySelectorAll("button, input, textarea, code, p")].filter((e) => { const b = e.getBoundingClientRect(); return b.width && (b.right > r.right + 1 || b.left < r.left - 1); }).map((e) => e.className || e.tagName).slice(0, 5) }; })()`); assert.deepEqual(o, { page: 0, body: 0, stop: true, out: [] }, `${w}x${h} at ${zoom}`);
-      if (process.env.SKY_UI_SHOT) { fs.mkdirSync(process.env.SKY_UI_SHOT, { recursive: true }); await page.screenshot(path.join(process.env.SKY_UI_SHOT, `${w}_${zoom * 100}.png`)); }
+      if (process.env.SKY_UI_SHOT) { fs.mkdirSync(process.env.SKY_UI_SHOT, { recursive: true }); await page().screenshot(path.join(process.env.SKY_UI_SHOT, `${w}_${zoom * 100}.png`)); }
     }
-    assert.deepEqual(page.errors, []);
+    assert.deepEqual(page().errors, []);
   });
+});
+
+describe("cockpit after the audit: an ended job does nothing more, a batch never gets stuck", { skip: chrome ? false : "no Chrome / Edge", timeout: 90_000 }, () => {
+  const { ev, see, act, calls, state, say, page, demo } = cockpit(); before(async () => { await ev(`document.querySelector('#tabs .tab[data-tab="sky"]').click(), true`); await see(`/AMD Radeon/.test(document.querySelector("#view-sky")?.innerText || "")`); });
+  const live = async () => { if ((await state()).stopped) { await act("resume"); await see("window.__hmd.royalSky().state.stopped === null"); } await see("!document.querySelector('[data-sky-send]').disabled"); if ((await state()).mode !== "approve_each") { await act("mode-live"); await see(`window.__hmd.royalSky().state.mode === "approve_each"`); } await see("!document.querySelector('[data-sky-send]').disabled"); };
+  const count = async (c) => (await calls(c)).length; const shell = (o) => ev(`Object.assign(window.__sky, ${J(o)}), true`);
+  const ready = (id) => see(`document.querySelector('#view-sky [data-sky-act="${id}"]:not([disabled])')`); const idle = () => see("!document.querySelector('[data-sky-send]').disabled");
+  const server = async (p, body) => (await fetch(`${demo().url}/api/royal-sky/${p}`, { method: "POST", headers: { "content-type": "application/json", "x-hivemind-token": demo().app.accessToken }, body: J(body) })).json();
+
+  test("a batch goes on by itself after a wait, with a new picture first", async () => {
+    await live(); const n = await count("sky_execute"); await say("press ctrl+s\nwait 700\npress down"); await ready("approve-rest"); await act("approve-rest"); await see(`window.__sky.calls.filter((x) => x[0] === "sky_execute").length === ${n + 2}`); await see(`window.__hmd.royalSky().state.plan.steps.every((s) => s.state === "done")`); await idle();
+    const order = await ev(`window.__sky.calls.map((x) => x[0]).filter((c) => c === "sky_execute" || c === "sky_capture").slice(-5)`); assert.deepEqual(order, ["sky_execute", "sky_capture", "sky_capture", "sky_execute", "sky_capture"], "after the step, after the wait, and after the last step");
+  });
+  test("after a link the screen is looked at again, and the next step can be approved", async () => {
+    await live(); const n = await count("sky_capture"); await say("open_url https://example.com/\npress down"); await see(`document.querySelector(".sky-card.on.hot")`); await ready("approve"); const before = await count("sky_capture"); assert.ok(before >= n); await act("approve"); await see(`window.__sky.calls.filter((x) => x[0] === "sky_capture").length === ${before + 1}`); await idle();
+    const e = await count("sky_execute"); await ready("approve"); await act("approve"); await see(`window.__sky.calls.filter((x) => x[0] === "sky_execute").length === ${e + 1}`); await idle();
+  });
+  test("a stop in the pause after a step also ends the picture that would follow", async () => {
+    await live(); await say("press ctrl+s"); await ready("approve"); const n = await count("sky_capture"); await act("approve"); await see(`window.__hmd.royalSky().state.plan.steps[0].state === "done"`); await act("stop"); await see(`window.__hmd.royalSky().state.stopped !== null`); await sleep(900); assert.equal(await count("sky_capture"), n, "no picture after the stop"); assert.equal(await ev("document.querySelector('[data-sky-send]').disabled"), false);
+  });
+  test("Dry-Run works at once while a step is still running", async () => {
+    await live(); await say("press ctrl+s\npress ctrl+s"); await ready("approve-rest"); await shell({ slow: { sky_execute: 1500 } }); const [n, e] = [await count("sky_capture"), await count("sky_execute")]; await act("approve-rest"); await see(`window.__sky.calls.filter((x) => x[0] === "sky_execute").length === ${e + 1}`); const t0 = Date.now();
+    await act("mode-dry"); await see(`window.__hmd.royalSky().state.mode === "dry_run" && window.__sky.guard === false`, 1200); assert.ok(Date.now() - t0 < 1400, "it did not wait for the step"); await sleep(1900); assert.equal(await count("sky_execute"), e + 1, "the second step never ran"); assert.equal(await count("sky_capture"), n); assert.equal((await state()).mode, "dry_run");
+  });
+  test("a shell that is stopped while the server is not: both are stopped, and Resume is there", async () => {
+    await live(); await say("press ctrl+s"); await ready("approve"); await shell({ fail: { sky_execute: { code: "stopped", message: "Stopped." } } }); await act("approve"); await see(`document.querySelector('[data-sky-act="resume"]')`); assert.ok((await state()).stopped);
+    await shell({ fail: { sky_resume: { code: "stopped", message: "Stopped." } } }); const at = (await state()).stopped.at; await act("resume"); await see(`window.__hmd.royalSky().state.stopped && window.__hmd.royalSky().state.stopped.at > ${at}`); await ready("resume"); await act("resume"); await see(`window.__hmd.royalSky().state.stopped === null`);
+  });
+  test("steps that were approved and then interrupted have a Run button", async () => {
+    await live(); await say("press ctrl+s\npress down"); await ready("approve-rest"); const s = (await state()).plan.steps[0]; const e = await count("sky_execute"); await server("approve", { stepId: s.id, sig: s.sig, rest: true }); await server("result", { stepId: s.id, ok: true }); // another page did the first step and closed
+    await ready("run"); assert.deepEqual(await ev(`[...document.querySelectorAll(".sky-card.on [data-sky-act]")].map((b) => b.dataset.skyAct)`), ["run", "edit", "reject"]); await act("run"); await see(`window.__sky.calls.filter((x) => x[0] === "sky_execute").length === ${e + 1}`); await see(`window.__hmd.royalSky().state.plan.steps[1].state === "done"`); await idle();
+  });
+  test("a zoom step enlarges the picture, and one click shows all of it again", async () => {
+    await live(); const wide = () => ev(`(() => { const [a, b] = [".sky-shot", ".sky-frame"].map((c) => document.querySelector(c).getBoundingClientRect()); return Math.round(a.width / b.width * 10) / 10; })()`); await say("zoom 930 556 480 270"); await ready("zoom-fit"); assert.equal(await wide(), 4); await act("zoom-fit"); await see(`!document.querySelector('[data-sky-act="zoom-fit"]')`); assert.equal(await wide(), 1);
+  });
+  test("a picture that could not be taken leaves no old one behind; \"cancel order\" is no stop", async () => {
+    await live(); await idle(); await shell({ fail: { sky_capture: { code: "capture", message: "Windows did not give a picture of the screen." } } }); await act("capture"); await see(`document.querySelector(".sky-stage.empty")`); await see(`window.__hmd.royalSky().state.look === null`); await idle(); await act("capture"); await see(`document.querySelector(".sky-shot")`); await idle();
+    await say("cancel order 1042"); await sleep(500); assert.equal((await state()).stopped, null); await say("Stop it."); await see(`window.__hmd.royalSky().state.stopped !== null`); await act("resume"); await see(`window.__hmd.royalSky().state.stopped === null`); await idle();
+  });
+  test("nothing threw", () => { assert.deepEqual(page().errors, []); });
 });

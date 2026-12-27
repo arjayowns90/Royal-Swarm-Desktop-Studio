@@ -85,12 +85,17 @@ fn integrity(process: HANDLE) -> Option<u32> {
         (count > 0).then(|| *GetSidSubAuthority(sid, u32::from(count) - 1))
     }
 }
+fn integrity_of(pid: u32) -> Option<u32> {
+    unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok().map(Owned).and_then(|h| integrity(h.0))
+}
 /// UIPI: may we send input to this process? Windows drops input to a higher level silently, so this is asked first.
 /// Rights that cannot be read count as higher.
 pub fn verify_uipi_target(pid: u32) -> bool {
-    let own = integrity(unsafe { GetCurrentProcess() });
-    let target = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok().map(Owned).and_then(|h| integrity(h.0));
-    matches!((own, target), (Some(o), Some(t)) if t <= o)
+    matches!((integrity(unsafe { GetCurrentProcess() }), integrity_of(pid)), (Some(o), Some(t)) if t <= o)
+}
+/// Does this window need the administrator warning? Also when Royal-Swarm itself runs as administrator.
+pub fn is_admin(pid: u32) -> bool {
+    counts_as_admin(integrity(unsafe { GetCurrentProcess() }), integrity_of(pid))
 }
 
 // ==== Windows on the screen ====
@@ -103,11 +108,37 @@ struct Win {
     process: String,
     rect: Rect,
     own: bool,
-    /// Could be the window a command is meant for (has a title, is no tool window, no part of the desktop).
+    /// The desktop itself or a taskbar.
+    desktop: bool,
+    /// Could be the window a command is meant for.
     main: bool,
-    /// Hides what is behind it.
+    /// Surely hides what is behind it.
     solid: bool,
+    /// A see-through layer that lets clicks pass. It can show a secret all the same.
+    through: bool,
     elevated: bool,
+}
+pub fn is_desktop(class: &str) -> bool {
+    matches!(class, "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+/// A window a command can be meant for: it has a title, and it is no tool window and no helper that never takes the focus.
+pub fn can_be_target(title: &str, ex: u32) -> bool {
+    !title.is_empty() && ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) == 0
+}
+/// Only a plain window with a title bar and no cut-out shape is trusted to hide what is behind it. Everything else may
+/// have holes or glass, so a secret behind it is made black too.
+pub fn covers_fully(style: u32, ex: u32, shaped: bool) -> bool {
+    style & WS_CAPTION.0 == WS_CAPTION.0 && ex & (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOREDIRECTIONBITMAP.0) == 0 && !shaped
+}
+/// A layer with an opacity of zero shows nothing.
+fn is_unseen(h: HWND) -> bool {
+    let (mut alpha, mut flags) = (255u8, LAYERED_WINDOW_ATTRIBUTES_FLAGS(0));
+    unsafe { GetLayeredWindowAttributes(h, None, Some(&mut alpha), Some(&mut flags)) }.is_ok() && flags.0 & LWA_ALPHA.0 != 0 && alpha == 0
+}
+fn class_of(h: HWND) -> String {
+    let mut buf = [0u16; 256];
+    let n = unsafe { GetClassNameW(h, &mut buf) }.max(0) as usize;
+    String::from_utf16_lossy(&buf[..n])
 }
 fn pid_of(h: HWND) -> u32 {
     let mut pid = 0;
@@ -145,22 +176,23 @@ fn list_windows() -> Vec<Win> {
             let mut cloaked = 0u32;
             let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
             let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-            let layered = ex & WS_EX_LAYERED.0 != 0;
-            if cloaked != 0 || (layered && ex & WS_EX_TRANSPARENT.0 != 0) {
-                return None; // on another desktop, or a see-through layer that lets clicks pass
+            let through = ex & WS_EX_LAYERED.0 != 0 && ex & WS_EX_TRANSPARENT.0 != 0;
+            if cloaked != 0 || (through && is_unseen(hwnd)) {
+                return None; // on another desktop, or fully see-through
             }
             let rect = bounds(hwnd)?;
             let mut buf = [0u16; 512];
             let n = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
             let title = String::from_utf16_lossy(&buf[..n]);
-            let n = GetClassNameW(hwnd, &mut buf).max(0) as usize;
-            let class = String::from_utf16_lossy(&buf[..n]);
+            let class = class_of(hwnd);
             let pid = pid_of(hwnd);
-            let (process, elevated) = names.entry(pid).or_insert_with(|| (process_name(pid), !verify_uipi_target(pid))).clone();
-            let desktop = matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd");
+            let (process, elevated) = names.entry(pid).or_insert_with(|| (process_name(pid), is_admin(pid))).clone();
+            let desktop = is_desktop(&class);
             let own = is_own(hwnd);
-            let main = !own && !desktop && !title.is_empty() && ex & WS_EX_TOOLWINDOW.0 == 0;
-            Some(Win { hwnd, pid, title, class, process, rect, own, main, solid: !layered, elevated })
+            let main = !own && !desktop && !through && can_be_target(&title, ex);
+            let shaped = GetWindowRgnBox(hwnd, &mut RECT::default()) != RGN_ERROR; // an "error" means: no shape was set
+            let solid = covers_fully(GetWindowLongW(hwnd, GWL_STYLE) as u32, ex, shaped);
+            Some(Win { hwnd, pid, title, class, process, rect, own, desktop, main, solid, through, elevated })
         })
         .collect()
 }
@@ -190,17 +222,30 @@ fn monitor_rect(h: Option<HWND>) -> Res<(HMONITOR, Rect)> {
 // ==== Our own window stays out of the picture ====
 
 /// Hides our windows from screen capture (not from the user) and puts the old setting back when dropped.
-struct SelfHidden(Vec<(HWND, u32)>);
+struct SelfHidden {
+    done: Vec<(HWND, u32)>,
+    /// Own windows that Windows did not leave out: they are in the picture and have to be made black there.
+    exposed: Vec<Rect>,
+}
 impl SelfHidden {
     fn new(windows: &[Win], screen: &Rect) -> Self {
         let me = unsafe { GetCurrentProcessId() };
-        let mut done = vec![];
-        for w in windows.iter().filter(|w| w.own && w.pid == me && !w.rect.cut(screen).empty()) {
-            let mut old = 0;
-            unsafe {
-                if GetWindowDisplayAffinity(w.hwnd, &mut old).is_ok() && old != WDA_EXCLUDEFROMCAPTURE.0 && SetWindowDisplayAffinity(w.hwnd, WDA_EXCLUDEFROMCAPTURE).is_ok() {
-                    done.push((w.hwnd, old));
-                }
+        let affinity = |h: HWND| {
+            let mut now = 0;
+            unsafe { GetWindowDisplayAffinity(h, &mut now) }.ok().map(|()| now)
+        };
+        let hidden = Some(WDA_EXCLUDEFROMCAPTURE.0);
+        let (mut done, mut exposed) = (vec![], vec![]);
+        for w in windows.iter().filter(|w| w.own && !w.rect.cut(screen).empty()) {
+            let old = affinity(w.hwnd);
+            if old == hidden {
+                continue;
+            }
+            if w.pid == me && unsafe { SetWindowDisplayAffinity(w.hwnd, WDA_EXCLUDEFROMCAPTURE) }.is_ok() {
+                done.push((w.hwnd, old.unwrap_or(0)));
+            }
+            if affinity(w.hwnd) != hidden {
+                exposed.push(w.rect.cut(screen)); // asked Windows instead of trusting the call
             }
         }
         if !done.is_empty() {
@@ -208,12 +253,12 @@ impl SelfHidden {
                 let _ = unsafe { DwmFlush() }; // the picture without us must have reached the screen
             }
         }
-        Self(done)
+        Self { done, exposed }
     }
 }
 impl Drop for SelfHidden {
     fn drop(&mut self) {
-        for (h, old) in &self.0 {
+        for (h, old) in &self.done {
             let _ = unsafe { SetWindowDisplayAffinity(*h, WINDOW_DISPLAY_AFFINITY(*old)) };
         }
     }
@@ -308,12 +353,14 @@ fn grab_gdi(r: &Rect) -> Res<Frame> {
         out
     }
 }
-fn grab(monitor: HMONITOR, r: &Rect, windows: &[Win]) -> Res<(Frame, &'static str)> {
-    let _hidden = SelfHidden::new(windows, r);
-    match grab_dxgi(monitor, r) {
-        Ok(Some(f)) => Ok((f, "dxgi")),
-        _ => grab_gdi(r).map(|f| (f, "gdi")),
-    }
+/// The picture, how it was taken, and the places where our own window is still in it.
+fn grab(monitor: HMONITOR, r: &Rect, windows: &[Win]) -> Res<(Frame, &'static str, Vec<Rect>)> {
+    let hidden = SelfHidden::new(windows, r);
+    let (frame, source) = match grab_dxgi(monitor, r) {
+        Ok(Some(f)) => (f, "dxgi"),
+        _ => (grab_gdi(r)?, "gdi"),
+    };
+    Ok((frame, source, hidden.exposed.clone()))
 }
 
 // ==== UI Automation ====
@@ -321,6 +368,8 @@ fn grab(monitor: HMONITOR, r: &Rect, windows: &[Win]) -> Res<(Frame, &'static st
 #[derive(Default, Clone)]
 struct Scan {
     passwords: Vec<Rect>,
+    /// There is a password field, but nobody knows where: the whole window has to be black.
+    lost: bool,
     elements: Vec<SeenElement>,
 }
 struct Com;
@@ -385,7 +434,10 @@ fn scan_window_with(a: &IUIAutomation2, h: HWND, chromium: bool, with_elements: 
         let secret = a.CreatePropertyCondition(UIA_IsPasswordPropertyId, &true.into())?;
         let list = root.FindAllBuildCache(TreeScope_Subtree, &secret, &cache)?;
         for i in 0..list.Length()? {
-            let r = rect_of(&list.GetElement(i)?)?;
+            let e = list.GetElement(i)?;
+            let r = rect_of(&e).unwrap_or(Rect(0, 0, 0, 0));
+            let scrolled_away = e.CachedIsOffscreen().is_ok_and(|b| b.as_bool());
+            out.lost |= !bounds(h).is_some_and(|w| password_placed(&r, &w, scrolled_away));
             out.passwords.push(r); // also an empty one: it means "this window has a password field"
         }
         if with_elements {
@@ -445,18 +497,60 @@ fn scan_all(jobs: Vec<(usize, bool, bool)>) -> HashMap<usize, Scan> {
     }
     out
 }
+#[derive(Clone, Copy)]
+struct Focus {
+    password: bool,
+    /// The keyboard went on to another text field since the first question.
+    moved: bool,
+}
+/// Asks where the keyboard is, again and again, on one thread of its own. A program that hangs never hangs us.
+struct FocusProbe {
+    ask: mpsc::Sender<()>,
+    answer: mpsc::Receiver<Option<Focus>>,
+    dead: bool,
+}
+impl FocusProbe {
+    fn start() -> Self {
+        let ((ask, asked), (tell, answer)) = (mpsc::channel(), mpsc::channel());
+        std::thread::spawn(move || {
+            if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
+                return;
+            }
+            let _com = Com;
+            let Ok(a) = automation() else { return };
+            let mut first: Option<(IUIAutomationElement, bool)> = None;
+            for () in asked {
+                let now = unsafe { a.GetFocusedElement() }.and_then(|e| unsafe {
+                    let password = e.CurrentIsPassword()?.as_bool();
+                    let field = [UIA_EditControlTypeId, UIA_DocumentControlTypeId].contains(&e.CurrentControlType()?);
+                    // A list of suggestions may take the focus for a moment. Another text field may not.
+                    let moved = match &first {
+                        Some((f, true)) if field => !a.CompareElements(f, &e)?.as_bool(),
+                        _ => false,
+                    };
+                    first.get_or_insert((e, field));
+                    Ok(Focus { password, moved })
+                });
+                if tell.send(now.ok()).is_err() {
+                    return;
+                }
+            }
+        });
+        Self { ask, answer, dead: false }
+    }
+    /// None = could not be asked.
+    fn now(&mut self) -> Option<Focus> {
+        if self.dead || self.ask.send(()).is_err() {
+            return None;
+        }
+        let r = self.answer.recv_timeout(Duration::from_millis(1500));
+        self.dead = r.is_err(); // a late answer would belong to an older question
+        r.ok().flatten()
+    }
+}
 /// Is the control with the keyboard a password field? None = could not be asked.
 fn focus_is_password() -> Option<bool> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() {
-            return;
-        }
-        let _com = Com;
-        let r = automation().and_then(|a| unsafe { a.GetFocusedElement()?.CurrentIsPassword() });
-        let _ = tx.send(r.ok().map(|b| b.as_bool()));
-    });
-    rx.recv_timeout(Duration::from_millis(1500)).ok().flatten()
+    FocusProbe::start().now().map(|f| f.password)
 }
 
 // ==== Look: windows, controls and blackout ====
@@ -469,8 +563,8 @@ struct Seen {
 fn same_layout(a: &[Win], b: &[Win]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.hwnd == y.hwnd && x.rect == y.rect)
 }
-fn is_chromium(w: &Win) -> bool {
-    w.class.starts_with("Chrome_WidgetWin")
+fn is_chromium(class: &str) -> bool {
+    class.starts_with("Chrome_WidgetWin")
 }
 /// Which windows show at least one pixel on this screen: (index, visible parts in screen coordinates).
 fn shown_parts(windows: &[Win], screen: &Rect) -> Vec<(usize, Vec<Rect>)> {
@@ -499,7 +593,7 @@ fn see(windows: Vec<Win>, screen: &Rect) -> Seen {
     let jobs = shown_parts(&windows, screen)
         .into_iter()
         .filter(|(i, _)| !is_secret_window(&windows[*i].process, &windows[*i].title))
-        .map(|(i, _)| (windows[i].hwnd.0 as usize, is_chromium(&windows[i]), Some(i) == target))
+        .map(|(i, _)| (windows[i].hwnd.0 as usize, is_chromium(&windows[i].class), Some(i) == target))
         .collect::<Vec<_>>();
     // The target first: it matters most when time runs out.
     let (mut first, rest): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|j| j.2);
@@ -519,6 +613,7 @@ fn blackouts(seen: &Seen, screen: &Rect) -> Vec<Blackout> {
         }
         match seen.scans.get(&(w.hwnd.0 as usize)) {
             None => whole("not_checked"),
+            Some(s) if s.lost => whole("not_checked"),
             Some(s) => {
                 for p in &s.passwords {
                     let r = p.grow(PASSWORD_MARGIN);
@@ -548,9 +643,9 @@ fn look_of(seen: &Seen, id: &str, screen: &Rect, black: Vec<Blackout>, image: Op
         windows: seen
             .windows
             .iter()
-            .filter(|w| !w.rect.cut(screen).empty())
+            .filter(|w| !w.through && !w.rect.cut(screen).empty())
             .take(80)
-            .map(|w| SeenWindow { hwnd: id_of(w.hwnd), title: w.title.clone(), process: w.process.clone(), rect: w.rect.shift(dx, dy), elevated: w.elevated, own: w.own })
+            .map(|w| SeenWindow { hwnd: id_of(w.hwnd), title: w.title.clone(), process: w.process.clone(), rect: w.rect.shift(dx, dy), elevated: w.elevated, own: w.own, desktop: w.desktop })
             .collect(),
         target_hwnd: target.map(|w| id_of(w.hwnd)).unwrap_or_default(),
         elements: scan.map(|s| s.elements.iter().map(|e| SeenElement { rect: e.rect.shift(dx, dy), ..e.clone() }).collect()).unwrap_or_default(),
@@ -567,19 +662,21 @@ fn look_of(seen: &Seen, id: &str, screen: &Rect, black: Vec<Blackout>, image: Op
 pub fn capture(sky: &RoyalSky, max_w: u32) -> Res<Look> {
     let Ok(_one) = sky.busy.try_lock() else { return fail("busy", "Royal-Sky is still busy with the last step.") };
     let t0 = Instant::now();
+    let run = Run::begin();
     for _ in 0..3 {
         let windows = list_windows();
         let target = windows.iter().find(|w| w.main).map(|w| w.hwnd);
         let (monitor, screen) = monitor_rect(target.or_else(|| windows.iter().find(|w| w.own).map(|w| w.hwnd)))?;
         let before = see(windows, &screen);
-        let (mut frame, source) = grab(monitor, &screen, &before.windows)?;
+        let (mut frame, source, exposed) = grab(monitor, &screen, &before.windows)?;
         // A password field that appeared or left while the picture was taken is found by one of the two looks.
         let after = see(list_windows(), &screen);
         if !same_layout(&before.windows, &after.windows) {
             continue;
         }
         let mut black = blackouts(&after, &screen);
-        for b in blackouts(&before, &screen) {
+        let own = exposed.into_iter().map(|rect| Blackout { rect, reason: "own_window" });
+        for b in blackouts(&before, &screen).into_iter().chain(own) {
             if !black.iter().any(|x| x.rect == b.rect) {
                 black.push(b);
             }
@@ -590,6 +687,9 @@ pub fn capture(sky: &RoyalSky, max_w: u32) -> Res<Look> {
         let image = format!("data:image/png;base64,{}", crate::native_browser::base64(&encode_png(w, h, &rgb)?));
         let id = crate::random_token()[..24].to_string();
         let look = look_of(&after, &id, &screen, black, Some(image), source, t0);
+        if !run.is_current() {
+            return fail("cancelled", "Royal-Sky was stopped while the picture was taken.");
+        }
         if let Ok(mut f) = sky.frame.lock() {
             *f = Some(KeptFrame { id, rect: screen, frame, black: rects });
         }
@@ -613,7 +713,7 @@ pub fn observe(sky: &RoyalSky) -> Res<Look> {
     Ok(look_of(&seen, &id, &screen, black, None, "none", t0))
 }
 
-// ==== Double Esc and hands off: two hooks on one message thread ====
+// ==== Double Esc and hands off: each hook on a message thread of its own ====
 
 static HOOK_TX: Mutex<Option<mpsc::Sender<&'static str>>> = Mutex::new(None);
 static ESC: Mutex<EscTwice> = Mutex::new(EscTwice { down: false, last: None });
@@ -659,10 +759,61 @@ impl Drop for Hook {
         let _ = unsafe { UnhookWindowsHookEx(self.0) };
     }
 }
-/// The running listener. Dropping it ends its thread, and the thread takes the hooks with it.
-pub struct Guard {
-    thread_id: u32,
+type HookProc = unsafe extern "system" fn(i32, WPARAM, LPARAM) -> LRESULT;
+/// Runs one hook until WM_QUIT. When nobody waits for it any more, it ends at once and takes the hook with it.
+pub fn hook_loop(kind: i32, on_event: HookProc, ready: &mpsc::Sender<Option<u32>>) {
+    unsafe {
+        let mut msg = MSG::default();
+        let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE); // makes the queue, so a quit message is never lost
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        let module = GetModuleHandleW(None).ok().map(Into::into);
+        let Ok(_hook) = SetWindowsHookExW(WINDOWS_HOOK_ID(kind), Some(on_event), module, 0).map(Hook) else {
+            let _ = ready.send(None);
+            return;
+        };
+        if ready.send(Some(GetCurrentThreadId())).is_err() {
+            return;
+        }
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {}
+    }
+}
+/// A running hook. Dropping it ends its thread, and never waits longer than a second for that.
+struct HookThread {
+    id: u32,
     thread: Option<JoinHandle<()>>,
+}
+impl HookThread {
+    fn start(kind: WINDOWS_HOOK_ID, on_event: HookProc) -> Res<Self> {
+        let (tx, rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || hook_loop(kind.0, on_event, &tx));
+        match rx.recv_timeout(Duration::from_secs(3)) {
+            Ok(Some(id)) => Ok(Self { id, thread: Some(thread) }),
+            _ => fail("guard", "The double-Esc stop could not be started, so nothing will be clicked."),
+        }
+    }
+    fn alive(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+}
+impl Drop for HookThread {
+    fn drop(&mut self) {
+        let Some(t) = self.thread.take() else { return };
+        let end = Instant::now() + Duration::from_secs(1);
+        let mut asked = false;
+        while !t.is_finished() {
+            asked = asked || unsafe { PostThreadMessageW(self.id, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok();
+            if Instant::now() >= end {
+                return; // closing the app matters more than this thread
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let _ = t.join();
+    }
+}
+/// The double-Esc listener. It hears the keyboard only: the mouse is watched while a step runs (see execute()), so a game
+/// never has our hook in its mouse while Approve Each is just switched on.
+pub struct Guard {
+    keys: Option<HookThread>,
 }
 impl Guard {
     pub fn start(report: impl Fn(&'static str) + Send + 'static) -> Res<Self> {
@@ -673,50 +824,33 @@ impl Guard {
         }
         // The network call never runs inside a hook: Windows removes a slow hook without a word.
         std::thread::spawn(move || rx.iter().for_each(|r| report(r)));
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let thread = std::thread::spawn(move || unsafe {
-            let mut msg = MSG::default();
-            let _ = PeekMessageW(&mut msg, None, WM_USER, WM_USER, PM_NOREMOVE); // makes the queue, so a quit message is never lost
-            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
-            let module = GetModuleHandleW(None).ok().map(Into::into);
-            let hooks = SetWindowsHookExW(WH_KEYBOARD_LL, Some(on_key), module, 0).map(Hook).and_then(|k| Ok((k, SetWindowsHookExW(WH_MOUSE_LL, Some(on_mouse), module, 0).map(Hook)?)));
-            let Ok(_hooks) = hooks else {
-                let _ = ready_tx.send(None);
-                return;
-            };
-            let _ = ready_tx.send(Some(GetCurrentThreadId()));
-            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {}
-        });
-        match ready_rx.recv_timeout(Duration::from_secs(3)) {
-            Ok(Some(thread_id)) => Ok(Self { thread_id, thread: Some(thread) }),
-            _ => {
-                if let Ok(mut h) = HOOK_TX.lock() {
-                    h.take();
-                }
-                fail("guard", "The double-Esc stop could not be started, so nothing will be clicked.")
-            }
-        }
+        let mut g = Self { keys: None };
+        g.rearm()?; // when it fails, dropping g ends the reporting thread
+        Ok(g)
+    }
+    /// Windows removes a hook that was slow once, and tells nobody. So every step starts with a new one; the old one
+    /// listens until the new one does.
+    pub fn rearm(&mut self) -> Res<()> {
+        self.keys = Some(HookThread::start(WH_KEYBOARD_LL, on_key)?);
+        Ok(())
     }
     pub fn alive(&self) -> bool {
-        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+        self.keys.as_ref().is_some_and(HookThread::alive)
     }
 }
 impl Drop for Guard {
     fn drop(&mut self) {
-        let _ = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) };
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
+        self.keys.take();
         if let Ok(mut h) = HOOK_TX.lock() {
             h.take(); // ends the reporting thread
         }
     }
 }
-/// No step runs without a working double Esc.
-pub fn ensure_guard(app: &AppHandle, sky: &RoyalSky) -> Res<()> {
+/// No step runs without a working double Esc. `fresh`: a step comes next, so the hook is set up again.
+pub fn ensure_guard(app: &AppHandle, sky: &RoyalSky, fresh: bool) -> Res<()> {
     let Ok(mut g) = sky.guard.lock() else { return fail("guard", "The double-Esc stop is not ready.") };
-    if g.as_ref().is_some_and(Guard::alive) {
-        return Ok(());
+    if let Some(guard) = g.as_mut().filter(|g| g.alive()) {
+        return if fresh { guard.rearm() } else { Ok(()) };
     }
     g.take();
     let app = app.clone();
@@ -745,11 +879,9 @@ fn key_input(vk: u16, scan: u16, flags: KEYBD_EVENT_FLAGS) -> INPUT {
 fn mouse_input(dx: i32, dy: i32, data: i32, flags: MOUSE_EVENT_FLAGS) -> INPUT {
     INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: OWN_INPUT } } }
 }
-/// The only place that sends input. The stop flag is looked at right before each batch.
-fn send(batch: &[INPUT]) -> Res<()> {
-    if STOPPED.load(Ordering::SeqCst) {
-        return stopped();
-    }
+/// The only place that sends input. The stop is looked at right before each batch.
+fn send(run: Run, batch: &[INPUT]) -> Res<()> {
+    run.check()?;
     send_always(batch)
 }
 fn send_always(batch: &[INPUT]) -> Res<()> {
@@ -768,46 +900,129 @@ fn move_to(x: i32, y: i32) -> INPUT {
 fn pause(ms: u64) {
     std::thread::sleep(Duration::from_millis(ms));
 }
-/// Waits in small bites, so a stop ends it at once.
-fn wait_for(limit_ms: u64, ok: impl Fn() -> bool) -> bool {
+/// Waits in small bites, so a stop ends it at once. false = the time is over.
+fn wait_for(run: Run, limit_ms: u64, ok: impl Fn() -> bool) -> Res<bool> {
     let end = Instant::now() + Duration::from_millis(limit_ms);
     loop {
+        run.check()?;
         if ok() {
-            return true;
+            return Ok(true);
         }
-        if Instant::now() >= end || STOPPED.load(Ordering::SeqCst) {
-            return false;
+        if Instant::now() >= end {
+            return Ok(false);
         }
         pause(20);
     }
 }
-fn bring_to_front(h: HWND) -> Res<()> {
+fn bring_to_front(run: Run, h: HWND) -> Res<()> {
+    run.check()?;
     if unsafe { GetForegroundWindow() } == h {
         return Ok(());
     }
     let _ = unsafe { SetForegroundWindow(h) };
-    if !wait_for(700, || unsafe { GetForegroundWindow() } == h) {
+    if !wait_for(run, 700, || unsafe { GetForegroundWindow() } == h)? {
         return fail("front", "Windows did not bring the window to the front. Click it once, then try again.");
     }
     pause(80); // the program restores its own focus
     Ok(())
 }
 /// The window under the point must be the one the user approved.
-fn reach(h: HWND, x: i32, y: i32) -> Res<()> {
+fn reach(run: Run, h: HWND, (x, y): (i32, i32)) -> Res<()> {
     if root_at(x, y) != h && is_own(root_at(x, y)) {
-        bring_to_front(h)?; // only Royal-Swarm itself is in the way
+        bring_to_front(run, h)?; // only Royal-Swarm itself is in the way
     }
-    if wait_for(400, || root_at(x, y) == h) {
+    if wait_for(run, 400, || root_at(x, y) == h)? {
         Ok(())
     } else {
         fail("covered", "Another window is in front of this place now.")
     }
 }
+fn cursor() -> Res<(i32, i32)> {
+    let mut p = POINT::default();
+    os(unsafe { GetCursorPos(&mut p) }, "mouse_moved", "The place of the mouse is not known")?;
+    Ok((p.x, p.y))
+}
+/// Name, kind, place and state of the control at each point. None = one of them is not known, or it is a password field.
+type Control = (String, &'static str, Rect, bool);
+fn controls_at(h: HWND, points: &[(i32, i32)]) -> Option<Vec<Control>> {
+    let scan = scan_all(vec![(h.0 as usize, is_chromium(&class_of(h)), true)]).remove(&(h.0 as usize))?;
+    points.iter().map(|p| control_in(&scan.elements, *p)).collect()
+}
+fn control_in(all: &[SeenElement], (x, y): (i32, i32)) -> Option<Control> {
+    let e = all.iter().filter(|e| e.rect.has(x, y)).min_by_key(|e| i64::from(e.rect.w()) * i64::from(e.rect.h()))?;
+    (!e.password).then(|| (e.name.clone(), e.role, e.rect, e.enabled))
+}
 
-pub fn execute(sky: &RoyalSky, t: &Ticket) -> Res<()> {
+/// One place in one window, approved by the user. Everything that has to be true right before a button goes down.
+struct Aim {
+    run: Run,
+    h: HWND,
+    /// Where the window has to be, on the screen.
+    rect: Rect,
+    /// Where the user's mouse was. When it is somewhere else, a hand moved it.
+    hand: (i32, i32),
+}
+impl Aim {
+    /// Compares the picture, clears the way, and compares again: the program had time to change while it came to the front.
+    fn take(sky: &RoyalSky, run: Run, h: HWND, rect: Rect, screen: &Rect, points: &[(i32, i32)], look: bool) -> Res<Self> {
+        if look {
+            check_drift(sky, screen, points)?;
+        }
+        let covered = points.iter().any(|(x, y)| is_own(root_at(*x, *y)));
+        let before = if look && covered { controls_at(h, points) } else { None };
+        for p in points {
+            reach(run, h, *p)?;
+        }
+        hands_off_keys(run)?;
+        let aim = Self { run, h, rect, hand: cursor()? };
+        if look {
+            match check_drift(sky, screen, points) {
+                // We brought the window to the front ourselves, and that alone can change its colours. Then the control
+                // at this place has to be the very same one as before.
+                Err(e) if e.code == "drift" && before.is_some() && controls_at(h, points) == before => {}
+                r => r?,
+            }
+        }
+        aim.check(points)?;
+        Ok(aim)
+    }
+    /// The last look, directly before the input. Quick, so nothing can slip in between.
+    fn check(&self, points: &[(i32, i32)]) -> Res<()> {
+        self.run.check()?;
+        if !unsafe { IsWindow(Some(self.h)) }.as_bool() || bounds(self.h) != Some(self.rect) {
+            return fail("moved", "The window moved or was closed.");
+        }
+        if points.iter().any(|(x, y)| root_at(*x, *y) != self.h) {
+            return fail("covered", "Another window is in front of this place now.");
+        }
+        self.hand_is_still(HAND_SLACK)
+    }
+    fn hand_is_still(&self, slack: i32) -> Res<()> {
+        self.run.check()?;
+        if near(cursor()?, self.hand, slack) {
+            Ok(())
+        } else {
+            fail("mouse_moved", "The mouse was moved, so this step was ended.")
+        }
+    }
+    /// Checks everything, then sends the move and what belongs to it as ONE batch: no hand and no hover fits in between.
+    fn fire(&mut self, points: &[(i32, i32)], then: &[INPUT]) -> Res<()> {
+        self.check(points)?;
+        let (x, y) = points[0];
+        let mut batch = vec![move_to(x, y)];
+        batch.extend_from_slice(then);
+        send(self.run, &batch)?;
+        self.hand = (x, y);
+        Ok(())
+    }
+}
+
+pub fn execute(sky: &RoyalSky, run: Run, t: &Ticket) -> Res<()> {
     let Ok(_one) = sky.busy.try_lock() else { return fail("busy", "Royal-Sky is still busy with the last step.") };
+    run.check()?;
     let (Some(action), Some(rect), Some(h)) = (&t.action, t.rect, hwnd_of(&t.hwnd)) else { return fail("ticket", "This step is not complete.") };
     let _driving = Driving::start();
+    let _mouse = HookThread::start(WH_MOUSE_LL, on_mouse)?; // for this step only
     // 1. The same window, in the same place, not ours, and with rights we may send input to.
     let screen = {
         let Ok(kept) = sky.frame.lock() else { return fail("no_picture", "Take a picture of the screen first.") };
@@ -816,7 +1031,8 @@ pub fn execute(sky: &RoyalSky, t: &Ticket) -> Res<()> {
             _ => return fail("no_picture", "The picture is out of date. Take a new one."),
         }
     };
-    if !unsafe { IsWindow(Some(h)).as_bool() && IsWindowVisible(h).as_bool() } || bounds(h).map(|r| r.shift(-screen.0, -screen.1)) != Some(rect) {
+    let rect = rect.shift(screen.0, screen.1);
+    if !unsafe { IsWindow(Some(h)).as_bool() && IsWindowVisible(h).as_bool() } || bounds(h) != Some(rect) {
         return fail("moved", "The window moved or was closed.");
     }
     if is_own(h) {
@@ -825,81 +1041,63 @@ pub fn execute(sky: &RoyalSky, t: &Ticket) -> Res<()> {
     if !verify_uipi_target(pid_of(h)) {
         return fail("uipi", "This window runs as administrator. Windows does not let other programs control it.");
     }
-    // 2. The place still looks like the picture the user approved.
-    let points: Vec<(i32, i32)> = match action {
-        Action::Click { x, y, .. } | Action::Move { x, y } => vec![(*x, *y)],
-        Action::Drag { x, y, x2, y2 } => vec![(*x, *y), (*x2, *y2)],
-        Action::Scroll { x: Some(x), y: Some(y), .. } => vec![(*x, *y)],
-        _ => vec![],
-    };
-    if !points.is_empty() {
-        check_drift(sky, &screen, &points)?;
+    if is_admin(pid_of(h)) && !(t.sensitive && t.confirmed) {
+        return fail("admin", "This window runs as administrator. This step needs its own approval.");
     }
-    let abs = |(x, y): (i32, i32)| (x + screen.0, y + screen.1);
-    for p in &points {
-        let (x, y) = abs(*p);
-        reach(h, x, y)?;
-    }
-    // 3. The input.
+    // 2. The place still looks like the picture the user approved, and 3. the input.
+    let abs = |x: i32, y: i32| (x + screen.0, y + screen.1);
+    let take = |points: &[(i32, i32)], look: bool| Aim::take(sky, run, h, rect, &screen, points, look);
     match action {
-        Action::Click { button, count, .. } => {
-            let (x, y) = abs(points[0]);
+        Action::Click { x, y, button, count } => {
             let (down, up) = match button.as_str() {
                 "left" => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
                 "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
                 "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
                 _ => return fail("ticket", "This mouse button is not known."),
             };
-            hands_off_keys()?;
-            send(&[move_to(x, y)])?;
-            pause(30);
-            if root_at(x, y) != h {
-                return fail("covered", "Another window is in front of this place now."); // a hover opened something
-            }
-            let mut batch = vec![];
-            for _ in 0..(*count).clamp(1, 2) {
-                batch.extend([mouse_input(0, 0, 0, down), mouse_input(0, 0, 0, up)]);
-            }
-            send(&batch)
+            let at = [abs(*x, *y)];
+            let press = [mouse_input(0, 0, 0, down), mouse_input(0, 0, 0, up)].repeat((*count).clamp(1, 2) as usize);
+            take(&at, true)?.fire(&at, &press)
         }
-        Action::Move { .. } => {
-            let (x, y) = abs(points[0]);
-            send(&[move_to(x, y)])
+        Action::Move { x, y } => {
+            let at = [abs(*x, *y)];
+            take(&at, true)?.fire(&at, &[])
         }
-        Action::Drag { .. } => {
-            let (a, b) = (abs(points[0]), abs(points[1]));
-            hands_off_keys()?;
-            send(&[move_to(a.0, a.1)])?;
-            pause(30);
-            send(&[mouse_input(0, 0, 0, MOUSEEVENTF_LEFTDOWN)])?;
-            let mut moved = Ok(());
-            for i in 1..=20 {
-                pause(12);
-                moved = send(&[move_to(a.0 + (b.0 - a.0) * i / 20, a.1 + (b.1 - a.1) * i / 20)]);
-                if moved.is_err() {
-                    break;
+        Action::Drag { x, y, x2, y2 } => {
+            let (a, b) = (abs(*x, *y), abs(*x2, *y2));
+            let mut aim = take(&[a, b], true)?;
+            aim.fire(&[a, b], &[mouse_input(0, 0, 0, MOUSEEVENTF_LEFTDOWN)])?;
+            let mut pull = || {
+                for i in 1..=20 {
+                    pause(12);
+                    aim.hand_is_still(DRAG_SLACK)?;
+                    let next = (a.0 + (b.0 - a.0) * i / 20, a.1 + (b.1 - a.1) * i / 20);
+                    send(run, &[move_to(next.0, next.1)])?;
+                    aim.hand = next;
                 }
-            }
-            send_always(&[mouse_input(0, 0, 0, MOUSEEVENTF_LEFTUP)])?; // also after a stop: a button is never left pressed
+                pause(12);
+                aim.hand_is_still(DRAG_SLACK)
+            };
+            let moved = pull();
+            // Also after a stop: a button is never left pressed. A drag that was ended goes back to where it began.
+            let end = if moved.is_ok() { b } else { a };
+            send_always(&[move_to(end.0, end.1), mouse_input(0, 0, 0, MOUSEEVENTF_LEFTUP)])?;
             moved
         }
-        Action::Scroll { dx, dy, .. } => {
-            let (x, y) = match points.first() {
-                Some(p) => abs(*p),
-                None => {
-                    let c = rect.shift(screen.0, screen.1).cut(&screen);
-                    ((c.0 + c.2) / 2, (c.1 + c.3) / 2)
+        Action::Scroll { x, y, dx, dy } => {
+            let (at, look) = match (x, y) {
+                (Some(x), Some(y)) => (abs(*x, *y), true),
+                _ => {
+                    let c = rect.cut(&screen);
+                    (((c.0 + c.2) / 2, (c.1 + c.3) / 2), false)
                 }
             };
-            reach(h, x, y)?;
-            hands_off_keys()?; // Ctrl + wheel would zoom
-            send(&[move_to(x, y)])?;
-            pause(20);
+            let mut aim = take(&[at], look)?; // it also waits for free keys: Ctrl + wheel would zoom
             for (total, flag) in [(*dy, MOUSEEVENTF_WHEEL), (*dx, MOUSEEVENTF_HWHEEL)] {
                 let mut left = total.clamp(-30 * WHEEL_NOTCH, 30 * WHEEL_NOTCH);
                 while left != 0 {
                     let part = left.clamp(-WHEEL_NOTCH, WHEEL_NOTCH);
-                    send(&[mouse_input(0, 0, part, flag)])?;
+                    aim.fire(&[at], &[mouse_input(0, 0, part, flag)])?;
                     left -= part;
                     pause(8);
                 }
@@ -907,78 +1105,70 @@ pub fn execute(sky: &RoyalSky, t: &Ticket) -> Res<()> {
             Ok(())
         }
         Action::Type { text } => {
-            keyboard_ready(h, t)?;
-            for chunk in utf16_chunks(text) {
-                if unsafe { GetForegroundWindow() } != h {
-                    return fail("front", "Another window came to the front, so typing stopped.");
-                }
-                let mut batch = Vec::with_capacity(chunk.len() * 2);
-                for u in chunk {
-                    let vk = match u {
-                        10 => VK_RETURN.0,
-                        9 => VK_TAB.0,
-                        _ => 0,
-                    };
-                    let (scan, flags) = if vk == 0 { (u, KEYEVENTF_UNICODE) } else { (0, KEYBD_EVENT_FLAGS(0)) };
-                    batch.extend([key_input(vk, scan, flags), key_input(vk, scan, flags | KEYEVENTF_KEYUP)]);
-                }
-                send(&batch)?;
+            let chunks = typed_text(text)?;
+            hands_off_keys(run)?;
+            bring_to_front(run, h)?;
+            let mut focus = FocusProbe::start();
+            for chunk in chunks {
+                keyboard_ready(h, t, focus.now())?; // before every batch: a page can move the keyboard at any time
+                let batch: Vec<INPUT> = chunk.into_iter().flat_map(|u| [key_input(0, u, KEYEVENTF_UNICODE), key_input(0, u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]).collect();
+                send(run, &batch)?;
                 pause(12);
             }
             Ok(())
         }
         Action::Press { combo } => {
             let Some(keys) = combo_keys(combo) else { return fail("ticket", "This key is not known.") };
-            keyboard_ready(h, t)?;
+            hands_off_keys(run)?;
+            bring_to_front(run, h)?;
+            let focus = if NAV_KEYS.contains(&combo.as_str()) { Some(Focus { password: false, moved: false }) } else { FocusProbe::start().now() };
+            keyboard_ready(h, t, focus)?;
             let flag = |ext: bool| if ext { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) };
             // Down and up in one batch: a stop can never leave Ctrl or Alt pressed.
             let mut batch: Vec<INPUT> = keys.iter().map(|(k, e)| key_input(*k, 0, flag(*e))).collect();
             batch.extend(keys.iter().rev().map(|(k, e)| key_input(*k, 0, flag(*e) | KEYEVENTF_KEYUP)));
-            send(&batch)
+            send(run, &batch)
         }
-        Action::Focus { .. } => {
-            if STOPPED.load(Ordering::SeqCst) {
-                return stopped();
-            }
-            bring_to_front(h)
-        }
+        Action::Focus { .. } => bring_to_front(run, h),
     }
 }
 /// SKY-03: a password field only ever gets keys when the user approved exactly this step with its red warning.
-fn keyboard_ready(h: HWND, t: &Ticket) -> Res<()> {
-    hands_off_keys()?;
-    bring_to_front(h)?;
-    if focus_is_password() != Some(false) && !(t.sensitive && t.confirmed) {
+fn keyboard_ready(h: HWND, t: &Ticket, focus: Option<Focus>) -> Res<()> {
+    if focus.is_none_or(|f| f.password) && !(t.sensitive && t.confirmed) {
         return fail("password_focus", "A password field may have the focus. This step needs its own approval.");
     }
+    if focus.is_some_and(|f| f.moved) {
+        return fail("focus_moved", "The keyboard moved to another field, so typing stopped.");
+    }
     if unsafe { GetForegroundWindow() } != h {
-        return fail("front", "Another window came to the front.");
+        return fail("front", "Another window came to the front, so typing stopped.");
     }
     Ok(())
 }
 /// A held Ctrl, Alt, Shift or Win would change what our keys mean.
-fn hands_off_keys() -> Res<()> {
+fn hands_off_keys(run: Run) -> Res<()> {
     let free = || [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN].iter().all(|k| unsafe { GetAsyncKeyState(i32::from(k.0)) } >= 0);
-    if wait_for(1200, free) {
+    if wait_for(run, 1200, free)? {
         Ok(())
-    } else if STOPPED.load(Ordering::SeqCst) {
-        stopped()
     } else {
         fail("keys_held", "Please let go of Ctrl, Alt, Shift and the Windows key.")
     }
 }
+/// `points` are places on the screen; the pictures begin at the corner of their monitor.
 fn check_drift(sky: &RoyalSky, screen: &Rect, points: &[(i32, i32)]) -> Res<()> {
     let windows = list_windows();
     let monitor = unsafe { MonitorFromPoint(POINT { x: screen.0, y: screen.1 }, MONITOR_DEFAULTTONEAREST) };
-    let (mut now, _) = grab(monitor, screen, &windows)?;
+    let (mut now, _, exposed) = grab(monitor, screen, &windows)?;
     let Ok(kept) = sky.frame.lock() else { return fail("no_picture", "Take a picture of the screen first.") };
     let Some(k) = kept.as_ref() else { return fail("no_picture", "Take a picture of the screen first.") };
-    k.black.iter().for_each(|r| now.blackout(*r)); // the kept picture has the same places black
-    for (x, y) in points {
-        if k.black.iter().any(|r| r.has(*x, *y)) {
+    // The kept picture has the same places black. Our own window, when it could not be left out, never counts as a match.
+    let own = exposed.iter().map(|r| r.shift(-screen.0, -screen.1));
+    k.black.iter().copied().chain(own).for_each(|r| now.blackout(r));
+    for (x, y) in points.iter().map(|(x, y)| (x - screen.0, y - screen.1)) {
+        if k.black.iter().any(|r| r.has(x, y)) {
             return fail("blacked_out", "This place is blacked out in the picture, so it is never clicked.");
         }
-        if !patch_matches(&k.frame, &now, *x, *y) {
+        if !patch_matches(&k.frame, &now, x, y) {
             return fail("drift", "The screen changed at this place, so nothing was clicked. Take a new picture.");
         }
     }
@@ -1016,6 +1206,45 @@ pub mod tests_support {
         // without the off-screen filter this test window would have to be on the screen
         let s = scan_window_with(&automation().unwrap(), HWND(h as *mut _), false, true, false).unwrap();
         (s.passwords.len(), s.elements.into_iter().map(|e| (e.role, e.name, e.password)).collect())
+    }
+    /// Asks for our own windows to be left out. (an own top window is, a window that cannot be is reported, and all is put back)
+    pub fn left_out(h: usize) -> (bool, Vec<Rect>, bool) {
+        let top = HWND(h as *mut _);
+        let affinity = || {
+            let mut a = 99;
+            unsafe { GetWindowDisplayAffinity(top, &mut a) }.map(|()| a).unwrap_or(99)
+        };
+        let of = |hwnd, rect| Win { hwnd, pid: pid_of(hwnd), title: String::new(), class: String::new(), process: String::new(), rect, own: true, desktop: false, main: false, solid: false, through: false, elevated: false };
+        let child = unsafe { GetWindow(top, GW_CHILD) }.unwrap(); // Windows refuses this for a child window
+        let windows = [of(top, Rect(0, 0, 50, 50)), of(child, Rect(60, 60, 90, 90))];
+        let hidden = SelfHidden::new(&windows, &Rect(0, 0, 80, 80));
+        let (gone, exposed) = (affinity() == WDA_EXCLUDEFROMCAPTURE.0, hidden.exposed.clone());
+        drop(hidden);
+        (gone, exposed, affinity() == 0)
+    }
+    /// The blackout of one window whose scan gave this answer.
+    pub fn black_for(lost: bool, passwords: Vec<Rect>) -> Vec<(Rect, &'static str)> {
+        let w = Win { hwnd: HWND(7 as *mut _), pid: 1, title: "Site".into(), class: String::new(), process: "a.exe".into(), rect: Rect(0, 0, 100, 100), own: false, desktop: false, main: true, solid: true, through: false, elevated: false };
+        let seen = Seen { windows: vec![w], target: Some(0), scans: HashMap::from([(7, Scan { passwords, lost, elements: vec![] })]) };
+        blackouts(&seen, &Rect(0, 0, 100, 100)).into_iter().map(|b| (b.rect, b.reason)).collect()
+    }
+    /// A listener whose starter has given up. true = its thread ended by itself.
+    pub fn orphan_hook_ends() -> bool {
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+        let t = std::thread::spawn(move || hook_loop(WH_KEYBOARD_LL.0, on_key, &tx));
+        let end = Instant::now() + Duration::from_secs(3);
+        while !t.is_finished() && Instant::now() < end {
+            pause(5);
+        }
+        t.is_finished()
+    }
+    pub fn same_control(a: &[SeenElement], b: &[SeenElement], p: (i32, i32)) -> bool {
+        control_in(a, p).is_some() && control_in(a, p) == control_in(b, p)
+    }
+    /// keyboard_ready() for a window that is not in front: which check answers first?
+    pub fn key_check(t: &Ticket, focus: Option<(bool, bool)>) -> &'static str {
+        keyboard_ready(HWND::default(), t, focus.map(|(password, moved)| Focus { password, moved })).map_or_else(|e| e.code, |()| "ok")
     }
     pub fn grab_report() -> String {
         let t = Instant::now();

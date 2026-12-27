@@ -158,4 +158,5 @@ libraries or models is bundled with Royal-Swarm Desktop Studio.**
 | [NVIDIA `parakeet-tdt-0.6b-v3`](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) | NVIDIA | CC-BY-4.0 | None (speech model of SkyStrike) |
 | [`algesten/str0m`](https://github.com/algesten/str0m) v0.26.0 | Martin Algesten and contributors | MIT OR Apache-2.0 | None (WebRTC library of SkyStrike) |
 | [`pykeio/earshot`](https://github.com/pykeio/earshot) v2.0.0 | pykeio and contributors | MIT | None (voice detection of SkyStrike) |
-| [Kokoro-82M ONNX](https://github.com/thewh1teagle/kokoro-onnx) | hexgrad and thewh1teagle | Apache-2.0 | None (optional voice of SkyStrike) |
+| [`thewh1teagle/kokoro-onnx`](https://github.com/thewh1teagle/kokoro-onnx) | thewh1teagle | MIT | None (program code around the optional voice of SkyStrike) |
+| [Kokoro-82M model and voices](https://huggingface.co/hexgrad/Kokoro-82M) | hexgrad | Apache-2.0 | None (optional voice of SkyStrike) |
