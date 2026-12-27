@@ -212,7 +212,9 @@ export function matchRules(parsed, { paths = [], text = "" } = {}) {
   const ids = new Set([...byPath, ...byKw]);
   if (!ids.size) return { rules: [], mode: "fallback", byPath, mechanisms: mechs };
   let picked = rules.filter((r) => ids.has(r.id));
-  if (picked.length > MAX_RULES) picked = [...picked.filter((r) => byPath.has(r.id)), ...picked.filter((r) => !byPath.has(r.id))].slice(0, MAX_RULES).sort((a, b) => rules.indexOf(a) - rules.indexOf(b));
+  // MANUAL rules of the touched files come first: no guard would catch what the bee was not told
+  const rank = (r) => (byPath.has(r.id) ? (r.manual ? 0 : 1) : 2);
+  if (picked.length > MAX_RULES) picked = [...picked].sort((a, b) => rank(a) - rank(b)).slice(0, MAX_RULES).sort((a, b) => rules.indexOf(a) - rules.indexOf(b));
   const mode = byPath.size && byKw.size ? "mixed" : byPath.size ? "path" : "keyword";
   return { rules: picked, mode, byPath, mechanisms: mechs };
 }

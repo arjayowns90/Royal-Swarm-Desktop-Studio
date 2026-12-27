@@ -506,7 +506,7 @@ stream sentence by sentence and must never clip, truncate or stall (AUD-06, AUD-
 ### WRK-08: Pre-ship checklist
 - Applies-To: src-tauri/**, web/**, server/**, scripts/**
 - Guard: MANUAL
-- Rule: Before shipping, answer the GPU-00 gate, run `node scripts/run_guards.mjs`, `node --test tests/v131_gpu_design_rules.test.mjs`, `cargo test` in `src-tauri/` (0 warnings), `node scripts/check.mjs` and `node scripts/tdz_audit.mjs`, and never commit personal usernames, local user paths or private repository names into this public repo.
+- Rule: Before shipping a release, not after every edit: answer the GPU-00 gate, run `node scripts/run_guards.mjs`, `node --test tests/v131_gpu_design_rules.test.mjs`, `cargo test` in `src-tauri/` (0 warnings; when `src-tauri/` changed, and always before a release), `node scripts/check.mjs` and `node scripts/tdz_audit.mjs`, and never commit personal usernames, local user paths or private repository names into this public repo.
 
 ### WRK-09: Check, build, CI and release gates run the guards first
 - Applies-To: scripts/run_guards.mjs, scripts/check.mjs, scripts/test_tiers.mjs, scripts/publish_release.mjs, package.json, src-tauri/tauri.conf.json, .github/workflows/**
@@ -694,6 +694,12 @@ stream sentence by sentence and must never clip, truncate or stall (AUD-06, AUD-
 - Guard: gates:release-paths-stripped
 - Rule: Rust writes the full path of every source file into the program, so a plain release build publishes the account name of whoever builds it. `npm run release:build` (`scripts/build_release.mjs`) is the one way to build a release: `releaseEnv()` adds `--remap-path-prefix` for the home folder, Cargo, rustup and the repository, all looked up on the PC that builds, never written into a file. It moves the one new setup to `dist/`, signs and verifies it, and ends with `fileLeaks()` over the program, the setup and every source file, and `commitLeaks()` over every commit: one hit fails the build. It looks for the folders of this PC and any other `C:\Users\<name>`, real mail addresses (the free mail services and the builder's own address in every file, any other real address in the sources), keys and tokens (`SECRET_TEXT`; not in `tests/`, which is full of made-up ones) and an author or committer without a GitHub noreply address, as UTF-8 and UTF-16. The packed files inside the setup are not unpacked: they are the sources and the program that are scanned themselves. The Tauri CLI is pinned to the version of the installer template, the same one as in `.github/workflows/release.yml`: another version brings installer pages that need functions the template does not have.
 - Safe-Wrapper: `releaseEnv()` + `fileLeaks()` + `commitLeaks()` in `scripts/build_release.mjs`
+
+### WRK-40: A small edit runs the checks of what it changed, and at most 4 proof pictures
+- Applies-To: AGENTS.md, server/orchestrator.mjs
+- Guard: workers:scoped-verification
+- Rule: A routine edit runs the guards and the tests of the files it changed. `AGENTS.md` ties every other check to the part that changed, keeps full suites and test tiers for releases or an explicit request, and never asks anyone to read this whole document. `WORKER_SPEED_RULES` tells every coding bee the same, with at most 4 full-window proof screenshots and only when the task asks for visual proof, never scripts that zoom, crop or build contact sheets. `DELEGATION_RULES` tells the Queen to ask for visual proof only when the change is visible and to reuse pictures a bee already made. WRK-08 is a checklist for a release, not for an edit.
+- Safe-Wrapper: `WORKER_SPEED_RULES` in `server/orchestrator.mjs`
 
 ### BEE-01: The Bees panel has four bands, and nothing important hides in a folded one
 - Applies-To: web/bees_panel.js, web/app.js, web/styles.css, server/state_store.mjs, server/bees_backfill.mjs

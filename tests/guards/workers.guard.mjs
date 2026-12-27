@@ -1,5 +1,5 @@
 // Mechanism: Workers — safe prompt transport, automatic design-rule briefs, fix-bee regression gate, safe worktrees,
-// whole-plan Start Work gates and Model Controls drag-order routing (docs/DESIGN_RULES.md WRK-01..WRK-24, WRK-27, WRK-29..WRK-35, WRK-38).
+// whole-plan Start Work gates and Model Controls drag-order routing (docs/DESIGN_RULES.md WRK-01..WRK-24, WRK-27, WRK-29..WRK-35, WRK-38, WRK-40).
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { contractProblems } from "./_contracts.mjs";
@@ -8,7 +8,7 @@ import { blockAfter, matchParen, verdict, stripJsComments } from "./_scan.mjs";
 export const guardMeta = {
   id: "workers",
   mechanism: "Workers",
-  rules: ["workers:prompt-stdin-only", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback", "workers:router-order-only", "workers:plan-run-gated", "workers:workflows-one-engine", "workers:batch-preview-gated", "workers:preview-allowlisted", "workers:agy-stream-json-and-warm-session", "workers:fixture-repo-owners", "workers:queen-slot-and-native-fallback", "workers:permission-grant-only", "workers:queen-idle-clears-thinking", "workers:headless-no-popups", "workers:run-watchdogs", "workers:question-queue", "workers:stuck-loop-card", "workers:tool-denied", "workers:codex-safe-git-dirs", "workers:stop-order", "workers:protocol-card-label", "workers:explicit-capability-commands", "workers:council-reports-fit", "workers:council-final-turn"],
+  rules: ["workers:prompt-stdin-only", "workers:scoped-verification", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback", "workers:router-order-only", "workers:plan-run-gated", "workers:workflows-one-engine", "workers:batch-preview-gated", "workers:preview-allowlisted", "workers:agy-stream-json-and-warm-session", "workers:fixture-repo-owners", "workers:queen-slot-and-native-fallback", "workers:permission-grant-only", "workers:queen-idle-clears-thinking", "workers:headless-no-popups", "workers:run-watchdogs", "workers:question-queue", "workers:stuck-loop-card", "workers:tool-denied", "workers:codex-safe-git-dirs", "workers:stop-order", "workers:protocol-card-label", "workers:explicit-capability-commands", "workers:council-reports-fit", "workers:council-final-turn"],
 };
 
 /** v2.13.0 (WRK-34): sentences that used to open the model card. They are ordinary chat now. */
@@ -394,6 +394,18 @@ export async function run(ctx) {
   must(/if \(savedSettings\.workerLimitV2122 !== true\) \{\s*if \(saved && this\.state\.settings\.safety\.workerMaxSec === 1800\)/.test(store) && /\n {4}this\.state\.settings\.workerLimitV2122 = true;/.test(store) && /\|\| workerLimitMoved \|\|/.test(store), `${STORE}: only the old 1800 s default is switched off, once`);
   must(/\bmanage_task\b/.test(watch) && /if \(d > 0 && d <= sleepGapMs\) awake \+= d;/.test(watch), `${WATCH}: must know agy's manage_task polls and never count sleep as run time`);
   out.push(verdict("workers:run-watchdogs", wd));
+
+  // WRK-40 (v1.1.1): an edit runs the checks of what it changed; the full suites and the pre-ship checklist belong to a release
+  const sv = []; const scoped = (ok, detail) => { if (!ok) sv.push(detail); };
+  const agents = ctx.text("AGENTS.md") || ""; const agentLine = (start) => agents.split(/\r?\n/).find((l) => l.startsWith(`- ${start}`)) || "";
+  scoped(!/DESIGN_RULES\.md` in full/.test(agents) && /only the matching `## Mechanism:` section of `docs\/DESIGN_RULES\.md`/.test(agents), "AGENTS.md: ask for the matching section of the design rules, never for the whole document");
+  for (const [start, need] of [["Always:", "scripts/run_guards.mjs"], ["`web/*.js` changed:", "tdz_audit.mjs"], ["Rust, WebView2, Win32, layout, Browser, or CSS changed:", "v131_gpu_design_rules.test.mjs"], ["`src-tauri/` changed:", "cargo test"], ["`tests/guards/` or `docs/DESIGN_RULES.md` changed:", "guards_mutation.test.mjs"], ["Full suites", "are for releases or when explicitly requested"]]) scoped(agentLine(start).includes(need), `AGENTS.md: the line "${start}" must name ${need}`);
+  const speed = between(orch, "export const WORKER_SPEED_RULES = [", "].join(");
+  scoped(/"- Proof pictures: only when the task asks for visual proof, and then at most 4 full-window screenshots in total/.test(speed) && /Never write zoom, crop or contact-sheet scripts/.test(speed), `${ORCH}: WORKER_SPEED_RULES must limit proof pictures to 4, and only on request`);
+  scoped(/"- Whole-project checks \([^"]*\) only when your change touches that part or the task explicitly asks\./.test(speed), `${ORCH}: WORKER_SPEED_RULES must keep whole-project checks out of a small edit`);
+  scoped(/"Visual proof: ask a bee for it only when the change is visible[^"]*at most 4 full-window screenshots[^"]*reuse pictures a bee already made/.test(between(orch, "const DELEGATION_RULES = [", "\n];")), `${ORCH}: DELEGATION_RULES must limit visual proof`);
+  scoped(/### WRK-08:[^#]*- Rule: Before shipping a release, not after every edit:/.test(ctx.text("docs/DESIGN_RULES.md") || ""), "docs/DESIGN_RULES.md: WRK-08 is a checklist for a release, not for every edit");
+  out.push(verdict("workers:scoped-verification", sv));
 
   // WRK-27 (v2.10.3): question boxes wait in line, typing is safe, answers arrive in order
   const qs = []; const ask = (ok, detail) => { if (!ok) qs.push(detail); };

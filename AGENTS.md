@@ -1,6 +1,6 @@
 # Royal-Swarm Desktop Studio (RSDS) — Agent Rules
 
-**MANDATORY:** Before editing any Rust (`src-tauri/`), WebView2, Win32, layout, Browser, or CSS file in this repository, read `docs/DESIGN_RULES.md` in full.
+**MANDATORY:** Before editing any Rust (`src-tauri/`), WebView2, Win32, layout, Browser, or CSS file in this repository, follow the design rules that were added to your task automatically, or read only the matching `## Mechanism:` section of `docs/DESIGN_RULES.md` (never read all 260 KB in full).
 
 ## Core GPU Safety Principle (Applies to ALL New Code)
 
@@ -16,7 +16,13 @@ Known banned examples (enforced by `node scripts/run_guards.mjs` and `tests/v131
 
 ## Automated Guard
 
-Run `node scripts/run_guards.mjs` (the unified <2 s cross-language guard suite in `tests/guards/`, one check per rule in `docs/DESIGN_RULES.md`), `node --test tests/v131_gpu_design_rules.test.mjs` and `cargo test` (in `src-tauri/`) after every change.
+Run the checks that match what you changed:
+- Always: `node scripts/run_guards.mjs` (the unified <2 s cross-language guard suite in `tests/guards/`, one check per rule in `docs/DESIGN_RULES.md`) and `node --test` with the test files of what you changed.
+- `web/*.js` changed: `node scripts/tdz_audit.mjs`.
+- Rust, WebView2, Win32, layout, Browser, or CSS changed: `node --test tests/v131_gpu_design_rules.test.mjs`.
+- `src-tauri/` changed: `cargo test` (in `src-tauri/`).
+- `tests/guards/` or `docs/DESIGN_RULES.md` changed: `node --test tests/guards_mutation.test.mjs`.
+- Full suites and test tiers (`npm test`, `test:all`, `test:fast`, `test:integration`, `test:browser`) are for releases or when explicitly requested.
 
 When a fix covers a reusable mechanism, add or extend its rule in `docs/DESIGN_RULES.md` (`## Mechanism:` / `### <RULE-ID>:` / `Applies-To:` / `Guard:` / `Rule:`) and the matching check in `tests/guards/`; for one-off fixes write `NO_NEW_GUARD_REASON: <why>` in your final report. At most 5 rules may be `MANUAL`.
 

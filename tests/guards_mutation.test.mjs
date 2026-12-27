@@ -43,6 +43,8 @@ describe("permanent guard suite", () => {
   });
 
   const cases = [
+    // WRK-40 (v1.1.1): an edit runs the checks of what it changed
+    ["workers:scoped-verification", (f) => edit(f, "server/orchestrator.mjs", "at most 4 full-window screenshots in total", "as many screenshots as you like")],
     // ART-01: light from inside a picture stays behind its front parts
     ["artwork:inside-light-behind-front", (f) => edit(f, "web/splash.js", "    cutTo(ink, openCut);", "")],
     ["artwork:inside-light-behind-front", (f) => edit(f, "web/splash.js", "cutAway(out, crownCut);", "")],
