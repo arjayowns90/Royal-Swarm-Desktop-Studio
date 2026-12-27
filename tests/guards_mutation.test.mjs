@@ -892,6 +892,7 @@ describe("permanent guard suite", () => {
     ["workers:run-watchdogs", (f) => edit(f, "server/orchestrator.mjs", "...(role === \"direct\" ? { pollStallMs: 0 } : {}), ", "")],
     ["workers:run-watchdogs", (f) => edit(f, "server/runners.mjs", "child.once(\"error\", () => { if (!child.pid) r(true); });", "child.once(\"error\", () => r(true));")],
     ["workers:run-watchdogs", (f) => edit(f, "server/runners.mjs", "if (!killing && !child.pid) fin(null, null, e.message);", "if (!killing) fin(null, null, e.message);")],
+    ["workers:run-watchdogs", (f) => edit(f, "server/run_watch.mjs", "SLEEP_COMMAND_RE.test(cmd) || isPollLoop(cmd);", "SLEEP_COMMAND_RE.test(cmd);")],
     ["workers:run-watchdogs", (f) => edit(f, "server/run_watch.mjs", "if (ev.type === \"stream_event\") return null;", "if (ev.type === \"stream_event\") return \"poll\";")],
     // v2.8.2 WRK-23
     ["workers:headless-no-popups", (f) => edit(f, "server/orchestrator.mjs", "      studio ? \"\" : `\\n${NO_POPUP_RULES}`, // v2.8.2", "      // v2.8.2")],

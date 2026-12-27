@@ -382,6 +382,13 @@ export async function run(ctx) {
   const pool = stripJsComments(ctx.text("server/account_pool.mjs") || "");
   must(/if \(isGrokTool\(ev\)\) return grokStep\(ev\);/.test(watch) && /else if \(isGrokTool\(ev\)\) grok\(ev\);\s*else if \(ev\.type === "tool_call"\) cursor\(ev\);/.test(watch), `${WATCH}: Grok Build sends events, so the poll check and the activity check must both read them (else a working Grok bee is ended)`);
   must(/ACCOUNT_ENV_ALIASES = Object\.freeze\(\{ grok: Object\.freeze\(\["GROK_HOME"\]\) \}\)/.test(pool) && /for \(const name of accountEnvNames\(account\.provider\)\) env\[name\] = account\.configDir;/.test(pool) && /ACCOUNT_ENV_NAMES = new Set\(ACCOUNT_PROVIDERS\.flatMap\(accountEnvNames\)\);/.test(runners), `${RUN} and server/account_pool.mjs: a Grok account must set GROK_CONFIG_DIR and GROK_HOME together`);
+  must(/SLEEP_COMMAND_RE\.test\(cmd\) \|\| isPollLoop\(cmd\);/.test(watch) && watch.indexOf('return "poll"') < watch.indexOf('? "media" : "command"'), `${WATCH}: a loop that only looks and sleeps is a poll, and toolKind() must ask for that first`);
+  must(/return HARMLESS\.has\(word\);/.test(watch) && !/\b(?:npm|node|git|curl|rm|find|xargs|eval|sh|bash)\b/.test(between(watch, "const HARMLESS = new Set([", "]);")), `${WATCH}: only commands that change nothing may stand in a poll loop`);
+  try {
+    const P = await mod(ctx, WATCH);
+    must(P.isPollLoop("for i in $(seq 1 9); do grep -q ok log && break; sleep 5; done") && P.isPollLoop("while ($true) { Start-Sleep 5 }"), `${WATCH}: isPollLoop() must know a loop that only waits`);
+    for (const work of ["while true; do npm test; sleep 5; done", "while true; do echo x > log; sleep 5; done", "while true; do echo \"$(npm test)\"; sleep 5; done", "while ($true) { npm test; Start-Sleep 5 }", "sleep 5 && npm test"]) must(!P.isPollLoop(work), `${WATCH}: this is work, not waiting: ${work}`);
+  } catch (e) { must(false, `${WATCH}: poll loop self-test failed: ${e?.message || e}`); }
   must(/if \(role === "direct"\) return 0;/.test(watch), `${WATCH}: Direct chat must have no run ceiling`);
   must(/if \(ev\.type === "stream_event"\) return null;/.test(watch), `${WATCH}: Claude's streaming deltas must never count as polls`);
   // v2.12.2: the regular look at real work, and texts that never claim a hang nobody saw

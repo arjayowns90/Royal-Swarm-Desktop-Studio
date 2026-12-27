@@ -76,10 +76,100 @@ const SECRET_RES = [
 /** The first line of a command (a here-document behind it is file content) without the values of its secrets. */
 const safeCommand = (cmd) => SECRET_RES.reduce((t, [re, by]) => t.replace(re, by), cmd.split(/\r?\n/)[0].slice(0, 1000));
 
+// ---- v1.1.1: a loop that only looks and sleeps. Everything not known to be harmless makes it a real command.
+const POLL_LOOP_MAX_CHARS = 2000;
+/** Commands that change nothing. "timeout" is not here: it may start another program (harmlessCommand looks at that one). */
+const HARMLESS = new Set(["sleep", "start-sleep", "grep", "rg", "test", "[", "[[", "cat", "tail", "head", "ls", "wc", "echo", "printf", "break", "continue", "true", "false", ":", "date", "stat", "pgrep", "ps", "tasklist", "test-path", "get-content", "select-string", "exit"]);
+const TEXT = "\u0001"; // stands for a quoted text
+const MATH = "\u0002"; // stands for a (( ... )) statement
+const SEQ_RE = /\$\(\s*seq(?:\s+-?\d+){1,3}\s*\)/g;
+const MATH_VALUE_RE = /\$\(\([\w\s$+\-*/%<>=!&|?:,;\u0001]*\)\)/g;
+const MATH_STATEMENT_RE = /\(\([\w\s$+\-*/%<>=!&|?:,;\u0001]*\)\)/g;
+
+/** The command with every quoted text replaced by a placeholder, or null when something in it could run or hide a command. */
+function withoutQuotes(cmd, powershell) {
+  let out = "";
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i];
+    if (c === "'" && cmd[i - 1] === "$") return null; // $'...' has escapes of its own
+    if (c === "'" || c === '"') {
+      let end = i + 1;
+      while (end < cmd.length && cmd[end] !== c) end += c === '"' && !powershell && cmd[end] === "\\" ? 2 : 1;
+      if (end >= cmd.length) return null;
+      const inside = c === '"' ? cmd.slice(i + 1, end).replace(SEQ_RE, "").replace(MATH_VALUE_RE, "") : "";
+      if (/`|\$\(|\$\{(?!\w+\})/.test(inside)) return null;
+      out += TEXT; i = end;
+    } else if (c === "`" || (c === "\\" && !powershell) || (c === "#" && cmd[i - 1] !== "$")) return null;
+    else out += c;
+  }
+  return out;
+}
+
+/** One statement without its control words. seen.sleep is set when it is the one that waits. */
+function harmlessCommand(text, seen) {
+  const word = /^\S*/.exec(text)[0].toLowerCase();
+  if (word === "timeout") {
+    if (/^timeout\s+\/t\s+\d+(?:\s+\/nobreak)?$/i.test(text)) return (seen.sleep = true);
+    const inner = /^timeout\s+\d+(?:\.\d+)?[smhd]?\s+(\S[^]*)$/i.exec(text);
+    return Boolean(inner) && harmlessCommand(inner[1], seen);
+  }
+  if (word === "sleep" || word === "start-sleep") seen.sleep = true;
+  return HARMLESS.has(word);
+}
+
+function isShellPollLoop(cmd) {
+  const bare = withoutQuotes(cmd, false)?.replace(SEQ_RE, "0").replace(MATH_VALUE_RE, "0").replace(MATH_STATEMENT_RE, MATH)
+    .replace(/(?:&|[12])?>\s*\/dev\/null(?![\w./-])|[12]?>&[12](?!\w)/g, " ");
+  if (bare == null || /[<>()]|\$\{(?!\w+\})/.test(bare)) return false;
+  const parts = bare.split(/&&|\|\||[;\n|&]/).map((s) => s.trim()).filter(Boolean);
+  const seen = { sleep: false }; let depth = 0;
+  for (const [i, part] of parts.entries()) {
+    for (let rest = part; rest;) {
+      const word = /^\S+/.exec(rest)[0]; const after = rest.slice(word.length).trim();
+      if (word === "for") { depth++; break; } // the rest is only a list of words
+      if (word === "while" || word === "until") depth++;
+      else if (word === "done" || word === "fi") { if (after) return false; if (word === "done") depth--; }
+      else if (word === MATH) { if (after) return false; }
+      else if (!/^(?:if|elif|then|else|do|!)$/.test(word) && !/^[A-Za-z_]\w*\+?=/.test(word)) { if (!harmlessCommand(rest, seen)) return false; break; }
+      rest = after;
+    }
+    if (depth <= 0 && i < parts.length - 1) return false; // one loop, nothing behind it
+  }
+  return depth === 0 && seen.sleep;
+}
+
+function isPowerShellPollLoop(cmd) {
+  if (/[\u2018-\u201f]/.test(cmd)) return false; // PowerShell takes these as quotes too
+  const bare = withoutQuotes(cmd, true)?.replace(/[12*]?>\s*(?:\$null|\/dev\/null)(?![\w./-])|2>&1/gi, " ").replace(/\|\s*out-null\b/gi, " ");
+  if (bare == null || /[<>&]/.test(bare)) return false;
+  let depth = 0;
+  for (let i = 0; i < bare.length; i++) {
+    if (bare[i] === "{") depth++;
+    else if (bare[i] === "}" && --depth <= 0 && i < bare.length - 1) return false; // one loop, nothing behind it
+  }
+  if (depth !== 0) return false;
+  const seen = { sleep: false };
+  const isValue = (s) => !s.replace(/\$[\w:]+|\u0001|\b\d+(?:\.\d+)?\b|-(?:lt|le|gt|ge|eq|ne|and|or|not|match|notmatch|like|notlike|contains)\b|[-+*/%=,\s]/gi, "");
+  return bare.split(/[;\n|(){}]/).map((s) => s.trim()).filter(Boolean).every((s) => {
+    if (/^(?:while|for|do|if|else)$/i.test(s) || isValue(s)) return true;
+    const command = s.replace(/^\$[\w:]+\s*=\s*/, "");
+    return !command.startsWith("[") && harmlessCommand(command, seen);
+  }) && seen.sleep;
+}
+
+/** Is the whole command ONE loop that sleeps and otherwise only looks (grep, test, tail ...)? In doubt it is not. */
+export function isPollLoop(cmd) {
+  const s = String(cmd ?? "").replace(/\r\n?/g, "\n").trim();
+  if (s.length > POLL_LOOP_MAX_CHARS || /[\u0000-\u0008]/.test(s)) return false;
+  if (/^(?:for|while|until)\b[^]*\bdone$/.test(s)) return isShellPollLoop(s);
+  return /^(?:(?:while|for)\s*\(|do\s*\{)[^]*\}$/i.test(s) && isPowerShellPollLoop(s);
+}
+
 export function isPassivePoll(name, params = {}) {
   const n = snake(name);
   if (n === "manage_task") return /^(?:status|list|get|output)$/i.test(plain(params?.Action ?? params?.action)); // agy: "kill" and "send_input" act
-  return PASSIVE_TOOL_RE.test(n) || SLEEP_COMMAND_RE.test(unwrapShell(commandOf(params)));
+  const cmd = unwrapShell(commandOf(params));
+  return PASSIVE_TOOL_RE.test(n) || SLEEP_COMMAND_RE.test(cmd) || isPollLoop(cmd);
 }
 
 /** What a command printed, without clocks and "running for 90 s" counters: those change while nothing happens. */
