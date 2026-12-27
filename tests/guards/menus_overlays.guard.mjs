@@ -1,5 +1,5 @@
 // Mechanism: Menus & Overlays — menus, popovers, toasts and in-window chrome stay in the one host DOM
-// (docs/DESIGN_RULES.md MNU-01, MNU-02, MNU-04..MNU-15).
+// (docs/DESIGN_RULES.md MNU-01, MNU-02, MNU-04..MNU-16).
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { stripJsComments, verdict } from "./_scan.mjs";
@@ -22,6 +22,7 @@ export const guardMeta = {
     "menus_overlays:picture-wheel-zoom",
     "menus_overlays:clip-check-guard",
     "menus_overlays:names-stay-readable",
+    "menus_overlays:dialog-fits-backdrop",
   ],
 };
 
@@ -248,5 +249,14 @@ export async function run(ctx) {
   if (!/\.slash-item \.cmd \{[^}]*overflow: visible;[^}]*white-space: normal;[^}]*overflow-wrap: anywhere;/.test(sheet)) nm.push("web/styles.css: a slash command wraps, it is never cut");
   if (!/\.cn-why \{ grid-column: 2 \/ -1;/.test(sheet) || !/<\/button>\$\{m\?\.reason \? `<small class="cn-why"/.test(ctx.text("web/council_settings.js") || "")) nm.push("web/council_settings.js: why a seat cannot sit stands on its own row, outside of the model button");
   out.push(verdict("menus_overlays:names-stay-readable", nm));
+
+  // MNU-16 (v1.1.0): percent of the backdrop follows a CSS zoom, vw and vh do not
+  const dlg = []; const CAP = "calc(100% - 24px)"; const flat = plainCss.replace(/\s+/g, " ");
+  if (!/\.modal-back \{[^}]*grid-template: minmax\(0, 1fr\) \/ minmax\(0, 1fr\);/.test(flat)) dlg.push("web/styles.css: .modal-back needs one cell of its own size, else a percent height follows the dialog");
+  const box = /(?:^|\} )\.modal \{([^}]*)\}/.exec(flat)?.[1] || "";
+  if (!box.includes(`max-width: min(1040px, ${CAP});`) || !box.includes(`max-height: ${CAP};`)) dlg.push(`web/styles.css: .modal is capped at ${CAP} of its backdrop in both directions`);
+  for (const m of flat.matchAll(/(?:^|[}{] )([^{}]*(?:\.modal|-dialog)(?![\w-])[^{} ]*) \{([^}]*)\}/g)) if (/max-(?:width|height):/.test(m[2]) && [...m[2].matchAll(/max-(?:width|height): ([^;]*)/g)].some((x) => !x[1].includes(CAP))) dlg.push(`web/styles.css: ${m[1].trim()} has a size limit without ${CAP}`);
+  if (!/\.modal\.small \{[^}]*overflow-y: auto; overflow-x: hidden;/.test(flat)) dlg.push("web/styles.css: a small dialog with much text scrolls instead of being cut off");
+  out.push(verdict("menus_overlays:dialog-fits-backdrop", dlg));
   return out;
 }

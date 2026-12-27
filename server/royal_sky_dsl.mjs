@@ -239,13 +239,26 @@ const FIXED = new Map(Object.entries({
 }));
 const STOP_RE = /^(?:stop|cancel|abort|halt|never ?mind|emergency stop)(?: (?:it|that|now|everything))?$/;
 
+const POLITE = "(?:(?:please|hey royal sky,?|royal sky,?|can you|could you) )+";
+/** "open" or "go to" and something that looks like an address: a scheme (a single letter is a drive, not a scheme), "//", this PC, or an IP address. */
+const LINK_RE = new RegExp(`^(?:${POLITE})?(?:open|go to) ["'\`<]?((?:[a-z][a-z0-9+.-]+:|//|localhost(?=[/\\s]|$)|\\d{1,3}(?:\\.\\d{1,3}){3}(?=[:/\\s]|$)|\\[[0-9a-f:.]+\\])\\S*)(\\s[\\s\\S]*)?$`, "i");
+/**
+ * "open https://example.com" -> { url, alone }, else null. The address stays exactly as it was typed, also an unsafe one:
+ * whether it may open is decided by royal_sky_safety.mjs. `alone` = false: more words follow, so it is a task around a link.
+ */
+export function linkRequest(text) {
+  const m = LINK_RE.exec(String(text ?? "").trim().replace(/[ \t]+/g, " ").replace(/[.!,;?]+$/, "").replace(/ please$/i, "")); if (!m) return null;
+  return { url: m[1].replace(/["'`>.!,;?]+$/, ""), alone: !m[2] };
+}
+
 /**
  * A common command -> { kind: "action" | "control", action?, control?, spoken }, or null when an AI has to plan it.
  * A question is never a command. "stop" works in any wording a person shouts.
  */
 export function instantMatch(text) {
+  const link = linkRequest(text); if (link?.alone) return { kind: "action", action: { type: "open_url", url: link.url }, spoken: "Please check the link" };
   const raw = String(text ?? "").trim(); if (!raw || raw.length > 200) return null;
-  const s = raw.toLowerCase().replace(/[.!,;]+$/g, "").replace(/\s+/g, " ").replace(/^(?:(?:please|hey royal sky,?|royal sky,?|can you|could you) )+/, "").replace(/ please$/, "").replace(/dry-run/g, "dry run").trim();
+  const s = raw.toLowerCase().replace(/[.!,;]+$/g, "").replace(/\s+/g, " ").replace(new RegExp(`^${POLITE}`), "").replace(/ please$/, "").replace(/dry-run/g, "dry run").trim();
   if (STOP_RE.test(s)) return control("stop", "Stopped");
   if (raw.endsWith("?")) return null;
   const fixed = FIXED.get(s); if (fixed) return fixed();

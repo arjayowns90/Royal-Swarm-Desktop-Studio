@@ -20,8 +20,11 @@ All notable changes to Royal-Swarm Desktop Studio (RSDS). Build files are on the
 - **Secrets are black:** password fields, password managers and windows that could not be checked are painted black before the picture exists. The picture is never saved and never sent to an AI.
 - **Nothing is clicked on a changed screen:** the place is compared with the picture you approved, once more right before the click. If you move the mouse meanwhile, the step ends.
 - **Stops at once:** `Esc` twice, the red button, the word "stop" or End Now. An approval from before the stop is void, and Resume never continues an old step. Dry-Run works at once too, also while a step runs.
-- **Links:** only public `https://` addresses open. Where a site forwards you afterwards is up to your browser. No new network port.
+- **Links:** only public `https://` addresses open. "open https://example.com" needs no AI, and an unsafe address is refused at once with the reason. Where a site forwards you afterwards is up to your browser. No new network port.
 - **Administrator windows:** they are always marked, also when the app itself runs as administrator.
+
+**Also better**
+- **Dialogs stay inside the window:** Settings and every other dialog fit a small window at a high zoom too, and a long message scrolls instead of being cut off.
 
 **Under the hood**
 - Four new design rules (SKY-01 to SKY-04), each with an automatic check. The marks are drawn inside the app window: there is no second window over your screen.

@@ -87,6 +87,7 @@ export async function run(ctx) {
   need(RULE.link, inOrder(url, "if (!/^https:", 'u.protocol !== "https:"', "u.username || u.password", "u.port", "net.isIP(", "LOCAL_TLDS"), `${SAFETY}: validateOpenUrl() allows only https, without login, port, IP address or local name`);
   need(RULE.link, inOrder(body(RULE.link, SAFETY, "export async function resolveOpenUrl("), "validateOpenUrl(raw)", "lookup(", "isPublicIp("), `${SAFETY}: a public name that points into this PC or network is refused`);
   need(RULE.link, inOrder(body(RULE.link, ENGINE, "async function issue("), "resolveOpenUrl(a.url", "openUrl(v.url)") && count(engine, /\bopenUrl\(/g) === 1, `${ENGINE}: one place opens links, and only the checked one`);
+  need(RULE.link, inOrder(body(RULE.link, ENGINE, "async command("), "linkRequest(t)", "!validateOpenUrl(link.url).ok", "unsafe ?", "planTask("), `${ENGINE}: an address that may not open is refused before any AI is asked`);
   for (const rel of [ENGINE, DSL, SAFETY, PLANNER, ROUTES]) need(RULE.link, !/\.listen\(|createServer\(|new WebSocket|\bfetch\(|node:https?"|createConnection\(|net\.connect\(/.test(src(rel)), `${rel}: Royal-Sky opens no port and no connection`);
   need(RULE.link, !/TcpListener|UdpSocket|WebSocket|reqwest|WinHttp|InternetOpen|ShellExecute|Command::new/.test(pure + win), `${PURE}: the native half opens no port, no link and no program`);
   need(RULE.link, /if \(p\.startsWith\("\/api\/royal-sky"\) && await skyRoutes\(req, res, url\)\) return;/.test(idx), `${INDEX}: the routes sit on the existing local server`);

@@ -195,6 +195,12 @@ host DOM. The native Browser page is a child window, so anything that must sit a
 - Rule: Every button of the top bar can be clicked at its exact middle at 1440 x 900 and 960 x 720, at 100% and 130% zoom, with the window buttons shown: the right side is as wide as its buttons and never slides over the tabs, labels give way to icons below `TOPBAR_SHAPE.narrow`, and below that all buttons get narrower together. A slash command wraps before it is cut, because its name is what the user types. A council seat says why it cannot sit on a row of its own, so its model name and its effort stay free. tests/v2170_final_qa_fixes.test.mjs measures all three in a real page.
 - Safe-Wrapper: `TOPBAR_SHAPE` in `web/flex_dock.js`
 
+### MNU-16: A dialog is never larger than its backdrop
+- Applies-To: web/styles.css, web/settings_modal.js, web/app.js
+- Guard: menus_overlays:dialog-fits-backdrop
+- Rule: `vw` and `vh` do not follow a CSS `zoom`, percent of the parent does. So `.modal-back` is a grid with one `minmax(0, 1fr)` cell, and `.modal` is capped with `max-width` and `max-height` in percent of it (24 px less than the backdrop). A dialog may ask for any size in `vw` / `vh`, but a `max-height` of its own always contains that same cap. A small dialog with more text than fits scrolls up and down. Settings gives its list and margins less room in a narrow window (`@container options`), so no page needs a sideways scroll. tests/v110_royal_sky.test.mjs measures it at 1440 x 900 and 960 x 720, at 100% and 130%.
+- Safe-Wrapper: `.modal-back` + `.modal` in `web/styles.css`
+
 ---
 
 ## Mechanism: Background Commands
@@ -1073,7 +1079,7 @@ native check, input. Nothing may skip a part of that path.
 ### SKY-04: Links are https and public, and no new port opens
 - Applies-To: server/royal_sky.mjs, server/royal_sky_dsl.mjs, server/royal_sky_safety.mjs, server/royal_sky_planner.mjs, server/royal_sky_routes.mjs, server/index.mjs, src-tauri/src/royal_sky.rs, src-tauri/src/royal_sky_win.rs
 - Guard: royal_sky:https-only-no-port
-- Rule: `open_url` takes only `https://` links with a public DNS name: no other scheme, login, own port, IP address, local or internal name. `resolveOpenUrl()` looks the name up right before opening and refuses one that points into this PC or network. That covers the address that is opened. Where the site forwards the browser afterwards is up to the user's browser, so every link is approved alone. `issue()` is the only place that opens a link, and only the checked one. Royal-Sky adds `/api/royal-sky/*` to the existing `127.0.0.1` server behind its launch token; a change needs the token in the `X-Hivemind-Token` header. No Royal-Sky file, on either side, listens on a port, connects anywhere or starts a program.
+- Rule: `open_url` takes only `https://` links with a public DNS name: no other scheme, login, own port, IP address, local or internal name. "open" or "go to" with an address (`linkRequest()`) is an `open_url` step at once, and an address `validateOpenUrl()` refuses ends there with the reason, whatever else the sentence asks for: the AI is never asked about it. `resolveOpenUrl()` looks the name up right before opening and refuses one that points into this PC or network. That covers the address that is opened. Where the site forwards the browser afterwards is up to the user's browser, so every link is approved alone. `issue()` is the only place that opens a link, and only the checked one. Royal-Sky adds `/api/royal-sky/*` to the existing `127.0.0.1` server behind its launch token; a change needs the token in the `X-Hivemind-Token` header. No Royal-Sky file, on either side, listens on a port, connects anywhere or starts a program.
 - Safe-Wrapper: `validateOpenUrl()` + `resolveOpenUrl()` in `server/royal_sky_safety.mjs` + `createRoyalSkyRoutes()` in `server/royal_sky_routes.mjs`
 
 ## Mechanism: Data & Isolation

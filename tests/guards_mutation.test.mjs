@@ -403,6 +403,11 @@ describe("permanent guard suite", () => {
     ["menus_overlays:names-stay-readable", (f) => edit(f, "web/styles.css", "minmax(0, 1fr) auto minmax(max-content, 1fr)", "minmax(0, 1fr) auto minmax(0, 1fr)")],
     ["menus_overlays:names-stay-readable", (f) => edit(f, "web/styles.css", "overflow: visible; white-space: normal; overflow-wrap: anywhere;", "overflow: hidden; white-space: nowrap;")],
     ["menus_overlays:names-stay-readable", (f) => edit(f, "web/styles.css", ".cn-why { grid-column: 2 / -1;", ".cn-why {")],
+    // v1.1.0 (MNU-16): a dialog is never larger than its backdrop
+    ["menus_overlays:dialog-fits-backdrop", (f) => edit(f, "web/styles.css", "grid-template: minmax(0, 1fr) / minmax(0, 1fr); ", "")],
+    ["menus_overlays:dialog-fits-backdrop", (f) => edit(f, "web/styles.css", "max-height: calc(100% - 24px); background", "background")],
+    ["menus_overlays:dialog-fits-backdrop", (f) => edit(f, "web/styles.css", "max-height: min(84vh, calc(100% - 24px));", "max-height: 84vh;")],
+    ["menus_overlays:dialog-fits-backdrop", (f) => edit(f, "web/styles.css", "max-height: min(88vh, calc(100% - 24px));\n  overflow-y: auto;", "max-height: 88vh;\n  overflow-y: auto;")],
     ["model_catalog:no-silent-effort-downgrade", (f) => edit(f, "server/runners.mjs", "[\"--effort\", level]", "[\"-c\", `model_reasoning_effort=\"${level}\"`]")],
     ["model_catalog:no-silent-effort-downgrade", (f) => edit(f, "server/council_service.mjs", "strictEffort: true", "strictEffort: false")],
     ["model_catalog:no-silent-effort-downgrade", (f) => edit(f, "server/orchestrator.mjs", "return closestEffort(entry.efforts, wanted) ||", "return")],
@@ -1213,6 +1218,7 @@ describe("permanent guard suite", () => {
     ["royal_sky:dry-run-and-lock", (f) => edit(f, "server/index.mjs", "delete process.env.HIVEMIND_SKY_KEY;", "")],
     ["royal_sky:https-only-no-port", (f) => edit(f, "server/royal_sky_safety.mjs", 'if (u.protocol !== "https:")', 'if (u.protocol === "file:")')],
     ["royal_sky:https-only-no-port", (f) => edit(f, "server/royal_sky.mjs", "await openUrl(v.url)", "await openUrl(a.url)")],
+    ["royal_sky:https-only-no-port", (f) => edit(f, "server/royal_sky.mjs", "const unsafe = link && !validateOpenUrl(link.url).ok;", "const unsafe = false;")],
     ["royal_sky:https-only-no-port", (f) => append(f, "server/royal_sky_routes.mjs", "\nexport const zz = (s) => s.listen(8765);\n")],
     ["royal_sky:https-only-no-port", (f) => append(f, "src-tauri/src/royal_sky.rs", '\nfn zz() { let _ = std::net::TcpListener::bind("127.0.0.1:0"); }\n')],
   ];

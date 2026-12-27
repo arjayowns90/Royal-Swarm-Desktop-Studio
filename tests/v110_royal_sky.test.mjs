@@ -58,6 +58,12 @@ describe("instant commands", () => {
     for (const [s, control, on] of [["show numbers", "show_numbers", true], ["hide numbers", "show_numbers", false], ["capture screen", "capture"], ["dry run on", "dry_run", true], ["dry-run off", "dry_run", false], ["Stop!", "stop"], ["cancel", "stop"], ["stop it now".replace(" now", ""), "stop"]]) { const m = D.instantMatch(s); assert.equal(m?.control, control, s); assert.equal(m.on, on, s); }
     assert.ok(D.instantMatch("undo").spoken.length < 30, "a short confirmation");
   });
+  test("\"open <address>\" is a link at once, exactly as it was typed; a task around a good link is left to the AI", () => {
+    for (const [s, url] of [["open https://example.com", "https://example.com"], ["Go to HTTPS://Example.com/Some/Path?Q=A", "HTTPS://Example.com/Some/Path?Q=A"], ["please open https://example.com/a.", "https://example.com/a"], ["Can you open https://example.com please?", "https://example.com"], ['open "https://example.com/x"', "https://example.com/x"], [`open https://example.com/${"a".repeat(400)}`, `https://example.com/${"a".repeat(400)}`],
+      ["open javascript:alert(1)", "javascript:alert(1)"], ["open http://127.0.0.1/", "http://127.0.0.1/"], ["open //example.com", "//example.com"], ["go to localhost:4789", "localhost:4789"], ["open 192.168.1.1", "192.168.1.1"], ["open file:///C:/x", "file:///C:/x"]]) assert.deepEqual(act(s), { type: "open_url", url }, s);
+    for (const s of ["open https://example.com and click the first link", "open the settings", "open notepad", "go to the next page", "open D:\\Games", "open", "should I open https://example.com?"]) assert.equal(D.instantMatch(s), null, s);
+    assert.deepEqual(act("go to tab 3"), { type: "press", combo: "ctrl+3" }); assert.deepEqual(act("go back"), { type: "press", combo: "alt+left" });
+  });
   test("questions and free text are left to the AI, and a match costs well under a millisecond", () => {
     for (const s of ["", "should I scroll down?", "click the blue button", "scroll to the end of the page", "write a letter", "press the button", "x".repeat(500)]) assert.equal(D.instantMatch(s), null, s);
     const t = performance.now(); for (let i = 0; i < 2000; i++) { D.instantMatch("scroll down"); D.instantMatch("open the settings of my mail program"); } assert.ok((performance.now() - t) / 4000 < 1);
@@ -191,6 +197,17 @@ describe("engine: nothing moves without an approval", () => {
   test("links are checked again and opened by the server; a private answer is refused", async (t) => {
     const e = engine(t); e.live(); await e.sky.command({ text: "open_url https://example.org/" }); let s = e.now(); const r = await e.sky.approve({ stepId: s.id, sig: s.sig }); assert.equal(r.opened, true); assert.equal(r.ticket, undefined); assert.deepEqual(e.opened, ["https://example.org/"]);
     const bad = engine(t, { lookup: async () => [{ address: "127.0.0.1" }] }); bad.live(); await bad.sky.command({ text: "open_url https://example.org/" }); s = bad.now(); assert.equal((await bad.sky.approve({ stepId: s.id, sig: s.sig })).step.state, "failed"); assert.deepEqual(bad.opened, []); bad.sky.observe(LOOK()); await bad.sky.command({ text: "open_url http://example.org/" }); assert.equal(bad.now().state, "blocked");
+  });
+  test("\"open https://...\" is a locked card at once, and an unsafe address is refused at once: the AI is never asked", async (t) => {
+    let asked = 0; const make = () => { const e = engine(t, { planTask: async () => { asked++; throw new Error("the AI was asked"); } }); e.live(); return e; };
+    for (const text of ["open https://example.com", "go to https://example.com/"]) {
+      const e = make(); const r = await e.sky.command({ text }); const s = e.now(); assert.equal(r.kind, "instant", text); assert.deepEqual([s.type, s.state, s.risk, s.lock], ["open_url", "pending", "high", true], text); assert.deepEqual(e.opened, [], "nothing opens before the click"); assert.equal((await e.sky.approve({ stepId: s.id, sig: s.sig })).opened, true); assert.deepEqual(e.opened, ["https://example.com/"]);
+    }
+    for (const [text, why] of [["open javascript:alert(1)", /https:\/\//], ["open http://127.0.0.1/", /https:\/\//], ["open http://example.com", /https:\/\//], ["open file:///C:/x", /https:\/\//], ["open data:text/html,x", /https:\/\//], ["open //example.com", /https:\/\//], ["open localhost:3000", /https:\/\//], ["open https://127.0.0.1/", /IP addresses/], ["open https://10.0.0.5", /IP addresses/], ["go to https://localhost", /internal/], ["open https://user:pw@example.com", /login/],
+      ["open javascript:alert(1) and press enter", /https:\/\//], ["open https://192.168.1.1 and log in", /IP addresses/]]) {
+      for (const mode of ["approve_each", "dry_run"]) { const e = make(); e.sky.settings({ mode }); const r = await e.sky.command({ text }); const [s] = r.state.plan.steps; assert.deepEqual([s.type, s.state, r.state.plan.steps.length], ["open_url", "blocked", 1], text); assert.match(s.error, why, text); assert.equal(r.spoken, s.error, "it says why, not that it opens"); await refuses(() => e.sky.approve({ stepId: s.id, sig: s.sig }), mode === "dry_run" ? "dry_run" : "not_pending"); assert.deepEqual(e.opened, []); }
+    }
+    assert.equal(asked, 0); const none = engine(t); none.live(); assert.equal((await none.sky.command({ text: "open https://example.com" })).kind, "instant", "also without any AI signed in"); await refuses(() => none.sky.command({ text: "open https://example.com and click the first link" }), 503);
   });
   test("typed words never reach the log; Royal-Swarm itself is never a target", async (t) => {
     const e = engine(t); e.live(); await e.sky.command({ text: 'type "my private words"' }); const s = e.now(); await e.sky.approve({ stepId: s.id, sig: s.sig }); e.sky.result({ stepId: s.id, ok: true }); assert.ok(!/private/.test(J(e.sky.snapshot().log)));
@@ -365,10 +382,42 @@ describe("cockpit in the window", { skip: chrome ? false : "no Chrome / Edge", t
   test("nothing is cut off at any size, and nothing threw", async () => {
     for (const [w, h, zoom] of [[1440, 900, 1], [1440, 900, 1.3], [960, 720, 1], [960, 720, 1.3]]) {
       await page().viewport(Math.round(w / zoom), Math.round(h / zoom)); await sleep(350); const o = await ev(`(() => { const p = document.querySelector("#view-sky"); const r = p.getBoundingClientRect(); const stop = document.querySelector('[data-sky-act="stop"]'); const s = stop.getBoundingClientRect(); const under = document.elementFromPoint(s.left + s.width / 2, s.top + s.height / 2); const body = p.querySelector(".sky-body");
-        return { page: document.documentElement.scrollWidth - innerWidth, body: body.scrollWidth - body.clientWidth, stop: stop.contains(under), out: [...p.querySelectorAll("button, input, textarea, code, p")].filter((e) => { const b = e.getBoundingClientRect(); return b.width && (b.right > r.right + 1 || b.left < r.left - 1); }).map((e) => e.className || e.tagName).slice(0, 5) }; })()`); assert.deepEqual(o, { page: 0, body: 0, stop: true, out: [] }, `${w}x${h} at ${zoom}`);
+        const ask = p.querySelector("[data-sky-input]"); ask.value = ""; ask.style.height = ""; const hint = Math.max(0, ask.scrollHeight - ask.clientHeight); ask.dispatchEvent(new Event("input"));
+        const pen = document.createElement("canvas").getContext("2d"); const css = getComputedStyle(ask); pen.font = css.font; const cut = pen.measureText(ask.placeholder).width > ask.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+        return { hint, cut, rows: Math.round(ask.clientHeight / 34), page: document.documentElement.scrollWidth - innerWidth, body: body.scrollWidth - body.clientWidth, stop: stop.contains(under), out: [...p.querySelectorAll("button, input, textarea, code, p")].filter((e) => { const b = e.getBoundingClientRect(); return b.width && (b.right > r.right + 1 || b.left < r.left - 1); }).map((e) => e.className || e.tagName).slice(0, 5) }; })()`); assert.deepEqual(o, { hint: 0, cut: false, rows: 1, page: 0, body: 0, stop: true, out: [] }, `${w}x${h} at ${zoom}`);
       if (process.env.SKY_UI_SHOT) { fs.mkdirSync(process.env.SKY_UI_SHOT, { recursive: true }); await page().screenshot(path.join(process.env.SKY_UI_SHOT, `${w}_${zoom * 100}.png`)); }
     }
     assert.deepEqual(page().errors, []);
+  });
+});
+
+describe("a dialog stays inside the window", { skip: chrome ? false : "no Chrome / Edge", timeout: 90_000 }, () => {
+  const { ev, see, page } = cockpit(); const SIZES = [[1440, 900, 1], [1440, 900, 1.3], [960, 720, 1], [960, 720, 1.3]];
+  const zoomed = async (w, h, zoom, sel) => { await page().viewport(w, h); await ev(`(() => { document.documentElement.style.setProperty("--ui-scale", "${zoom}"); document.querySelector("${sel}").style.zoom = "${zoom}"; return true; })()`); await sleep(100); };
+  test("Settings, zoomed or not (MNU-16)", async () => {
+    await ev(`document.querySelector("#btnSettings").click(), true`); await see(`document.querySelector("#modalBack .modal.options-a1 .set-close")`);
+    for (const [w, h, zoom] of SIZES) {
+      await zoomed(w, h, zoom, "#modalBack");
+      const o = await ev(`(() => { const m = document.querySelector("#modalBack .modal"); const inside = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; }; const seen = (e) => { const r = e.getBoundingClientRect(); return e.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); };
+        return { box: inside(m), out: [...m.querySelectorAll(".set-close, .opt-search, .set-actions .btn")].filter((e) => !inside(e) || !seen(e)).map((e) => e.className + e.textContent), n: m.querySelectorAll(".set-close, .opt-search, .set-actions .btn").length, side: m.scrollWidth - m.clientWidth }; })()`);
+      assert.ok(o.n >= 3, "the X, the search box and the buttons"); assert.deepEqual({ ...o, n: 0 }, { box: true, out: [], n: 0, side: 0 }, `${w}x${h} at ${zoom}`);
+      if (zoom === 1) assert.deepEqual(await ev(`(() => { const r = document.querySelector("#modalBack .modal").getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })()`), [Math.round(Math.min(1040, w * 0.92)), Math.round(Math.min(820, h * 0.86))], "its normal size at 100%");
+      if (process.env.SKY_UI_SHOT) await page().screenshot(path.join(process.env.SKY_UI_SHOT, `settings_${w}_${zoom * 100}.png`));
+    }
+  });
+  test("no page of Settings needs a sideways scroll", async () => {
+    for (const [w, h, zoom] of [[960, 720, 1], [960, 720, 1.3]]) {
+      await zoomed(w, h, zoom, "#modalBack");
+      const o = await ev(`(async () => { const m = document.querySelector("#modalBack"); for (let i = 0; i < 4; i++) for (const b of m.querySelectorAll(".opt-cat:not(.open) > .opt-cat-btn")) b.click();
+        const ids = [...m.querySelectorAll(".opt-leaf")].map((x) => x.dataset.leaf); const wide = []; for (const id of ids) { m.querySelector('.opt-leaf[data-leaf="' + id + '"]').click(); await new Promise((r) => setTimeout(r, 25)); const b = m.querySelector(".set-body"); if (b.scrollWidth > b.clientWidth) wide.push(id + " +" + (b.scrollWidth - b.clientWidth)); } return { many: ids.length > 30, wide }; })()`); assert.deepEqual(o, { many: true, wide: [] }, `${w}x${h} at ${zoom}`);
+    }
+  });
+  test("every other kind of dialog, also one with more text than fits", async () => {
+    for (const cls of ["small", "small import-modal", "small fresh-modal", "small cn-royal", "small ufc-dialog", "hs-setup", "pw"]) for (const [w, h, zoom] of SIZES) {
+      await ev(`(() => { document.querySelector("#t-dialog")?.remove(); const b = Object.assign(document.createElement("div"), { id: "t-dialog", className: "modal-back modal-overlay" }); b.innerHTML = '<div class="modal ${cls}"><div style="flex:none">' + "<p>One more line of text</p>".repeat(80) + "</div></div>"; document.body.append(b); return true; })()`); await zoomed(w, h, zoom, "#t-dialog");
+      const o = await ev(`(() => { const m = document.querySelector("#t-dialog .modal"); const r = m.getBoundingClientRect(); return [r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, ${cls.startsWith("small")} ? getComputedStyle(m).overflowY : "auto"]; })()`); assert.deepEqual(o, [true, "auto"], `${cls}: ${w}x${h} at ${zoom}`);
+    }
+    await ev(`document.querySelector("#t-dialog").remove(), true`); assert.deepEqual(page().errors, []);
   });
 });
 

@@ -725,9 +725,10 @@ body[data-palette="light"] .wt-row input, body[data-palette="light"] .wt-row sel
 .bees-card { background: transparent; border: 0; padding: 0; }
 
 /* ==== Overlays — menus and dialogs ==== */
-.modal-back { position: fixed; inset: 0; background: rgba(4,5,8,.62); backdrop-filter: blur(2px); z-index: 50; display: grid; place-items: center; }
-.modal { width: min(1060px, 92vw); height: min(860px, 88vh); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 30px 80px rgba(0,0,0,.6); display: grid; grid-template-columns: 210px 1fr; overflow: hidden; }
-.modal.small { width: min(460px, 92vw); height: auto; display: block; padding: 18px; }
+.modal-back { position: fixed; inset: 0; background: rgba(4,5,8,.62); backdrop-filter: blur(2px); z-index: 50; overflow: hidden; grid-template: minmax(0, 1fr) / minmax(0, 1fr); display: grid; place-items: center; }
+/* MNU-16: vw and vh do not follow a CSS zoom, percent of the backdrop does. So a dialog may ask for any size and never leaves the window. */
+.modal { width: min(1060px, 92vw); height: min(860px, 88vh); max-width: min(1040px, calc(100% - 24px)); max-height: calc(100% - 24px); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 30px 80px rgba(0,0,0,.6); display: grid; grid-template-columns: 210px 1fr; overflow: hidden; }
+.modal.small { width: min(460px, 92vw); height: auto; display: block; padding: 18px; overflow-y: auto; overflow-x: hidden; }
 .modal.small h3 { margin: 0 0 12px; font-size: 15px; }
 .set-nav { border-right: 1px solid var(--line); padding: 16px 8px; display: flex; flex-direction: column; gap: 2px; background: var(--bg); }
 .set-nav h2 { font-size: 14px; margin: 0 10px 12px; }
@@ -770,7 +771,7 @@ body[data-palette="light"] .wt-row input, body[data-palette="light"] .wt-row sel
 
 /* ==== Options dialog — page tree, cards and control rows ==== */
 /* v1.3.13 Options Style 2 — Grouped Minimalist Cards, 3-level indented left tree, permanent search & unified right-aligned controls (GPU-safe, dark & light) */
-.modal.options-a1 { display: grid; grid-template-columns: 1fr; grid-template-rows: auto 1fr; width: min(1060px, 92vw); height: min(820px, 86vh); }
+.modal.options-a1 { container: options / inline-size; display: grid; grid-template-columns: 1fr; grid-template-rows: auto 1fr; width: min(1060px, 92vw); height: min(820px, 86vh); }
 .modal.options-a1 [hidden] { display: none !important; }
 .opt-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 13px 20px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .opt-head h2 { margin: 0; font-size: 14.5px; font-weight: 600; color: var(--text); letter-spacing: .01em; }
@@ -801,6 +802,14 @@ body[data-palette="light"] .wt-row input, body[data-palette="light"] .wt-row sel
 .modal.options-a1 .set-body [data-content] { flex: 1 0 auto; }
 .modal.options-a1 .set-body [data-content] + [data-content] { border-top: 0; padding-top: 0; }
 .modal.options-a1 .set-body > .set-actions { bottom: -24px; margin: 18px -28px -24px; padding: 12px 28px; }
+.modal.options-a1 .opt-card > .key-row { flex-wrap: wrap; }
+/* A small window at a high zoom: the list and the margins give way, so no page needs a sideways scroll. */
+@container options (max-width: 760px) {
+  .opt-main { grid-template-columns: 164px minmax(0, 1fr); }
+  .opt-pane { padding: 18px 14px 24px; }
+  .modal.options-a1 .set-body > .set-actions { margin: 18px -14px -24px; padding: 12px 14px; }
+  .modal.options-a1 .ptr { grid-template-columns: minmax(0, 1.4fr) repeat(5, minmax(0, 1fr)); gap: 6px; } .modal.options-a1 .ptr > * { min-width: 0; overflow-wrap: anywhere; }
+}
 
 /* Style 2 Grouped Minimalist Cards + unified right-aligned control grammar across EVERY tab */
 .modal.options-a1 .opt-kicker,
@@ -1462,7 +1471,7 @@ body[data-palette="light"] .u-tip { background: #202124; color: #e8eaed; }
 .cliu-badge[data-kind="pin"] { color: var(--accent); border-color: var(--accent-border); }
 .cliu-badge[data-kind="up"] { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
 
-.modal.small.import-modal { width: min(720px, 94vw); max-height: 84vh; display: flex; flex-direction: column; gap: 10px; position: relative; }
+.modal.small.import-modal { width: min(720px, 94vw); max-height: min(84vh, calc(100% - 24px)); display: flex; flex-direction: column; gap: 10px; position: relative; }
 .import-modal .imp-head { display: flex; align-items: center; justify-content: space-between; }
 .import-modal .imp-head h3 { margin: 0; }
 .import-modal .set-close { position: static; }
@@ -1955,7 +1964,7 @@ body[data-palette="amber"] #threadList .pg-unread, body[data-palette="obsidian"]
 .fresh-nudge-go { flex: none; padding: 3px 10px; font: inherit; font-weight: 600; color: var(--accent); background: var(--accent-soft); border: 1px solid var(--accent-border); border-radius: 99px; cursor: pointer; }
 .fresh-nudge-x { flex: none; width: 22px; height: 22px; font-size: 15px; line-height: 1; color: var(--muted); background: none; border: 0; border-radius: 6px; cursor: pointer; }
 .fresh-nudge-x:hover { color: var(--text); background: var(--surface-2); }
-.modal.small.fresh-modal { width: min(680px, 92vw); max-height: 88vh; overflow-y: auto; overflow-x: hidden; }
+.modal.small.fresh-modal { width: min(680px, 92vw); max-height: min(88vh, calc(100% - 24px)); overflow-y: auto; overflow-x: hidden; }
 .fresh-wait { margin: 14px 0; color: var(--accent); font-size: 12.5px; }
 .fresh-remark { color: var(--accent); }
 .fresh-note { display: block; width: 100%; height: min(440px, 48vh); box-sizing: border-box; margin-top: 8px; padding: 10px 12px; resize: vertical; font-family: var(--mono); font-size: 12px; line-height: 1.55; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; outline: 0; overflow-wrap: anywhere; }
@@ -5084,7 +5093,7 @@ body[data-palette="light"] .v2-board-seg button.on { color: #ffffff; background:
   max-width: 640px;
 }
 .ufc-dialog {
-  max-height: 88vh;
+  max-height: min(88vh, calc(100% - 24px));
   overflow-y: auto;
   overflow-x: hidden;
 }
@@ -5230,6 +5239,7 @@ body[data-palette="light"] .v2-board-seg button.on { color: #ffffff; background:
 .sky-ask { display: flex; align-items: flex-end; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
 .sky-ask:focus-within { border-color: rgba(56,189,248,.55); }
 .sky-ask textarea { flex: 1 1 auto; min-width: 0; min-height: 34px; max-height: 120px; padding: 7px 4px; border: 0; outline: none; resize: none; background: none; color: var(--text); font: 13.5px/20px var(--font); overflow-y: auto; scrollbar-width: none; }
+.sky-ask textarea::placeholder { white-space: nowrap; overflow: hidden; } /* the empty box is one row at every width and zoom */
 .sky-ask .btn { height: 34px; }
 .sky-orb { flex: none; display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid rgba(56,189,248,.5); border-radius: 50%; background: radial-gradient(circle at 35% 30%, #1e4a63, #0f1c28); color: var(--sky); cursor: pointer; }
 .sky-orb svg { width: 17px; height: 17px; }

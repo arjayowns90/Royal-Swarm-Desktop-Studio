@@ -9,7 +9,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { backupFile } from "./data_layout.mjs";
-import { computeUiaDelta, formatAction, indexBadges, instantMatch, normalizeElements, parseLine, parseText, splitTyped } from "./royal_sky_dsl.mjs";
+import { computeUiaDelta, formatAction, indexBadges, instantMatch, linkRequest, normalizeElements, parseLine, parseText, splitTyped } from "./royal_sky_dsl.mjs";
 import { createEchoGuard, DEFAULT_MODE, MODES, resolveOpenUrl, SafetyGate, validateOpenUrl } from "./royal_sky_safety.mjs";
 import { writeJsonAtomic } from "./state_store.mjs";
 
@@ -258,7 +258,8 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
     forgetLook() { look = null; badges = []; delta = null; zoom = null; stale = true; reclassify(); changed(); return snapshot(); },
     async command({ text: raw, source = "text", coords } = {}) {
       const t = String(raw ?? "").trim(); if (!t || t.length > 4000) throw err(400, "Say or type what to do");
-      const hit = instantMatch(t); const answer = (kind, spoken, extra = {}) => ({ kind, spoken: say(spoken) || "", ...extra, state: snapshot() });
+      const link = linkRequest(t); const unsafe = link && !validateOpenUrl(link.url).ok; // refused here, whatever else the sentence asks for: no AI ever plans around it
+      const hit = unsafe ? { kind: "action", action: { type: "open_url", url: link.url } } : instantMatch(t); const answer = (kind, spoken, extra = {}) => ({ kind, spoken: say(spoken) || "", ...extra, state: snapshot() });
       if (hit?.control === "stop") { emergencyStop(source === "voice" ? "voice" : "user"); return answer("control", hit.spoken, { control: "stop" }); }
       if (source === "voice" && ears.isEcho(t)) return { kind: "echo", spoken: "", state: snapshot() };
       if (stopped) throw err(409, "Royal-Sky is stopped. Click Resume first.", "stopped");
@@ -269,7 +270,7 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
         return answer("control", hit.spoken, { control: hit.control, on: hit.on });
       }
       planning?.abort.abort(); planning = null;
-      if (hit) { newPlan([{ action: hit.action }], { source: "instant", title: t }); return answer("instant", mode === "dry_run" ? `Dry run: ${hit.spoken}` : hit.spoken); }
+      if (hit) { newPlan([{ action: hit.action }], { source: "instant", title: t }); if (unsafe) return answer("instant", plan.steps[0].error); return answer("instant", mode === "dry_run" ? `Dry run: ${hit.spoken}` : hit.spoken); }
       const typed = parseText(t, coordsOpts(coords)); const good = typed.filter((r) => r.ok);
       if (good.length && good.length === typed.length) { newPlan(good.map((r) => ({ action: r.action, line: r.line })), { source: "typed", title: typed.length > 1 ? `${typed.length} typed steps` : label(good[0].action) }); return answer("typed", mode === "dry_run" ? "Dry run. Here are the steps" : "Please check the steps"); }
       if (good.length && typed.length > 1 && t.includes("\n")) { const b = typed.find((r) => !r.ok); throw err(400, `"${b.line.slice(0, 60)}": ${b.error.message}`); }
