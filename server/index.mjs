@@ -3606,7 +3606,7 @@ export async function startServer({
       }
       if (m === "GET" && p === "/api/events") {
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
-        res.write(`event: hello\ndata: ${JSON.stringify({ type: "hello", at: Date.now(), data: { protocol: store.getProtocol() } })}\n\n`);
+        res.write(`event: hello\ndata: ${JSON.stringify({ type: "hello", at: Date.now(), data: { protocol: store.getProtocol(), fileChecks: fileChecks.list().map((c) => c.checkId) } })}\n\n`);
         const curUpd = updates.status();
         if (curUpd.updateAvailable)
           res.write(`event: update_status\ndata: ${JSON.stringify({ type: "update_status", at: Date.now(), data: updateView(curUpd) })}\n\n`);

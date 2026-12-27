@@ -10,6 +10,23 @@ All notable changes to Royal-Swarm Desktop Studio (RSDS). Build files are on the
 - **The total counts your older bees too:** the first start after this update looks once through your chats, Studio tasks, usage records, old backups and the HiveMind plugin, and adds the bees that were never counted. Each bee counts once. Nothing in those files is changed.
 - **What does not come back:** bees that were already dropped from the list are counted, but their cards cannot be restored.
 
+**Files Not Saved in Git: every button answers**
+
+- **The card keeps itself up to date:** when the bee that was writing is done, Save to Git opens by itself and your ticks stay. Until then the button says why it is shut, and the card names the bees that wait.
+- **No click gets lost:** a new message arriving while you pressed a button could swallow the click. That is fixed for every button and link in the chat.
+- **No silent buttons:** a button says what it is doing, and an answer that does not come is reported. Check Again shows the time and what changed. A card that is no longer needed says so and goes away.
+- **Cancel always works,** also while another answer is still running.
+- **Less waiting:** a bee that would now be alone in the project folder starts there by itself, and the app tells you.
+- Nothing is saved without your ticks, and files that look like secrets stay locked, as before.
+
+**Links in chat**
+
+- **Links to files whose folder has spaces work:** you see only the name of the link, and a click opens the picture or file. This also works for brackets in a folder name, several links on one line, and reading aloud.
+
+**Easier to read**
+
+- **Small headings are pills:** the headings in Live Usage, Model Controls and Bees, and Imported Chats on the left, now stay readable on any background picture.
+
 ## v1.1.0
 
 **Royal-Sky: control your other Windows programs by voice or typing, one approved step at a time**

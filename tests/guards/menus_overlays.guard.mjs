@@ -1,5 +1,5 @@
 // Mechanism: Menus & Overlays — menus, popovers, toasts and in-window chrome stay in the one host DOM
-// (docs/DESIGN_RULES.md MNU-01, MNU-02, MNU-04..MNU-16).
+// (docs/DESIGN_RULES.md MNU-01, MNU-02, MNU-04..MNU-17).
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { stripJsComments, verdict } from "./_scan.mjs";
@@ -23,6 +23,7 @@ export const guardMeta = {
     "menus_overlays:clip-check-guard",
     "menus_overlays:names-stay-readable",
     "menus_overlays:dialog-fits-backdrop",
+    "menus_overlays:click-survives-redraw",
   ],
 };
 
@@ -258,5 +259,20 @@ export async function run(ctx) {
   for (const m of flat.matchAll(/(?:^|[}{] )([^{}]*(?:\.modal|-dialog)(?![\w-])[^{} ]*) \{([^}]*)\}/g)) if (/max-(?:width|height):/.test(m[2]) && [...m[2].matchAll(/max-(?:width|height): ([^;]*)/g)].some((x) => !x[1].includes(CAP))) dlg.push(`web/styles.css: ${m[1].trim()} has a size limit without ${CAP}`);
   if (!/\.modal\.small \{[^}]*overflow-y: auto; overflow-x: hidden;/.test(flat)) dlg.push("web/styles.css: a small dialog with much text scrolls instead of being cut off");
   out.push(verdict("menus_overlays:dialog-fits-backdrop", dlg));
+
+  // MNU-17 (v1.1.1): a redraw between mouse down and mouse up swallowed the click
+  const press = []; const appJs = stripJsComments(ctx.text("web/app.js") || ""); const draws = /function renderChat\(force = false\) \{\s*([^\n]*)/.exec(appJs)?.[1] || "";
+  if (!/^if \(!force && chatRendered\.threadId === S\.threadId && chatPress\.defer\(\(\) => renderChat\(\)\)\) return;/.test(draws) || !/const chatPress = createPressGuard\(\$\("#chatList"\)/.test(appJs)) press.push("web/app.js: renderChat() must ask chatPress.defer() first, so a pressed button is never replaced before its click");
+  try {
+    const { createPressGuard } = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(ctx.text("web/press_guard.js") || "")}`);
+    const on = {}; const target = (hit) => ({ button: 0, target: { closest: () => hit } }); const said = [];
+    const g = createPressGuard({ addEventListener: (k, fn) => { on[k] = fn; } }, { maxMs: 20, win: { addEventListener: (k, fn) => { on[k] = fn; } } });
+    if (g.defer(() => {})) press.push("web/press_guard.js: nothing is pressed, but a redraw waits");
+    on.pointerdown(target(null)); if (g.defer(() => {})) press.push("web/press_guard.js: marking text must not hold the chat back");
+    on.pointerdown(target({})); if (!g.defer(() => said.push("click"))) press.push("web/press_guard.js: a redraw must wait while a control is pressed");
+    on.pointerup({}); if (said.length) press.push("web/press_guard.js: the redraw must come after the click"); await new Promise((r) => setTimeout(r, 5)); if (said.join() !== "click" || g.defer(() => {})) press.push("web/press_guard.js: the redraw must follow right after the click");
+    on.pointerdown(target({})); g.defer(() => said.push("late")); await new Promise((r) => setTimeout(r, 60)); if (said[1] !== "late") press.push("web/press_guard.js: a press that never ends must not stop the chat");
+  } catch (e) { press.push(`web/press_guard.js: ${e?.message || e}`); }
+  out.push(verdict("menus_overlays:click-survives-redraw", press));
   return out;
 }

@@ -102,6 +102,59 @@ describe("the card", () => {
   });
 });
 
+describe("v1.1.1: no click on the card is silent", () => {
+  const wait = (ms = 10) => new Promise((r) => setTimeout(r, ms)); const down = { ...CHECK, saveBlocked: "A bee is changing files in this folder right now." };
+  const press = (id, choice) => ({ target: { closest: (sel) => (sel === "[data-fc-card]" ? { dataset: { fcCard: id } } : sel === "button" ? {} : sel === "[data-fc-choice]" && choice !== "reload" ? { dataset: { fcChoice: choice } } : sel === "[data-fc-reload]" && choice === "reload" ? {} : null) } });
+  const page = (o = {}) => { const h = { said: [], sent: [], view: { check: CHECK }, reply: (b) => ({ ok: true, choice: b.choice }), rerender() {}, ...o };
+    h.cards = createFileCheckCards({ api: async (_u, body) => { if (!body) return typeof h.view === "function" ? h.view() : h.view; h.sent.push(body.choice); return h.reply(body); }, toast: (t) => h.said.push(t), modal() {}, rerender: () => h.rerender() });
+    h.html = () => h.cards.cards("t", "p").join(""); h.open = async (extra) => { h.cards.open({ checkId: "a", projectId: "p", threadId: "t", kind: "bees", ...extra }); await wait(); }; h.click = async (choice) => { h.cards.onClick(press("a", choice)); await wait(); }; return h; };
+  test("a redraw that fails never swallows an answer", async () => { const warn = console.warn; console.warn = () => {}; try { for (const choice of ["folder", "without", "cancel"]) { const h = page(); await h.open(); h.rerender = () => { throw new Error("redraw"); }; await h.click(choice); assert.deepEqual(h.sent, [choice]); assert.equal(h.said.length, 1, choice); } } finally { console.warn = warn; } });
+  test("a card the page or the server no longer knows says so and goes away", async () => {
+    const h = page(); await h.open(); h.cards.keepOnly([]); assert.equal(h.html(), ""); for (const c of ["folder", "without", "cancel", "reload"]) await h.click(c); assert.equal(h.said.length, 4); assert.match(h.said[0], /out of date/); assert.deepEqual(h.sent, []);
+    const old = page({ reply: () => { throw Object.assign(new Error("This card was already answered."), { status: 404 }); } }); await old.open(); await old.click("folder"); assert.equal(old.html(), ""); assert.match(old.said[0], /not needed any more/);
+  });
+  test("after a reconnect the ticks of a card that is still open stay", async () => { const h = page(); await h.open(); h.cards.onChange({ target: { dataset: { fcPath: "a.txt" }, checked: false, closest: () => ({ dataset: { fcCard: "a" }, querySelectorAll: () => [], querySelector: () => null }) } }); h.cards.keepOnly(["a"]); await wait(); await h.click("save"); assert.deepEqual(h.sent, ["save"]); assert.match(h.html() + h.said.join(), /saved/i); });
+  test("every button says what it does; Cancel works while another answer hangs", async () => {
+    for (const [choice, words] of [["save", "Saving to Git…"], ["folder", "Switching to the Project Folder…"], ["without", "Starting…"]]) {
+      const h = page({ reply: (b) => (b.choice === "cancel" ? { ok: true, choice: "cancel" } : new Promise(() => {})) }); await h.open(); h.cards.onClick(press("a", choice)); assert.ok(h.html().includes(words), choice); const off = [...h.html().matchAll(/<button[^>]*data-fc-choice="(\w+)"( disabled)?/g)].filter((m) => !m[2]).map((m) => m[1]); assert.deepEqual(off, ["cancel"], choice);
+      if (choice === "save") { await h.click("cancel"); assert.deepEqual(h.sent, ["save", "cancel"]); assert.equal(h.html(), ""); assert.match(h.said.at(-1), /^Cancelled/); } else { await h.click("cancel"); await wait(); assert.deepEqual(h.sent, [choice, "cancel"]); }
+    }
+  });
+  test("Check Again always leaves a line, and names what changed", async () => { const h = page(); await h.open(); h.view = async () => { await wait(20); return { check: CHECK }; }; h.cards.onClick(press("a", "reload")); assert.match(h.html(), /Checking…/); await wait(40); assert.match(h.html(), /Checked at [^<]+The list is the same\./); h.view = { check: { ...CHECK, total: 3, files: [...CHECK.files, { ...FILE, path: "b.txt" }] } }; await h.click("reload"); assert.match(h.html(), /1 file is new\./); });
+  test("the writer finishes: the card opens Save by itself, and the button said why it was shut", async () => {
+    const h = page({ view: { check: down, writing: true, who: ["Second <1>"] } }); await h.open(); assert.match(h.html(), /data-fc-choice="save" disabled>Save to Git: Waiting for the Other Bee</); assert.match(h.html(), /updates by itself/); assert.match(h.html(), /Waiting for your answer: Second &lt;1&gt;/);
+    h.view = { check: CHECK, writing: false, who: ["Second <1>"] }; h.cards.changed({ checkId: "a", writing: false }); await wait(); assert.match(h.html(), /data-fc-choice="save">Save to Git First, Then Start the Bees \(Suggested\)</); assert.match(h.html(), /The other bee is done\./);
+    h.cards.closed("a", { why: "not_needed", who: ["Second"] }); assert.equal(h.html(), ""); assert.match(h.said.at(-1), /Second can work in the project folder/);
+  });
+  test("only the newest list counts", async () => { const late = []; const h = page({ view: () => new Promise((r) => late.push(r)) }); await h.open(); h.cards.changed({ checkId: "a" }); await wait(); late[1]({ check: CHECK, writing: false }); await wait(); late[0]({ check: down, writing: true }); await wait(); assert.doesNotMatch(h.html(), /Waiting for the Other Bee/); });
+  test("server: a writer's start and end reach the card as events, a refusal says why Save is shut, and Cancel overtakes a running answer", async () => {
+    let busy = true; const events = []; let go; const gate = new Promise((r) => { go = r; }); const list = () => ({ total: 1, files: [], fingerprint: "f", saveBlocked: null });
+    const checks = createFileChecks({ emit: (type, d) => events.push([type, d]), worktrees: { checkFiles: async () => list(), chooseFiles: async (_p, { fingerprint }) => { if (fingerprint === "old") throw Object.assign(new Error("The files changed"), { status: 409, check: list() }); await gate; return { choice: "without", missing: [] }; } } });
+    const asked = checks.ask({ projectId: "p", projectPath: "x", busy: () => busy, who: () => ["One"] }); const id = checks.list()[0].checkId; assert.equal(events[0][1].writing, true); assert.equal((await checks.view(id)).check.saveBlocked, "A bee is changing files in this folder right now.");
+    await assert.rejects(checks.answer(id, { choice: "without", fingerprint: "old" }), (e) => /changing files/.test(e.check.saveBlocked));
+    checks.refresh(); assert.equal(events.length, 1, "nothing changed, nothing sent"); busy = false; checks.refresh(); checks.refresh(); assert.deepEqual(events.slice(1).map(([t, d]) => [t, d.writing]), [["file_check_changed", false]]); assert.equal((await checks.view(id)).check.saveBlocked, null);
+    const slow = checks.answer(id, { choice: "without", fingerprint: "f" }); assert.equal((await checks.answer(id, { choice: "cancel" })).choice, "cancel"); assert.equal((await asked).choice, "cancel"); go(); await slow; assert.deepEqual(checks.list(), []);
+  });
+});
+
+describe("v1.1.1: a bee that waits at the card while another one writes", { concurrency: 2 }, () => {
+  /** One writer in the project folder, and a second chat whose bee gets the card. Both turns are ended by the test. */
+  const waiting = async (items) => {
+    const open = new Map(); const queens = []; const h = await makeHive({ studio: { enabled: false }, depts: [], run: async (kind, r) => { const bee = /BEE (\w+)/.exec(r.prompt)?.[1]; if (kind === "queen" && queens.length) return queens.shift(); if (bee && !/DISPATCH_PLAN/.test(r.prompt)) { let end; const over = new Promise((x) => { end = x; }); open.set(bee, { cwd: r.cwd, end: () => end("done") }); return over; } return "REPLY_TO_USER:\nDone."; } });
+    const say = (tid, list) => { queens.push(`REPLY_TO_USER:\nOn it.\n\n${json("DISPATCH_PLAN", list.map((n) => ({ name: n, task: `BEE ${n}`, taskType: "code", owns: [`ui/${n}.txt`] })))}`); return h.orch.handleMessage(tid, "go"); };
+    const first = say(h.tid, ["first"]); await until(() => open.has("first"), "the writer"); write(h.dir, "ui/new.txt", "new\n"); const second = say(h.store.addThread({ title: "Two", projectId: h.pid }).id, items); const c = await card(h);
+    return { h, open, c, end: async () => { for (let i = 0; i < 200 && open.size; i++) { for (const [k, b] of open) { b.end(); open.delete(k); } await new Promise((r) => setTimeout(r, 10)); } await Promise.all([first, second]); } };
+  };
+  test("the writer finishes and it would now be alone: it starts in the project folder, and the card goes away with the reason", async () => {
+    const w = await waiting(["second"]); assert.equal(w.c.writing, true); assert.deepEqual(w.c.who, ["second"]); w.open.get("first").end(); w.open.delete("first"); const b = await until(() => w.open.get("second"), "the second bee"); assert.equal(path.resolve(b.cwd), path.resolve(w.h.dir));
+    assert.deepEqual(w.h.fileChecks.list(), []); assert.deepEqual(await w.h.branches(), []); assert.equal(w.h.events.find((e) => e.type === "file_check_done").why, "not_needed"); b.end(); w.open.delete("second"); await w.end();
+  });
+  test("bees that need copies of their own keep waiting, and the card learns that it can save", async () => {
+    const w = await waiting(["second", "third"]); w.open.get("first").end(); w.open.delete("first"); await until(() => w.h.events.some((e) => e.type === "file_check_changed" && e.writing === false), "the event"); await new Promise((r) => setTimeout(r, 60));
+    assert.deepEqual(w.h.fileChecks.list().map((x) => x.checkId), [w.c.checkId], "still the same card"); assert.deepEqual(await w.h.branches(), [], "no copy without an answer"); await answer(w.h, "save"); await until(() => w.open.size === 2, "both bees"); for (const b of w.open.values()) assert.notEqual(path.resolve(b.cwd), path.resolve(w.h.dir)); await w.end();
+  });
+});
+
 describe("both cards in a real page", () => {
   let demo; let page; const BROWSER = findBrowser();
   before(async () => { if (BROWSER) demo = await startDemo({ port: 0, names: { user: "Demo", projects: ["acme-web-app"] } }); });
@@ -123,6 +176,9 @@ describe("both cards in a real page", () => {
     assert.equal(await evaluate(`${one}.checked`), true); await evaluate(`${one}.click(); true`); assert.equal(await evaluate(`${one}.checked`), false);
     await evaluate(`document.querySelector("#chatList .ufc-card [data-fc-all]").checked && document.querySelector("#chatList .ufc-card [data-fc-all]").click(); [...document.querySelectorAll("#chatList .ufc-card [data-fc-path]")].forEach((b) => b.checked && b.click()); true`); assert.equal(await evaluate(`${saveBtn}.disabled`), true);
     assert.equal(await evaluate(`document.querySelector("#chatList .fc-card").classList.contains("fc-open")`), true); assert.match(await evaluate(`document.querySelector("#chatList .ufc-card").textContent`), /Project: acme-web-app/);
-    await evaluate(`document.querySelector('#chatList .ufc-card [data-fc-choice="cancel"]').click(); true`); await waitFor(`!document.querySelector("#chatList .ufc-card")`); assert.deepEqual(orchestrator.fileChecks.list(), []); assert.deepEqual(page.errors, []);
+    // v1.1.1 (MNU-17): a real press, and a new row lands above the card before the mouse goes up. The old page lost this click.
+    const at = await evaluate(`(() => { const b = document.querySelector('#chatList .ufc-card [data-fc-choice="cancel"]'); b.scrollIntoView({ block: "center" }); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    await page.hoverAt(at.x, at.y); await page.mouse("mousePressed", at.x, at.y); store.upsertWorker({ id: "w_redraw", name: "Redraw", threadId: imp.thread.id, role: "worker", providerId: "claude", task: "t", status: "working", startedAt: Date.now() }); store.addMessage(imp.thread.id, { role: "system", text: "A new row" }); await new Promise((r) => setTimeout(r, 500)); await page.mouse("mouseReleased", at.x, at.y, { buttons: 0 });
+    await waitFor(`!document.querySelector("#chatList .ufc-card")`, 5000); await waitFor(`/^Cancelled/.test(document.querySelector("#toast").textContent)`, 3000); await waitFor(`document.querySelector("#chatList").textContent.includes("A new row")`, 5000); assert.deepEqual(orchestrator.fileChecks.list(), []); assert.deepEqual(page.errors, []);
   });
 });

@@ -24,6 +24,7 @@ import { createStudioCards } from "./hill_card.js";
 import { EFFORT_NAMES, EFFORT_SHORT } from "./shared_utils.js";
 import { createPivotCard } from "./pivot_card.js";
 import { createFileCheckCards } from "./file_check_card.js"; // v2.12.2 (HST-17)
+import { createPressGuard } from "./press_guard.js"; // v1.1.1 (MNU-17)
 import { createSettings, settingsSearchIndex } from "./settings_modal.js";
 import { createSeasons, SEASON_ICON, SEASON_LABEL, SEASON_TIP, isSeason } from "./seasons.js";
 import { createDock, observeShape } from "./flex_dock.js";
@@ -2737,7 +2738,10 @@ function isChoiceReadOnly(t) {
 
 // ==== Chat view — build all parts, then replace only the ones that changed ====
 let chatRendered = { threadId: null, count: 0, sigs: [] };
+const chatPress = createPressGuard($("#chatList"), { win: window });
 function renderChat(force = false) {
+  // v1.1.1 (MNU-17): a redraw between mouse down and mouse up would swallow the click, so it waits for the click. Another chat never waits.
+  if (!force && chatRendered.threadId === S.threadId && chatPress.defer(() => renderChat())) return;
   S.voice?.onThreadChange?.(S.threadId || null);
   renderWatchAgent(); // v2.4.1: the pill follows the thread in view
   const list = $("#chatList");
@@ -2855,6 +2859,7 @@ function renderChat(force = false) {
   if (switched && S.threadId && msgs.length && thr?.unread && !unseenFrom.has(S.threadId) && pendingChatRestore?.entry)
     unseenFrom.set(S.threadId, msgs.length - 1);
   if (switched) chatPills.showNew(false);
+  fileCheckCards.remember(list);
   const prev = !force && chatRendered.threadId === S.threadId && list.children.length === chatRendered.sigs.length ? chatRendered.sigs : null;
   // Measured before the list changes: afterwards nobody knows where the reader was.
   const keepAnchor = !switched && !force && !pendingChatRestore && chatScroll.clientHeight ? chatAnchorNow() : null;
@@ -7673,7 +7678,7 @@ function connect() {
   });
   // v1.2.26 audit R4: every hello after the first one is a reconnect -> re-sync the state the lost events carried
   let hellos = 0;
-  on("hello", async () => { S.browserApprovals.clear(); fileCheckCards.clear(); const reconnect = hellos++ > 0; const applied = await refreshState(); if (reconnect && applied) resyncAfterReconnect(); if (reconnect) workTimersUi.load(); await refreshProviders(); });
+  on("hello", async (d) => { S.browserApprovals.clear(); fileCheckCards.keepOnly(d?.fileChecks); const reconnect = hellos++ > 0; const applied = await refreshState(); if (reconnect && applied) resyncAfterReconnect(); if (reconnect) workTimersUi.load(); await refreshProviders(); });
   ["approval", "worker", "thread", "project", "settings", "safety", "runs"].forEach((t) => on(t, () => refreshSoon()));
   // v1.2.13: a new message is drawn the moment its event arrives (the event already carries the whole message); the
   // full state download that used to gate it now only follows in the background.
@@ -7700,7 +7705,8 @@ function connect() {
   });
   on("agent_browser_approval_resolved", (d) => { if (S.browserApprovals.delete(d?.approvalId)) renderChat(); });
   on("file_check", (d) => { if (fileCheckCards.open(d)) { renderChat(); if (!POPOUT) toast("Your answer is needed in chat: some project files are not saved in Git", { ms: 3200 }); } }); // v2.12.2 (HST-17)
-  on("file_check_done", (d) => fileCheckCards.closed(d?.checkId));
+  on("file_check_changed", (d) => fileCheckCards.changed(d)); // v1.1.1: a writer started or finished in the card's folder
+  on("file_check_done", (d) => fileCheckCards.closed(d?.checkId, { ...d, quiet: POPOUT }));
   on("agent_browser_active", (d) => { if (S.watchAgent.apply(d)) renderWatchAgent(); }); // v2.4.1 Watch Agent pill
   on("worker", (w) => notifyWorker(w)); // v1.2.3 Wave 2: quiet desktop notification while hidden / in the tray
   on("approval", (d) => notifyApproval(d));

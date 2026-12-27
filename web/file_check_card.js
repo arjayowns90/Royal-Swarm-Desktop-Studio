@@ -23,8 +23,19 @@ export function fileSize(n) {
   return n >= 1048576 ? `${(n / 1048576).toFixed(n >= 104857600 ? 0 : 1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
 }
 
+/** v1.1.1: what a clicked button says until the answer is there. */
+const DOING = { save: "Saving to Git…", folder: "Switching to the Project Folder…", without: "Starting…", cancel: "Cancelling…", reload: "Checking…" };
+/** The Save button names what it waits for. ticked: how many files are ticked (unknown = the card was not drawn yet). */
+export function saveLabel({ kind = "bees", check, writing = false, ticked = 1 }) {
+  const t = TEXT[kind] || TEXT.bees;
+  if (check?.startBlocked) return t.save;
+  if (writing) return "Save to Git: Waiting for the Other Bee";
+  if (check?.saveBlocked) return "Save to Git: Not Possible Right Now";
+  return ticked ? `${t.save} (Suggested)` : "Save to Git: Tick a File First";
+}
+
 /** The card's markup. It never depends on the ticks, so a tick does not redraw the list: applyTicks() puts them back after a redraw. */
-export function fileCheckHtml({ id = "", kind = "bees", folder = true, project = "", check, error = "", busy = false }) {
+export function fileCheckHtml({ id = "", kind = "bees", folder = true, project = "", check, error = "", busy = false, doing = "", writing = false, who = [], again = false, info = "" }) {
   const t = TEXT[kind] || TEXT.bees;
   const files = arr(check?.files);
   const off = busy ? " disabled" : "";
@@ -33,16 +44,19 @@ export function fileCheckHtml({ id = "", kind = "bees", folder = true, project =
   const more = (check?.total || 0) - files.length;
   const barred = { save: check?.saveBlocked, without: check?.startBlocked };
   const none = check && !check.total; // e.g. "Check Again" after the user saved everything in another program
-  const act = (choice, label, cls = "ghost") => `<button type="button" class="btn sm ${cls}" data-fc-choice="${choice}"${barred[choice] ? " disabled" : off}>${esc(label)}</button>`;
+  const act = (choice, label, cls = "ghost") => `<button type="button" class="btn sm ${cls}" data-fc-choice="${choice}"${barred[choice] || (busy && (choice !== "cancel" || doing === "cancel")) ? " disabled" : ""}>${esc(doing === choice ? DOING[choice] : label)}</button>`; // Cancel stays open to a click while something else runs
   return `<section class="perm-card ufc-card" role="group" aria-label="Files not saved in Git" data-fc-card="${esc(id)}"><div class="perm-head"><span class="perm-kind">Files not saved in Git</span>${project ? `<span class="perm-label">Project: ${esc(project)}</span>` : ""}</div>`
     + `<p class="perm-detail">${esc(unborn ? check.startBlocked : none ? "Everything is saved in Git now. Nothing is missing." : t.why(check?.total || 0))}</p>`
+    + (arr(who).length ? `<p class="ufc-note ufc-who">Waiting for your answer: ${esc(arr(who).join(", "))}</p>` : "")
+    + (again ? '<p class="ufc-note ufc-again">The list of files changed after your last answer, so this is asked again.</p>' : "")
     + (check?.notice ? `<p class="ufc-err ufc-late" role="alert">${esc(check.notice)}</p>` : "")
     + `${unborn ? "" : `<label class="ufc-all"><input type="checkbox" data-fc-all${busy ? " disabled" : ""}> <span data-fc-count></span></label>`}<div class="ufc-files">${files.map(row).join("")}${more > 0 ? `<div class="ufc-row ufc-off">and ${more} more</div>` : ""}</div>`
-    + `<p class="ufc-note">${unborn ? "Until then, saving files from this card and starting an isolated copy are not possible." : check?.saveBlocked ? `Saving is not possible right now: ${esc(check.saveBlocked)}` : `Saving makes a commit of the ticked files on ${check?.branch ? `the branch ${esc(check.branch)}` : "your branch"}, only on this PC. Nothing is pushed.`}</p>`
+    + `<p class="ufc-note">${unborn ? "Until then, saving files from this card and starting an isolated copy are not possible." : check?.saveBlocked ? `Saving is not possible right now: ${esc(check.saveBlocked)}${writing ? " This card updates by itself when that bee is done." : ""}` : `Saving makes a commit of the ticked files on ${check?.branch ? `the branch ${esc(check.branch)}` : "your branch"}, only on this PC. Nothing is pushed.`}</p>`
     + (folder && kind !== "merge" ? `<p class="ufc-note">${esc(FOLDER_NOTE[kind] || FOLDER_NOTE.studio)}</p>` : "")
     + (none || unborn ? "" : `<p class="ufc-note">${kind === "merge" ? "Leaving them: the merge goes on around them. It stops if it would change one of them." : "Starting without them: every bee is told which files it does not have, and merging later asks again."}</p>`)
+    + (info ? `<p class="ufc-note ufc-info" role="status">${esc(info)}</p>` : "")
     + (error ? `<p class="ufc-err" role="alert">${esc(error)}</p>` : "")
-    + `<div class="perm-actions">${act("save", unborn ? t.save : `${t.save} (Suggested)`, unborn ? "ghost" : "primary")}${folder && kind !== "merge" ? act("folder", `Work in the Project Folder Instead${unborn ? " (Suggested)" : ""}`, unborn ? "primary" : "ghost") : ""}${act("without", kind === "merge" ? (none ? "Merge Now" : "Merge and Leave Them") : none ? "Start Now" : "Start Without Them")}${id && id !== "dialog" ? `<button type="button" class="btn sm ghost" data-fc-reload${off}>Check Again</button>` : ""}${act("cancel", "Cancel")}</div></section>`;
+    + `<div class="perm-actions">${act("save", saveLabel({ kind, check, writing }), unborn ? "ghost" : "primary")}${folder && kind !== "merge" ? act("folder", `Work in the Project Folder Instead${unborn ? " (Suggested)" : ""}`, unborn ? "primary" : "ghost") : ""}${act("without", kind === "merge" ? (none ? "Merge Now" : "Merge and Leave Them") : none ? "Start Now" : "Start Without Them")}${id && id !== "dialog" ? `<button type="button" class="btn sm ghost" data-fc-reload${doing === "reload" ? " disabled" : off}>${doing === "reload" ? DOING.reload : "Check Again"}</button>` : ""}${act("cancel", "Cancel")}</div></section>`;
 }
 
 const tickable = (check) => arr(check?.files).filter((f) => !f.locked).map((f) => f.path);
@@ -56,7 +70,11 @@ export function applyTicks(root, card) {
   const label = root.querySelector("[data-fc-count]");
   if (label) label.textContent = `${card.selected.size} of ${card.check.total} ticked`;
   const save = root.querySelector('[data-fc-choice="save"]');
-  if (save) save.disabled = Boolean(card.busy || card.check.saveBlocked || !card.selected.size);
+  if (save) {
+    save.disabled = Boolean(card.busy || card.check.saveBlocked || !card.selected.size);
+    const says = card.doing === "save" ? DOING.save : saveLabel({ ...card, ticked: card.selected.size });
+    if (save.textContent !== says) save.textContent = says;
+  }
 }
 export const startTicks = (check) => new Set(check?.startBlocked ? [] : arr(check?.files).filter((f) => f.ticked && !f.locked).map((f) => f.path));
 /** Ticks the user made survive a new list, as far as those files are still in it. */
@@ -70,45 +88,86 @@ function onTick(card, box) {
   else if (box.checked) card.selected.add(box.dataset.fcPath);
   else card.selected.delete(box.dataset.fcPath);
 }
-const answerOf = (card, choice) => ({ choice, fingerprint: card.check.fingerprint, ...(choice === "save" ? { paths: [...card.selected] } : {}) });
+/** "2 files are new. 1 file is gone.", or "" when the list is the same. */
+function listChange(old, check) {
+  const was = new Set(arr(old?.files).map((f) => f.path)); const now = new Set(arr(check?.files).map((f) => f.path));
+  const fresh = [...now].filter((p) => !was.has(p)).length; const gone = [...was].filter((p) => !now.has(p)).length;
+  const say = (n, word) => (n ? `${count(n)} ${n === 1 ? "is" : "are"} ${word}.` : "");
+  return [say(fresh, "new"), say(gone, "gone")].filter(Boolean).join(" ");
+}
+const answerOf = (card, choice) => ({ choice, fingerprint: card.check?.fingerprint || "", ...(choice === "save" ? { paths: [...card.selected] } : {}) });
+
+/** An answer that does not come is told, never waited for without end. A save has no limit: the project's own checks may take minutes. */
+const ANSWER_MS = 30_000;
+const LIST_MS = 90_000;
+function inTime(ms, call) {
+  const ac = new AbortController(); let timer = 0;
+  const late = new Promise((_, reject) => { timer = setTimeout(() => { reject(new Error("The app has not answered yet. Click again to retry.")); ac.abort(); }, ms); });
+  return Promise.race([call(ac.signal), late]).finally(() => clearTimeout(timer));
+}
 
 /**
  * deps: { api, toast(text, opts), modal(html, opts), rerender(), projectName(id) }.
- * Chat cards: open(slim) / closed(id) from the server's events, cards(threadId, projectId) for the list: the cards of this chat, and
- * the ones without a chat only in chats of their own project, sync() after a redraw.
+ * Chat cards: open(slim) / changed(slim) / closed(id, data) from the server's events, keepOnly(ids) after a reconnect, cards(threadId, projectId)
+ * for the list: the cards of this chat, and the ones without a chat only in chats of their own project. remember() before and sync() after a redraw.
+ * Every click ends in something the user sees: the button's own words while it runs, then the result or the reason.
  * withFileCheck(call, { kind }): run call(null); when the server answers with a list of files, ask, then call(answer). null = cancelled.
  */
 export function createFileCheckCards({ api, toast, modal, rerender, projectName = () => "" }) {
-  const open = new Map(); // checkId -> { id, kind, folder, threadId, projectId, check, selected, busy, error }
+  const open = new Map(); // checkId -> { id, kind, folder, threadId, projectId, check, selected, busy, doing, error, info, writing, who, again, asked, at }
   const url = (id) => `/api/file-checks/${encodeURIComponent(id)}`;
-  async function load(card) {
+  /** A redraw that fails must never swallow the user's answer. */
+  const draw = () => { try { rerender(); } catch (e) { console.warn("[file card] redraw", e); } };
+  const take = (card, slim) => { for (const k of ["writing", "who", "again"]) if (slim?.[k] !== undefined) card[k] = slim[k]; };
+  const gone = (card) => {
+    open.delete(card.id);
+    toast("This card is not needed any more: it was answered already, or its bee was stopped", { ms: 5000 });
+  };
+  /** by: "user" = Check Again, "event" = a writer started or finished. Only the newest list counts. */
+  async function load(card, by = "") {
+    const turn = card.asked = (card.asked || 0) + 1;
+    if (by === "user") { card.error = ""; card.info = ""; card.doing = "reload"; draw(); }
     try {
-      const v = await api(url(card.id));
-      card.selected = card.check ? keepTicks(card, v.check) : startTicks(v.check);
-      card.check = v.check;
+      const v = await inTime(LIST_MS, (signal) => api(url(card.id), undefined, { signal }));
+      if (turn !== card.asked) return;
+      const old = card.check; const wrote = card.writing;
+      card.selected = old ? keepTicks(card, v.check) : startTicks(v.check);
+      card.check = v.check; card.error = "";
+      take(card, v);
+      const diff = old ? listChange(old, v.check) : "";
+      if (by === "user") card.info = `Checked at ${new Date().toLocaleTimeString()}. ${diff || "The list is the same."}`;
+      else if (wrote && !card.writing) card.info = `The other bee is done. ${diff}`.trim();
+      else if (diff) card.info = `The list was updated. ${diff}`;
     } catch (e) {
-      if (e.status === 404) open.delete(card.id);
+      if (turn !== card.asked || !open.has(card.id)) return;
+      if (e.status === 404) gone(card);
       else card.error = `The files could not be listed: ${e.message}`;
     }
-    rerender();
+    if (card.doing === "reload") card.doing = "";
+    draw();
   }
+  const SAID = { save: "Files saved in Git on this PC", folder: "Working in the project folder", without: "Starting without those files", cancel: "Cancelled: the waiting work does not start" };
   async function answer(card, choice) {
-    if (card.busy) return;
-    card.busy = true; card.error = ""; rerender();
+    if (card.busy && (choice !== "cancel" || card.doing === "cancel")) return;
+    const turn = card.at = (card.at || 0) + 1; // Cancel may overtake a save that still runs
+    card.busy = true; card.doing = choice; card.error = ""; card.info = ""; draw();
     try {
-      const r = await api(url(card.id), answerOf(card, choice));
+      const send = (signal) => api(url(card.id), answerOf(card, choice), { signal });
+      const r = await (choice === "save" ? send() : inTime(ANSWER_MS, send));
       open.delete(card.id);
       if (r.warning) toast("Files saved, but Git's staged list is out of date. The card in chat says how to fix it", { ms: 9000 }); // the work asks again at once: that card shows check.notice
-      else toast({ save: "Files saved in Git on this PC", folder: "Working in the project folder", without: "Starting without those files", cancel: "Cancelled" }[r.choice] || "Done", { ms: 2200 });
+      else toast(SAID[r.choice] || "Done", { ms: 3200 });
     } catch (e) {
-      if (e.status === 404) open.delete(card.id);
-      else if (e.data?.check) { card.selected = keepTicks(card, e.data.check); card.check = e.data.check; }
+      if (turn !== card.at) return;
+      if (e.status === 404) { if (open.has(card.id)) gone(card); }
+      else if (e.data?.check) { card.asked = (card.asked || 0) + 1; card.selected = keepTicks(card, e.data.check); card.check = e.data.check; }
       card.error = e.message;
     }
-    card.busy = false; rerender();
+    if (turn !== card.at) return;
+    card.busy = false; card.doing = ""; draw();
   }
   const cardAt = (el) => open.get(el.closest?.("[data-fc-card]")?.dataset.fcCard);
-  const shown = (c) => (c.check ? fileCheckHtml({ ...c, project: projectName(c.projectId) }) : `<section class="perm-card ufc-card" role="status" data-fc-card="${esc(c.id)}"><p class="perm-detail">${esc(c.error || "Looking for files that are not saved in Git…")}</p>${c.error ? '<div class="perm-actions"><button type="button" class="btn sm" data-fc-reload>Try Again</button></div>' : ""}</section>`);
+  const shown = (c) => (c.check ? fileCheckHtml({ ...c, project: projectName(c.projectId) }) : `<section class="perm-card ufc-card" role="status" data-fc-card="${esc(c.id)}"><p class="perm-detail">${esc(c.error || "Looking for files that are not saved in Git…")}</p><div class="perm-actions">${c.error ? '<button type="button" class="btn sm" data-fc-reload>Try Again</button>' : ""}<button type="button" class="btn sm ghost" data-fc-choice="cancel"${c.doing === "cancel" ? " disabled" : ""}>${c.doing === "cancel" ? DOING.cancel : "Cancel"}</button></div></section>`);
 
   function ask(check, { kind, error, before = null, onCard = () => {} }) {
     return new Promise((resolve) => {
@@ -140,15 +199,53 @@ export function createFileCheckCards({ api, toast, modal, rerender, projectName 
     withFileCheck,
     open(slim) {
       if (!slim?.checkId || open.has(slim.checkId)) return false;
-      const card = { id: slim.checkId, kind: slim.kind, folder: slim.folder !== false, threadId: slim.threadId || null, projectId: slim.projectId || null, check: null, selected: new Set(), busy: false, error: "" };
+      const card = { id: slim.checkId, kind: slim.kind, folder: slim.folder !== false, threadId: slim.threadId || null, projectId: slim.projectId || null, check: null, selected: new Set(), busy: false, doing: "", error: "", info: "", writing: false, who: [], again: false };
+      take(card, slim);
       open.set(card.id, card);
       void load(card);
       return true;
     },
-    closed(id) { if (open.delete(id)) rerender(); },
-    clear() { open.clear(); },
+    /** A bee started or finished writing in the card's folder, or another bee joined it: the card brings itself up to date. The ticks stay. */
+    changed(slim) {
+      const card = open.get(slim?.checkId);
+      if (!card) return false;
+      void load(card, "event");
+      return true;
+    },
+    /** quiet: another window says it already. */
+    closed(id, { why = "", who = [], quiet = false } = {}) {
+      if (!open.delete(id)) return;
+      if (why === "not_needed" && !quiet) toast(`The other bee is done, so ${arr(who).join(", ") || "the waiting bee"} can work in the project folder. No answer is needed any more`, { ms: 6000 });
+      draw();
+    },
+    /** After a reconnect: ids = the cards the server still holds open. The others leave the page at once, and the ticks of the rest stay. */
+    keepOnly(ids) {
+      const live = new Set(arr(ids));
+      if (!open.size) return;
+      for (const id of [...open.keys()]) if (!live.has(id)) open.delete(id);
+      draw();
+      for (const card of open.values()) void load(card);
+    },
     cards: (threadId, projectId = null) => [...open.values()].filter((c) => (c.threadId ? c.threadId === threadId : Boolean(c.projectId) && c.projectId === projectId)).map((c) => `<div class="msg perm-row">${shown(c)}</div>`),
-    sync(root) { for (const el of root?.querySelectorAll?.("[data-fc-card]") || []) applyTicks(el, open.get(el.dataset.fcCard)); },
+    /** Before a redraw: where the file list is scrolled to, and which control has the keyboard. */
+    remember(root) {
+      for (const el of root?.querySelectorAll?.("[data-fc-card]") || []) {
+        const card = open.get(el.dataset.fcCard);
+        if (!card) continue;
+        card.top = el.querySelector(".ufc-files")?.scrollTop || 0;
+        const at = el.contains(document.activeElement) ? document.activeElement.dataset : null;
+        card.focus = at ? ["fcChoice", "fcPath", "fcAll", "fcReload"].filter((k) => at[k] !== undefined).map((k) => [k, at[k]])[0] || null : null;
+      }
+    },
+    sync(root) {
+      for (const el of root?.querySelectorAll?.("[data-fc-card]") || []) {
+        const card = open.get(el.dataset.fcCard);
+        applyTicks(el, card);
+        const files = card?.top ? el.querySelector(".ufc-files") : null;
+        if (files && files.scrollTop !== card.top) files.scrollTop = card.top;
+        if (card?.focus && !el.contains(document.activeElement)) [...el.querySelectorAll("button, input")].find((x) => x.dataset[card.focus[0]] === card.focus[1])?.focus({ preventScroll: true });
+      }
+    },
     onChange(e) {
       const card = cardAt(e.target);
       if (!card?.check) return false;
@@ -158,10 +255,15 @@ export function createFileCheckCards({ api, toast, modal, rerender, projectName 
     },
     onClick(e) {
       const card = cardAt(e.target);
-      if (!card) return false;
+      if (!card) { // drawn, but not known any more: say so and take it away, never a dead button
+        if (!e.target.closest?.("button")) return false;
+        toast("This card is out of date. Nothing was started or changed by this click", { ms: 5000 });
+        draw();
+        return true;
+      }
       const choice = e.target.closest("[data-fc-choice]")?.dataset.fcChoice;
       if (choice) void answer(card, choice);
-      else if (e.target.closest("[data-fc-reload]")) { card.error = ""; void load(card); }
+      else if (e.target.closest("[data-fc-reload]")) void load(card, "user");
       return true;
     },
   };

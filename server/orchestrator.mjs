@@ -1923,6 +1923,7 @@ export class Orchestrator {
     const set = this.activeProjectWrites.get(key) || new Set();
     set.add(id);
     this.activeProjectWrites.set(key, set);
+    this.noteWriters();
     return () => {
       set.delete(id);
       if (!set.size && this.activeProjectWrites.get(key) === set) this.activeProjectWrites.delete(key);
@@ -2131,16 +2132,24 @@ export class Orchestrator {
     });
   }
 
-  /** v2.12.2: wait for the user's answer to a card. Cancelling the bee, a chat Stop and END NOW reject it like any other held bee. */
-  waitForAnswer(workerId, promise) {
+  /**
+   * v2.12.2: wait for the user's answer to a card. Cancelling the bee, a chat Stop and END NOW reject it like any other held bee.
+   * v1.1.1: whenever a writer finishes, needed() is asked again. false = the bee would not get a copy of its own any more, so there is
+   * nothing left to ask: { choice: "not_needed" }, and its launch is decided again from the start.
+   */
+  waitForAnswer(workerId, promise, needed = () => true) {
     return new Promise((resolve, reject) => {
-      const w = { workerId, guard: FILES_CODE, resolve: () => {}, reject: (e) => { this.guardWaiters.delete(w); reject(e); } };
+      const end = (fn, v) => { this.guardWaiters.delete(w); fn(v); };
+      const w = { workerId, guard: FILES_CODE, resolve: () => { if (!needed()) end(resolve, { choice: "not_needed" }); }, reject: (e) => end(reject, e) };
       this.guardWaiters.add(w);
-      promise.then((v) => { this.guardWaiters.delete(w); resolve(v); }, w.reject);
+      promise.then((v) => end(resolve, v), w.reject);
+      w.resolve(); // the writer may have finished while the list was made
     });
   }
 
-  wakeGuardWaiters() { for (const w of [...this.guardWaiters]) w.resolve(); }
+  wakeGuardWaiters() { for (const w of [...this.guardWaiters]) w.resolve(); this.noteWriters(); }
+  /** v1.1.1 (HST-17): a bee started or stopped writing in a project folder. The open file cards show it at once. */
+  noteWriters() { this.fileChecks?.refresh?.(); }
 
   /** Serialize launches: resolves to unlock() once every earlier launch attempt has finished its turn. */
   acquireLaunchLock() {
@@ -3328,6 +3337,7 @@ export class Orchestrator {
         this.activeProjectWrites.set(projKey, set);
       }
       set.add(wid);
+      this.noteWriters();
     };
     const releaseProjectWrite = (wid) => {
       if (!projKey) return;
@@ -3347,14 +3357,15 @@ export class Orchestrator {
     const iso = this.isolationPlan(threadId, items, project);
     // v2.12.2 (HST-17): one card for the whole batch. The answer counts for every bee that starts from exactly this list of files.
     let fileChoice = null;
-    let fileAsk = null; // { promise, ac, waiting }
-    const askFiles = async (workerId) => {
+    let fileAsk = null; // { promise, ac, names }: names = the bees that wait at this card
+    const askFiles = async (workerId, name, needed) => {
       if (!fileAsk) {
-        const mine = { ac: new AbortController(), waiting: 0, promise: null };
+        const mine = { ac: new AbortController(), names: new Map(), promise: null };
+        const again = ["save", "without"].includes(fileChoice?.choice);
         const ask = async () => {
           if (!this.fileChecks) return { choice: "stopped" };
           const total = (await this.worktrees.checkFiles(project.path, { scan: false }))?.total || 0;
-          return this.fileChecks.ask({ projectId: project.id, projectPath: project.path, threadId, kind: "bees", total, busy: () => this.writersIn(projKey) > 0, signal: mine.ac.signal });
+          return this.fileChecks.ask({ projectId: project.id, projectPath: project.path, threadId, kind: "bees", total, busy: () => this.writersIn(projKey) > 0, who: () => [...mine.names.values()], again, signal: mine.ac.signal });
         };
         fileAsk = mine; // before the first wait, so a second bee of the batch joins this card
         mine.promise = ask().catch(() => ({ choice: "stopped" })).then((a) => {
@@ -3364,8 +3375,17 @@ export class Orchestrator {
         });
       }
       const cur = fileAsk;
-      cur.waiting++;
-      try { return await this.waitForAnswer(workerId, cur.promise); } finally { if (--cur.waiting <= 0) cur.ac.abort(); } // nobody waits any more: the card goes away
+      cur.names.set(workerId, name);
+      this.fileChecks?.refresh?.();
+      let a = null;
+      try { return a = await this.waitForAnswer(workerId, cur.promise, needed); } finally {
+        if (cur.names.size <= 1) { // nobody waits any more: the card goes away, and a later bee gets a new one
+          if (fileAsk === cur) fileAsk = null;
+          cur.ac.abort(a?.choice === "not_needed" ? a.choice : undefined);
+        }
+        cur.names.delete(workerId);
+        this.fileChecks?.refresh?.();
+      }
     };
     const NO_FILE_ANSWER = { cancel: "not started: you cancelled, because this project has files that are not saved in Git", timeout: "not started: nobody answered the card about files that are not saved in Git", stopped: "not started: this project has files that are not saved in Git, so an isolated copy would not have them. Commit them and try again" };
     // v1.2.5 Wave 3 per-turn checkpoint: snapshot the project tree before writable bees run in it (git only, no-op else)
@@ -3760,7 +3780,8 @@ export class Orchestrator {
         if (g.guard === FILES_CODE) {
           this.noteWait(workerId, g.reason, item, project);
           let a = ["cancel", "timeout", "stopped"].includes(fileChoice?.choice) ? fileChoice : null; // answered while this bee waited for its slot
-          try { a ||= await askFiles(workerId); } catch { a = { choice: "stopped" }; }
+          const copyNeeded = () => iso.wants(item) || Boolean(baseRef) || singleWritableReuse || this.writersIn(projKey) > 0; // the same facts that decide it above
+          try { a ||= await askFiles(workerId, name, copyNeeded); } catch { a = { choice: "stopped" }; }
           if (stopRequested() || this.store.getProtocol() === "end_now") {
             await bail();
             return;
@@ -5883,6 +5904,7 @@ export class Orchestrator {
               const set = this.activeProjectWrites.get(key) || new Set();
               set.add(id);
               this.activeProjectWrites.set(key, set);
+              this.noteWriters();
               holds = true;
             }
             this.queuedIds.delete(id);
@@ -6215,6 +6237,7 @@ export class Orchestrator {
           this.activeProjectWrites.set(directProjKey, set);
         }
         set.add(workerId);
+        this.noteWriters();
         directHoldsWrite = true;
       }
       // Aider / OpenCode (generic runner) have no read-only switch: never launch them for a read-only turn.

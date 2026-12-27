@@ -453,29 +453,33 @@ async function saveLocked(projectPath, root, { paths, fingerprint, message, ownF
 // ==== Open cards — asked once, answered once by the user ====
 /**
  * The cards that wait in the chat. They live in memory only: after a restart nothing waits any more, and a paused job asks again.
- * worktrees: createWorktreeManager(); emit(type, data): "file_check" { checkId, projectId, threadId, kind, total } and "file_check_done".
+ * worktrees: createWorktreeManager(); emit(type, data): "file_check" { checkId, projectId, threadId, kind, folder, total, writing, who, again }, the same as
+ * "file_check_changed" when a bee starts or stops writing in that folder or another bee joins the card (refresh()), and "file_check_done" { ..., why? }.
  * An answer that arrived in time counts, also when carrying it out takes longer than the card waits.
  */
 export function createFileChecks({ worktrees, emit = () => {}, waitMs = FILE_ANSWER_WAIT_MS }) {
   const open = new Map();
-  const slim = (c) => ({ checkId: c.id, projectId: c.projectId, threadId: c.threadId, kind: c.kind, folder: c.folder, total: c.total });
-  function settle(c, answer) {
+  const slim = (c) => ({ checkId: c.id, projectId: c.projectId, threadId: c.threadId, kind: c.kind, folder: c.folder, total: c.total, writing: Boolean(c.busy()), who: c.who(), again: c.again });
+  const stateOf = (c) => JSON.stringify([Boolean(c.busy()), c.who()]);
+  function settle(c, answer, why = null) {
     if (open.get(c.id) !== c) return;
     open.delete(c.id);
     clearTimeout(c.timer);
     c.signal?.removeEventListener("abort", c.onAbort);
-    emit("file_check_done", { checkId: c.id, projectId: c.projectId, threadId: c.threadId });
+    emit("file_check_done", { checkId: c.id, projectId: c.projectId, threadId: c.threadId, ...(why ? { why, who: c.who() } : {}) });
     c.resolve(answer);
   }
   /**
    * Show the card and wait. -> { choice: "save"|"without", fingerprint, missing } | { choice: "folder"|"cancel"|"timeout"|"stopped" }
    * kind: studio | bees. folder: may the work run in the project folder instead? busy(): a bee edits that folder right now.
+   * who(): the names of the bees that wait. again: the list changed after an earlier answer. signal: aborted with "not_needed" when no bee needs a copy any more.
    */
-  function ask({ projectId, projectPath, threadId = null, kind = "bees", folder = true, total = 0, busy = () => false, signal = null }) {
+  function ask({ projectId, projectPath, threadId = null, kind = "bees", folder = true, total = 0, busy = () => false, who = () => [], again = false, signal = null }) {
     return new Promise((resolve) => {
       if (signal?.aborted) return resolve({ choice: "stopped" });
-      const c = { id: `fc_${crypto.randomBytes(8).toString("hex")}`, projectId, projectPath, threadId, kind, folder, total, busy, signal, resolve, answering: false };
-      c.onAbort = () => settle(c, { choice: "stopped" });
+      const c = { id: `fc_${crypto.randomBytes(8).toString("hex")}`, projectId, projectPath, threadId, kind, folder, total, busy, who, again, signal, resolve, answering: false };
+      c.onAbort = () => settle(c, { choice: "stopped" }, signal.reason === "not_needed" ? "not_needed" : null);
+      c.state = stateOf(c);
       c.timer = setTimeout(() => { if (c.answering) c.late = true; else settle(c, { choice: "timeout" }); }, waitMs);
       c.timer.unref?.();
       signal?.addEventListener("abort", c.onAbort, { once: true });
@@ -483,29 +487,44 @@ export function createFileChecks({ worktrees, emit = () => {}, waitMs = FILE_ANS
       emit("file_check", slim(c));
     });
   }
+  /** Called when a writer started or finished, or a bee joined a card: every open card whose facts changed tells the page. No timer asks for it. */
+  function refresh() {
+    for (const c of open.values()) {
+      const now = stateOf(c);
+      if (now === c.state) continue;
+      c.state = now;
+      emit("file_check_changed", slim(c));
+    }
+  }
   const need = (id) => open.get(id) || (() => { throw fail("This card was already answered.", 404); })();
+  const WRITING = "A bee is changing files in this folder right now.";
+  /** Every list that leaves for the card says so while a bee writes there: the one it asks for, and the one a refusal carries. */
+  const withWriter = (c, list) => { if (list && c.busy() && !list.saveBlocked) list.saveBlocked = WRITING; return list; };
   async function view(id) {
     const c = need(id);
-    const list = await worktrees.checkFiles(c.projectPath);
-    if (list && c.busy() && !list.saveBlocked) list.saveBlocked = "A bee is changing files in this folder right now.";
+    const list = withWriter(c, await worktrees.checkFiles(c.projectPath));
     return { ...slim(c), check: list ? checkView(list) : { branch: null, total: 0, files: [], fingerprint: "", saveBlocked: null } };
   }
-  /** The user's click. A refusal changes nothing and the card stays open. */
+  /** The user's click. A refusal changes nothing and the card stays open. Cancel always works, also while another answer is being carried out. */
   async function answer(id, { choice, paths = [], fingerprint = "" } = {}) {
     const c = need(id);
     if (!FILE_CHOICES.includes(choice) || (choice === "folder" && !c.folder)) throw fail("unknown choice", 400);
+    if (choice === "cancel") { settle(c, { choice }); return { ok: true, choice }; }
     if (c.answering) throw fail("This card is being answered.");
     c.answering = true;
     try {
-      if (choice === "cancel" || choice === "folder") { settle(c, { choice }); return { ok: true, choice }; }
-      if (choice === "save" && c.busy()) throw fail("A bee is changing files in this folder right now.", 409, { code: "save_blocked" });
+      if (choice === "folder") { settle(c, { choice }); return { ok: true, choice }; }
+      if (choice === "save" && c.busy()) throw fail(WRITING, 409, { code: "save_blocked" });
       const { warning, ...done } = await worktrees.chooseFiles(c.projectPath, { choice, paths, fingerprint, message: "Save project files before a Royal-Swarm run" });
       settle(c, done);
       return { ok: true, choice, commit: done.commit || null, left: done.missing.length, ...(warning ? { warning } : {}) };
+    } catch (e) {
+      withWriter(c, e?.check);
+      throw e;
     } finally {
       c.answering = false;
       if (c.late) settle(c, { choice: "timeout" });
     }
   }
-  return { ask, view, answer, list: () => [...open.values()].map(slim), closeAll: () => { for (const c of [...open.values()]) settle(c, { choice: "stopped" }); } };
+  return { ask, view, answer, refresh, list: () => [...open.values()].map(slim), closeAll: () => { for (const c of [...open.values()]) settle(c, { choice: "stopped" }); } };
 }
