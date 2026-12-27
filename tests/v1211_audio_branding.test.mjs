@@ -97,6 +97,6 @@ describe("v1.2.11 Windows Volume Mixer branding (src-tauri) - event-driven since
     const imp = rs.slice(rs.indexOf("mod imp {"), rs.indexOf("#[cfg(test)]\n    mod tests"));
     assert.doesNotMatch(imp, /Command::new|\.unwrap\(\)|\.expect\(/);
     assert.match(lib, /audio_branding::start\(\);\n\s+Ok\(\(\)\)/);
-    assert.match(lib, /RunEvent::Exit = event \{\s*(?:handle\.state::<Shell>\(\)\.exiting\.store\(true, Ordering::SeqCst\);\s*)?save_window_states\(handle\);\s*kill_backend\(handle\);\s*audio_branding::stop\(\);/);
+    assert.match(lib, /RunEvent::Exit = event \{\s*(?:handle\.state::<Shell>\(\)\.exiting\.store\(true, Ordering::SeqCst\);\s*)?(?:royal_sky::shutdown\(handle\);\s*)?save_window_states\(handle\);\s*kill_backend\(handle\);\s*audio_branding::stop\(\);/);
   });
 });

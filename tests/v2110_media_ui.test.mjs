@@ -15,8 +15,8 @@ const chrome = findBrowser(); const sleep = (ms) => new Promise((r) => setTimeou
 
 test("v8 -> v9: a saved profile gains Media once in its stage and keeps its own panels, order and sizes", () => {
   const tree = splitNode("row", [tabsNode(["threads"]), tabsNode(["plan", "chat", "sketch"], "plan"), tabsNode(["browser"])], [20, 50, 30]); const old = { ...defaultLayout(), version: 8, active: "Mine", profiles: { Mine: tree } };
-  const next = migrateLayout(JSON.parse(J(old))); assert.equal(LAYOUT_VERSION, 9); assert.equal(next.version, 9); assert.equal(next.active, "Mine"); const ids = listPanels(next.profiles.Mine);
-  assert.equal(ids.filter((x) => x === "media").length, 1); assert.deepEqual(ids.filter((x) => x !== "media"), listPanels(tree)); assert.deepEqual(next.profiles.Mine.sizes, tree.sizes); assert.deepEqual(migrateLayout(JSON.parse(J(next))), next, "a second load changes nothing");
+  const next = migrateLayout(JSON.parse(J(old))); assert.equal(next.version, LAYOUT_VERSION); assert.equal(next.active, "Mine"); const ids = listPanels(next.profiles.Mine);
+  assert.equal(ids.filter((x) => x === "media").length, 1); assert.deepEqual(ids.filter((x) => x !== "media" && x !== "sky"), listPanels(tree)); assert.deepEqual(next.profiles.Mine.sizes, tree.sizes); assert.deepEqual(migrateLayout(JSON.parse(J(next))), next, "a second load changes nothing");
 });
 
 describe("in the window", { skip: chrome ? false : "no Chrome / Edge", timeout: 150_000 }, () => {
@@ -147,7 +147,7 @@ describe("in the window", { skip: chrome ? false : "no Chrome / Edge", timeout: 
   test("a small window: every page fits its width, the top bar too, and nothing threw", async () => {
     await page.openThread(demo.threadId); await see(`!!document.querySelector(".med-card")`);
     for (const [w, h] of [[1000, 700], [760, 640]]) {
-      await page.viewport(w, h); await sleep(400); assert.equal(await ev(`document.querySelectorAll("#tabs .tab").length`), 10); const bar = await ev(`(() => { const t = document.querySelector("#tabs").getBoundingClientRect(); return [document.documentElement.scrollWidth, innerWidth]; })()`); assert.ok(bar[0] <= bar[1], `window ${w}: ${bar}`);
+      await page.viewport(w, h); await sleep(400); assert.equal(await ev(`document.querySelectorAll("#tabs .tab").length`), 11); const bar = await ev(`(() => { const t = document.querySelector("#tabs").getBoundingClientRect(); return [document.documentElement.scrollWidth, innerWidth]; })()`); assert.ok(bar[0] <= bar[1], `window ${w}: ${bar}`);
       for (const v of ["board", "shot", "bible", "reel", "connections"]) { await view(v); const o = await ev(`(() => { const b = document.querySelector(".med-body"); const r = b.getBoundingClientRect(); return { w: [b.scrollWidth, b.clientWidth], out: [...b.querySelectorAll("*")].filter((e) => e.getBoundingClientRect().right > r.right + 1 && !e.closest(".med-stage, .med-card-in")).map((e) => e.className || e.tagName).slice(0, 4) }; })()`); assert.ok(o.w[0] <= o.w[1] && !o.out.length, `${v} at ${w}: ${J(o)}`); }
     }
     assert.deepEqual(page.errors, []); if (process.env.MEDIA_UI_SHOT) { fs.mkdirSync(process.env.MEDIA_UI_SHOT, { recursive: true }); await page.screenshot(path.join(process.env.MEDIA_UI_SHOT, "narrow.png")); }

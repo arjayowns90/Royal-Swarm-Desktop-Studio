@@ -456,7 +456,7 @@ test("remote Web Push: opt-in, off by default, local P-256 VAPID keys, never lea
 // ---------------------------------------------------------------------------------------------------------------------
 // 4. CLI auto-update: persisted opt-in toggle + gated hidden executor + unref'd 6 h timer
 // ---------------------------------------------------------------------------------------------------------------------
-function fakeExec({ versions = ["0.9.0", "1.1.0"], npmOk = true } = {}) {
+function fakeExec({ versions = ["0.9.0", "1.9.0"], npmOk = true } = {}) {
   const calls = [];
   let v = 0;
   const impl = async (file, args, opts) => {
@@ -491,12 +491,12 @@ test("CLI auto-update: real persisted boolean (default false), Update Now via np
   assert.deepEqual(npm.args, ["install", "-g", "@anthropic-ai/claude-code@latest"]);
   assert.ok(npm.opts.timeout > 0);
   assert.equal(r.previousVersion, "0.9.0");
-  assert.equal(r.version, "1.1.0");
+  assert.equal(r.version, "1.9.0");
   assert.equal(r.changed, true);
-  assert.equal(w.status().claude.version, "1.1.0", "re-probed after the update");
+  assert.equal(w.status().claude.version, "1.9.0", "re-probed after the update");
 
   // still blocked when pinned or a bee is busy, even for Update Now
-  w.pinVersion("claude", "1.1.0");
+  w.pinVersion("claude", "1.9.0");
   assert.match((await w.updateCli("claude", { forceManual: true })).reason, /pinned/);
   w.unpinVersion("claude");
   assert.match((await w.updateCli("claude", { forceManual: true, activeWorkerClis: new Set(["claude"]) })).reason, /bee is actively using/);
@@ -557,7 +557,7 @@ test("CLI auto-update routes + UI: status / config toggle, Check Now, Update Now
   } finally { await v2.close(); }
   assert.ok(activeCliIdsFromWorkers([{ provider: "claude", status: "working" }]).has("claude"));
 
-  const html = cliWatcherHtml({ autoUpdateEnabled: true, clis: { claude: { label: "Claude CLI", version: "0.9.0", latestVersion: "1.1.0", updatable: true, pinnedVersion: null }, codex: { label: "Codex CLI", version: "2.0.0", pinnedVersion: "2.0.0", updatable: true } } }, esc);
+  const html = cliWatcherHtml({ autoUpdateEnabled: true, clis: { claude: { label: "Claude CLI", version: "0.9.0", latestVersion: "1.9.0", updatable: true, pinnedVersion: null }, codex: { label: "Codex CLI", version: "2.0.0", pinnedVersion: "2.0.0", updatable: true } } }, esc);
   assert.match(html, /^<div[^>]*>CLI auto-update <span/);
   for (const attr of ["data-v2o-cli-auto", "data-v2o-cli-check", "data-v2o-cli-update", "data-v2o-cli-pin", "data-v2o-cli-unpin"]) assert.ok(html.includes(attr), attr);
   assert.match(html, /data-v2o-cli-auto[^>]*checked/);

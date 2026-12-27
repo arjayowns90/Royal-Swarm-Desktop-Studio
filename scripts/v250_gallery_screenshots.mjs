@@ -1,6 +1,6 @@
-// Full-window (1440x900) GitHub visual gallery screenshots for Royal-Swarm Desktop Studio v2.5.0+ (13..52).
+// Full-window (1440x900) GitHub visual gallery screenshots for Royal-Swarm Desktop Studio v2.5.0+ (13..53).
 // 100% SYNTHETIC data in a throwaway Public temp directory, strict DOM privacy scan before every capture.
-// Usage: node scripts/v250_gallery_screenshots.mjs [--only-studio | --only-wizard | --only-media | --only-workflow] [output-folder] [browser-executable]
+// Usage: node scripts/v250_gallery_screenshots.mjs [--only-studio | --only-wizard | --only-media | --only-workflow | --only-sky] [output-folder] [browser-executable]
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { startDemo } from "./demo_server.mjs";
 import { drawMediaArt, mediaDemoOptions, seedMediaDemo } from "./media_demo.mjs";
 import { seedWorkflowDemo, workflowReply } from "./workflow_demo.mjs";
+import { SKY_SHELL_JS, skyDemoOptions } from "./royal_sky_demo.mjs";
 import * as runners from "../server/runners.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -16,7 +17,8 @@ const isWin = process.platform === "win32";
 const onlyWizard = process.argv.includes("--only-wizard");
 const onlyMedia = process.argv.includes("--only-media");
 const onlyWorkflow = process.argv.includes("--only-workflow");
-const onlyStudio = onlyWizard || onlyMedia || onlyWorkflow || process.argv.includes("--only-studio");
+const onlySky = process.argv.includes("--only-sky");
+const onlyStudio = onlyWizard || onlyMedia || onlyWorkflow || onlySky || process.argv.includes("--only-studio");
 const argv = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const VW = 1440;
 const VH = 900;
@@ -191,7 +193,7 @@ process.on("exit", killBrowserSync);
 
 try {
   const tmpRoot = isWin && process.env.PUBLIC && fs.existsSync(process.env.PUBLIC) ? process.env.PUBLIC : os.tmpdir();
-  demo = await startDemo({ port: 0, tmpRoot, claudeVersion: "2.1.400", names: { user: "Demo", projects: ["acme-web-app", "billing-service"] }, serverOptions: { requireAuth: true, mediaOptions: mediaDemoOptions(), runners: { ...runners, startRun: artStartRun } } });
+  demo = await startDemo({ port: 0, tmpRoot, claudeVersion: "2.1.400", names: { user: "Demo", projects: ["acme-web-app", "billing-service"] }, serverOptions: { requireAuth: true, mediaOptions: mediaDemoOptions(), royalSkyOptions: skyDemoOptions(), runners: { ...runners, startRun: artStartRun } } });
   demoBaseDir = path.dirname(demo.dataDir);
   seedSyntheticStore(demo.homeDir, demo.dataDir, demo.projectDir);
   const token = demo.app.accessToken;
@@ -356,7 +358,7 @@ try {
     await clickTab("arcade", "20-arcade-games.png");
   }
 
-  if (!onlyWizard && !onlyMedia && !onlyWorkflow) {
+  if (!onlyWizard && !onlyMedia && !onlyWorkflow && !onlySky) {
   // ---- NEW v2.6.0+: Royal-Swarm Studio showcase (100% synthetic Game Dev studio + Council run)
   const cfgRes = await apiCall("/api/v2/studio/config", { projectId: demo.projectId, patch: { enabled: true } });
   if (cfgRes?.error) throw new Error(`studio config failed: ${cfgRes.error}`);
@@ -506,6 +508,31 @@ try {
 
   // ---- NEW v2.11.0: Media Studio (made-up short film, flat drawn pictures; the fake ComfyUI and FFmpeg only answer the checks)
   pages: {
+  // ---- NEW v1.1.0: Royal-Sky. The screen in the preview is an invented order program on a canvas (scripts/royal_sky_demo.mjs):
+  // the desktop shell is a stand-in, so nothing of the real screen is read and nothing is clicked.
+  if (onlySky || !onlyStudio) {
+    const must = async (expr) => { if (!(await waitFor(expr, 15000))) throw new Error(`timeout: ${expr}`); };
+    const reload = async () => { await evaluate("location.reload(); true"); await sleep(400); await must("document.readyState === 'complete' && !!document.querySelector('#models .mcard') && !!window.__hmd"); };
+    const say = (t) => evaluate(`(() => { const i = document.querySelector("[data-sky-input]"); i.value = ${JSON.stringify(t)}; i.form.requestSubmit(); return true; })()`);
+    const { identifier } = await S("Page.addScriptToEvaluateOnNewDocument", { source: SKY_SHELL_JS });
+    await reload();
+    await apiCall("/api/royal-sky/workflows", { name: "Leave a delivery note", steps: 'click #10\ntype "{{note}}"\nclick #11' });
+    await clickTab("sky", null);
+    await must(`/AMD Radeon/.test(document.querySelector("#view-sky")?.innerText || "")`);
+    await apiCall("/api/royal-sky/settings", { speakBack: false }); // a hidden browser has no voice and would say so in a note
+    await evaluate(`window.__sky.process = "chrome.exe"; true`);
+    await say("show numbers"); await must(`document.querySelectorAll(".sky-num").length === 13`);
+    await evaluate(`document.querySelector('[data-sky-act="mode-live"]').click(); true`); await must(`window.__sky.guard === true`);
+    await say('click #11\nclick #13'); await must(`document.querySelectorAll(".sky-card").length === 2 && !!document.querySelector('[data-sky-act="approve"]')`);
+    await evaluate(`document.activeElement?.blur(); document.querySelector("#view-sky .sky-body").scrollTop = 0; true`);
+    await apiCall("/api/royal-sky/settings", { speakBack: true });
+    await sleep(3500); // short notes at the edge of the window are gone
+    await shot("53-royal-sky.png");
+    await S("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    if (!onlySky) await reload();
+  }
+  if (onlySky) break pages;
+
   if (!onlyWizard && !onlyWorkflow) {
     const call = async (method, p, body) => {
       const r = await fetch(`${demo.url}${p}`, { method, headers: hdr, body: body ? JSON.stringify(body) : undefined });

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sky-observe"
+description = "Enables the sky_observe command without any pre-configured scope."
+commands.allow = ["sky_observe"]
+
+[[permission]]
+identifier = "deny-sky-observe"
+description = "Denies the sky_observe command without any pre-configured scope."
+commands.deny = ["sky_observe"]

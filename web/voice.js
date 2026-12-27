@@ -1326,6 +1326,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
   // Transcribes speech straight into #composer using the chosen Dictation Engine (Parakeet / Whisper / Zipformer /
   // Moonshine / Windows built-in) without opening the voice bar or auto-sending.
   let compDict = null;
+  // v1.1.0: Royal-Sky dictates into its own box: startComposeDictate({ target, onDone }). onDone(text) comes exactly once.
   const composerEl = () => composer || document.getElementById("composer");
   function syncDictateBtn() {
     if (!dictateBtn) return;
@@ -1346,7 +1347,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
   // sent message can never be written back into the emptied chat box.
   function applyDictatedText(d, spoken, { final = false } = {}) {
     if (d.closed) return;
-    const ta = composerEl();
+    const ta = d.target || composerEl();
     if (!ta) return;
     const clean = String(spoken || "").trim();
     const joinLeft = d.prefix && clean && !/[\s\n]$/.test(d.prefix) ? " " : "";
@@ -1358,17 +1359,19 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
     ta.dispatchEvent(new Event("input", { bubbles: true }));
     if (final) { try { ta.focus(); } catch { /* ignore */ } }
   }
-  async function startComposeDictate() {
+  const endDictation = (d, text = "") => { d.closed = true; const done = d.onDone; d.onDone = null; done?.(String(text || "").trim()); };
+  async function startComposeDictate({ target = null, onDone = null } = {}) {
     if (voiceBarOpen({ state, held, handsFree })) close();
     if (speechKind || streamer || readAloudId)
       stopSpeaking(); // stop speaker playback while keeping the 550 ms echo tail
-    const ta = composerEl();
+    const ta = target || composerEl();
     if (!ta) return;
     const plan = sttPlan();
     if (plan.notice) toast(plan.notice, { ms: 3400 });
     const selStart = Number.isInteger(ta.selectionStart) ? ta.selectionStart : ta.value.length;
     const selEnd = Number.isInteger(ta.selectionEnd) ? ta.selectionEnd : ta.value.length;
     const d = {
+      target, onDone,
       mode: plan.engine && plan.engine !== "windows" ? "offline" : "windows",
       engine: plan.engine || "windows",
       streaming: Boolean(plan.streaming),
@@ -1415,7 +1418,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
         compDict = null;
         syncDictateBtn();
         if (txt) applyDictatedText(d, txt, { final: true });
-        d.closed = true;
+        endDictation(d, txt);
       };
       try {
         r.start();
@@ -1483,7 +1486,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
     if (!d) return;
     if (d.finishing) { // the offline final transcript is already on its way
       if (!cancel) return d.finishing;
-      d.closed = true;
+      endDictation(d);
       compDict = null;
       syncDictateBtn();
       return;
@@ -1493,13 +1496,13 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
       syncDictateBtn();
       try { if (cancel) d.sr?.abort(); else d.sr?.stop(); } catch { /* ignore */ }
       if (!cancel && (d.liveText || d.finalText)) applyDictatedText(d, d.liveText || d.finalText, { final: true });
-      d.closed = true;
+      endDictation(d, cancel ? "" : d.liveText || d.finalText);
       return;
     }
     detachDictation(d);
     releaseMic();
     if (cancel) {
-      d.closed = true;
+      endDictation(d);
       compDict = null;
       syncDictateBtn();
       if (d.streaming)
@@ -1528,7 +1531,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
     }
     const text = String(r?.text || d.liveText || "").trim();
     if (text) applyDictatedText(d, text, { final: true });
-    d.closed = true;
+    if (!d.closed) endDictation(d, text);
   }
   function toggleDictate() { if (compDict) stopComposeDictate(); else startComposeDictate(); }
   if (dictateBtn) {
@@ -1574,5 +1577,5 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
   renderMute();
   syncDictateBtn();
 
-  return { refresh: async () => { await refresh(); syncDictateBtn(); }, toggle, close, toggleDictate, stopDictate: stopComposeDictate, readAloud, stopReadAloud, stopSpeaking, onThreadChange, get readingId() { return readAloudId; }, getOutputLevel: () => outLevel.read(), get firstAudioMs() { return lastFirstAudioMs; }, get readingPhase() { return readAloudPhase; }, get dictating() { return Boolean(compDict); }, get state() { return state; }, get mode() { return effectiveMode(); }, get open() { return voiceBarOpen({ state, held, handsFree }); } };
+  return { refresh: async () => { await refresh(); syncDictateBtn(); }, toggle, close, toggleDictate, dictateInto: (target, onDone) => startComposeDictate({ target, onDone }), get dictating() { return Boolean(compDict); }, stopDictate: stopComposeDictate, readAloud, stopReadAloud, stopSpeaking, onThreadChange, get readingId() { return readAloudId; }, getOutputLevel: () => outLevel.read(), get firstAudioMs() { return lastFirstAudioMs; }, get readingPhase() { return readAloudPhase; }, get dictating() { return Boolean(compDict); }, get state() { return state; }, get mode() { return effectiveMode(); }, get open() { return voiceBarOpen({ state, held, handsFree }); } };
 }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sky-stop"
+description = "Enables the sky_stop command without any pre-configured scope."
+commands.allow = ["sky_stop"]
+
+[[permission]]
+identifier = "deny-sky-stop"
+description = "Denies the sky_stop command without any pre-configured scope."
+commands.deny = ["sky_stop"]

@@ -37,6 +37,9 @@ import { createKeyStore, scrubWorkerText } from "./keystore.mjs";
 import { detectProviderPlans, normalizePlanLabels } from "./plan_detect.mjs";
 import { createVoiceService } from "./voice.mjs";
 import { createMediaStudio } from "./media_studio.mjs"; // v2.11.0
+import { createRoyalSky } from "./royal_sky.mjs"; // v1.1.0
+import { planTask as planSkyTask } from "./royal_sky_planner.mjs";
+import { createRoyalSkyRoutes } from "./royal_sky_routes.mjs";
 import { leaseGuard, pictureCheck } from "./gpu_lease.mjs"; // v2.11.0 (MED-02)
 import { planTextProblem } from "./plan_templates.mjs"; // v2.16.0: four-block plans
 import { signInSecretsOf, TOKEN_BLOB } from "./mcp_oauth.mjs"; // v2.11.0 (MED-04)
@@ -419,11 +422,14 @@ export async function startServer({
   grammarOptions = {}, // one-shot Fix grammar options: { timeoutMs } (tests)
   storage = undefined, // v2.0.0: defaults to "sqlite" (auto-migrates state.json with backup); HIVEMIND_STORAGE=json overrides
   localImageOptions = {}, // v2.8.4: { spawnImpl, killTree, checkHardware, timeoutMs, ... } for createLocalImageService (tests inject fakes)
+  royalSkyOptions = {}, // v1.1.0 Royal-Sky: { signKey, planTask, openUrl, lookup } (tests)
   storageHygiene = {}, // v2.4.3: weekly hygiene schedule { firstDelayMs, intervalMs, busyRetryMs }; false = off (tests)
 } = {}) {
   const token = resolveAccessToken({ requireAuth, accessToken });
   // Keep the token in memory only: workers and the CLI terminal must never inherit it via process.env.
   delete process.env.HIVEMIND_ACCESS_TOKEN;
+  // v1.1.0 (SKY-03): the key that signs Royal-Sky steps, shared with the desktop shell only. Also kept in memory only.
+  const skyKey = royalSkyOptions.signKey ?? process.env.HIVEMIND_SKY_KEY ?? null; delete process.env.HIVEMIND_SKY_KEY;
   const clients = new Set();
   const nativeHosts = new Set(); // v2.3: SSE clients that host the native signed-in Browser (the main desktop window)
   const sseFrame = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, at: Date.now(), data })}\n\n`;
@@ -1003,7 +1009,8 @@ export async function startServer({
     getProtocol: () => (endingNow > 0 ? "end_now" : store.getProtocol()), emit: (type, data) => broadcast(type, data), refreshSecrets, voice: () => voice, localImage: () => localImage, clientVersion: PKG.version, sessionToken: token || "",
     getMachine: () => machineLocal, setMachine: (patch) => { machineLocal = writeMachineLocal(dataDir, patch); }, openFolder: (dir) => launchOpen(openCommand("explorer", dir, { isDir: true })), ...mediaOptions,
   });
-  const jobRegistry = { ...hive.registry, stopAll: (reason) => { const own = media.stopAll(reason); return Promise.all([hive.stopAll(reason), own]).then(([r]) => r); }, activeCount: () => hive.activeCount() + media.activeCount() };
+  let sky = null; // v1.1.0 Royal-Sky, created below (it opens links and speaks)
+  const jobRegistry = { ...hive.registry, stopAll: (reason) => { const own = media.stopAll(reason); sky?.emergencyStop(reason === "shutdown" ? "shutdown" : "end_now"); return Promise.all([hive.stopAll(reason), own]).then(([r]) => r); }, activeCount: () => hive.activeCount() + media.activeCount() };
   // v2.10.0 (ACT-01): the chat's action cards. The functions they call are the very ones the settings routes use (below).
   store.scannedProviderIds = () => Object.keys((disc || discRaw)?.providers || {});
   const appActions = createAppActions({
@@ -1312,7 +1319,7 @@ export async function startServer({
   const voice = createVoiceService({
     store, keystore, orchestrator, endNow, emit: broadcast, models: voiceModels, sherpa, ...(edgeSynth ? { edgeSynth } : {}),
     getUsage: async () => (await providersPayload()).providers.map((p) => ({ id: p.id, weeklyPct: p.usage?.weeklyPct ?? null, fiveHPct: p.usage?.fiveHPct ?? null })),
-    getHardware: () => hardwareSnapshot(),
+    getHardware: () => hardwareSnapshot(), onSpoken: (text) => sky?.onSpoken(text), // v1.1.0: our own voice is never a command
     onSecretsChanged: async (name) => {
       await refreshSecrets(); // v1.2.26 audit: both stored keys feed the worker-output scrubber
       if (name === "anthropicApiKey") broadcast("safety", store.getSafety());
@@ -1377,6 +1384,13 @@ export async function startServer({
       });
     } catch (e) { resolve({ ok: false, error: String(e?.message || e) }); }
   }));
+  // ==== Royal-Sky (v1.1.0) — other programs, one approved step at a time ====
+  sky = createRoyalSky({
+    dataDir, emit: (type, data) => broadcast(type, data), signKey: skyKey, openUrl: (href) => launchOpen(openCommand("external", href)),
+    planTask: (o) => planSkyTask({ ...o, getRouterState, runners, checkHardware: (h) => hardware.check(store.getSafety(), { ...h, heavyActive: orchestrator.heavyActive() }) }),
+    ...royalSkyOptions,
+  });
+  const skyRoutes = createRoyalSkyRoutes({ sky, readBody, send, authOn: Boolean(token) });
   const linkBaseDir = (projectId) => {
     const pr = typeof projectId === "string" && projectId ? store.getProject(projectId) : null;
     if (projectId && !pr) throw Object.assign(new Error("unknown project"), { status: 404 });
@@ -2007,6 +2021,7 @@ export async function startServer({
         res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": PLUGIN_FRAME_CSP, "x-content-type-options": "nosniff", "cache-control": "no-store", "referrer-policy": "no-referrer", "cross-origin-resource-policy": "same-origin" });
         return res.end(frame);
       }
+      if (p.startsWith("/api/royal-sky") && await skyRoutes(req, res, url)) return; // v1.1.0 (SKY-04): after the same walls
       if ((p.startsWith("/api/v2/") || PRODUCTION_GATE_PATH.test(p) || METHODS_UPGRADE_PATH.test(p)) && await v2.handle(req, res, url))
         return; // v2.0: strictly after Host/Origin/Sec-Fetch-Site/token checks
       if (m === "GET" && p === "/api/about") { // v1.2.34 Settings › About: live package.json version + local runtime (no paths)
@@ -3674,7 +3689,7 @@ export async function startServer({
     } catch { /* best effort: v2.8.4 no render outlives the app */ }
     await Promise.race([jobRegistry.stopAll("shutdown"), new Promise((r) => setTimeout(r, 4000).unref?.())]); // v2.6.0: parked, resumed only by the user
     await Promise.race([media.close(), new Promise((r) => setTimeout(r, 4000).unref?.())]); // v2.11.0
-    hive.close();
+    hive.close(); sky.close();
     appActions.close();
     hygiene.stop(); // v2.4.3: storage hygiene never runs on shutdown (DAT-02)
     clearInterval(heartbeat); clearTimeout(resetTimer); if (updatePollTimer) { clearInterval(updatePollTimer); updatePollTimer = null; } unsubRuns(); scheduler.stop();

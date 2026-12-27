@@ -1,7 +1,7 @@
 //! Royal-Swarm Desktop Studio - frameless Tauri 2 shell around the local Node server.
 //!
 //! Owns: start-up and exit, every app window and its remembered place, the tray, native pickers and toasts, the child server.
-//! Does NOT own: Browser pages (native_browser.rs), mixer names (audio_branding.rs), any feature (server/ and web/).
+//! Does NOT own: Browser pages (native_browser.rs), Royal-Sky input (royal_sky.rs), mixer names (audio_branding.rs), any feature (server/ and web/).
 //! Data flow: run -> setup -> boot thread -> server -> update check -> cloaked main window -> reveal. UI -> command -> Win32.
 //! Partners: boot_progress.rs (steps of the bar), handoff.rs (old to new version), centered_resize.rs, splash.js, reveal.js, app.js.
 //! Rules: GPU-00 to GPU-05, STU-01, STU-02, STU-04, SET-01, SET-02, SET-04, DAT-02, BG-04, MNU-01.
@@ -38,6 +38,7 @@ mod boot_progress;
 mod centered_resize;
 mod handoff;
 mod native_browser;
+mod royal_sky;
 
 use boot_progress::{BootPath, BootStep};
 
@@ -1185,7 +1186,7 @@ fn log_path() -> PathBuf {
     std::env::temp_dir().join("royal-swarm-desktop-studio-server.log")
 }
 
-fn spawn_backend(node: &Path, entry: &Path, port: u16, token: &str) -> std::io::Result<Child> {
+fn spawn_backend(node: &Path, entry: &Path, port: u16, token: &str, sky_key: &str) -> std::io::Result<Child> {
     let root = entry.parent().and_then(|p| p.parent()).unwrap_or_else(|| Path::new("."));
     let log = std::fs::File::create(log_path()).ok();
     let mut cmd = Command::new(node);
@@ -1193,6 +1194,7 @@ fn spawn_backend(node: &Path, entry: &Path, port: u16, token: &str) -> std::io::
         .current_dir(root)
         .env("PORT", port.to_string())
         .env("HIVEMIND_ACCESS_TOKEN", token)
+        .env("HIVEMIND_SKY_KEY", sky_key) // v1.1.0 (SKY-03): signs Royal-Sky steps; the page never sees it
         .env("HIVEMIND_PARENT_PID", std::process::id().to_string())
         .stdin(Stdio::null());
     if let Ok(exe) = std::env::current_exe() {
@@ -2533,7 +2535,9 @@ fn start_backend(app: &AppHandle, node: &Path, entry: &Path, step: BootStep, pat
     let label = if step == BootStep::Launch { "Starting Queen Bee & CLI bridge..." } else { "Starting app..." };
     shell.step(step, path, 0.05, label);
     let limit = if legacy_import_source().is_some() { IMPORT_TIMEOUT } else { HEALTH_TIMEOUT };
-    match spawn_backend(node, entry, port, &token) {
+    let sky_key = random_token();
+    royal_sky::new_key(app, sky_key.clone());
+    match spawn_backend(node, entry, port, &token, &sky_key) {
         Ok(child) => {
             if let Ok(mut g) = shell.backend.lock() {
                 *g = Some(child);
@@ -3237,6 +3241,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(Shell::default())
         .manage(native_browser::NativeBrowser::default())
+        .manage(royal_sky::RoyalSky::default())
         .invoke_handler(tauri::generate_handler![
             splash_status,
             main_painted,
@@ -3276,7 +3281,14 @@ pub fn run() {
             native_browser::browser_native_view_source,
             native_browser::browser_native_adblock_stats,
             native_browser::browser_native_toggle_theater,
-            native_browser::browser_native_lens_zoom
+            native_browser::browser_native_lens_zoom,
+            royal_sky::detect_gpu_adapters,
+            royal_sky::sky_capture,
+            royal_sky::sky_observe,
+            royal_sky::sky_execute,
+            royal_sky::sky_stop,
+            royal_sky::sky_resume,
+            royal_sky::sky_guard
         ])
         .on_window_event(|window, event| {
             // v1.3.17: forward native Windows Explorer file drops to the frontend with exact local disk paths
@@ -3383,6 +3395,7 @@ pub fn run() {
     app.run(|handle, event| {
         if let RunEvent::Exit = event {
             handle.state::<Shell>().exiting.store(true, Ordering::SeqCst);
+            royal_sky::shutdown(handle);
             save_window_states(handle);
             kill_backend(handle);
             audio_branding::stop();

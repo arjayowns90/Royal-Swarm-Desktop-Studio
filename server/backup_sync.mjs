@@ -212,6 +212,7 @@ export const BACKUP_STORES = Object.freeze([
   "browser_data.json", "scheduled_tasks.json", "workflows.json", "workflow_runs.json",
   "rules.md", "mcp_servers.json", "adblock.json", "cli_watcher_state.json", "plugins.json",
   "media_store.json", // v2.11.0: Media Studio rows of a JSON-mode profile (SQLite profiles carry them in hivemind.db)
+  "royal_sky.json", // v1.1.0: Royal-Sky workflows and switches (never the mode)
 ]);
 const TEXT_STORES = new Set(["rules.md"]);
 /**

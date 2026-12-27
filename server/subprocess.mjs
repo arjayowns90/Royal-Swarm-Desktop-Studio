@@ -22,10 +22,11 @@ export function withZeroFlashEnv(env) {
   return out;
 }
 
-/** Copy of env without the server's per-launch API access token (any letter case): child processes never see it. */
+const OWN_SECRETS = Object.freeze(["HIVEMIND_ACCESS_TOKEN", "HIVEMIND_SKY_KEY"]);
+/** Copy of env without the server's per-launch API access token and Royal-Sky key (any letter case): child processes never see them. */
 export function stripAccessToken(env = process.env) {
   const out = { ...env };
-  for (const k of Object.keys(out)) if (k.toUpperCase() === "HIVEMIND_ACCESS_TOKEN") delete out[k];
+  for (const k of Object.keys(out)) if (OWN_SECRETS.includes(k.toUpperCase())) delete out[k];
   return out;
 }
 

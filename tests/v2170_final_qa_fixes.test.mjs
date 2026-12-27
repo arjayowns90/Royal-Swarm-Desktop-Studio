@@ -134,9 +134,9 @@ describe("items 1 to 4: top bar, council seats and slash menu at 1440 x 900 and 
       const tabs = [...document.querySelectorAll("#tabs .tab")]; const all = [...tabs, ...document.querySelectorAll(".tb-right > button, #winctl button")].filter((b) => b.getClientRects().length); const box = (e) => e.getBoundingClientRect(); const nav = box(document.querySelector("#tabs"));
       const over = [...document.querySelectorAll(".tb-drag")].filter((d) => tabs.some((t) => box(d).left < box(t).right - .5 && box(d).right > box(t).left + .5)).length;
       return { n: tabs.length, bad: all.map(hit).filter(Boolean), over, out: tabs.filter((t) => box(t).right > nav.right + .5 || box(t).left < nav.left - .5).map((t) => t.dataset.tab), edge: Math.max(...all.map((b) => box(b).right)) - innerWidth, small: Math.min(...all.map((b) => box(b).width)) }; })()`);
-    assert.equal(bar.n, 10); assert.deepEqual([bar.bad, bar.out, bar.over], [[], [], 0], size.id); assert.ok(bar.edge <= 0, `the last button ends ${bar.edge} px outside`); assert.ok(bar.small >= 22, `a button is only ${bar.small} px wide`);
-    // a real click on the middle of every tab opens that tab; Media is the last one
-    for (const tab of ["plan", "diffs", "media"]) {
+    assert.equal(bar.n, 11); assert.deepEqual([bar.bad, bar.out, bar.over], [[], [], 0], size.id); assert.ok(bar.edge <= 0, `the last button ends ${bar.edge} px outside`); assert.ok(bar.small >= 22, `a button is only ${bar.small} px wide`);
+    // a real click on the middle of every tab opens that tab; Royal-Sky is the last one
+    for (const tab of ["plan", "diffs", "media", "sky"]) {
       const at = await page.evaluate(`(() => { const r = document.querySelector('#tabs [data-tab="${tab}"]').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
       await page.evaluate(`(document.elementFromPoint(${at[0]}, ${at[1]}).dispatchEvent(new MouseEvent("click", { bubbles: true, clientX: ${at[0]}, clientY: ${at[1]} })), true)`);
       await until(`document.querySelector('#tabs [data-tab="${tab}"]').classList.contains("on")`);

@@ -52,6 +52,7 @@ The server never needs the shell: `npm start` runs it alone, and the tests start
 |---|---|
 | `lib.rs` | Boot order, windows, tray, pickers, starting and stopping the server |
 | `native_browser.rs` | Built-in Browser pages, docked inside the main window: tabs, downloads, ad blocking, agent steps (BRW-03) |
+| `royal_sky.rs`, `royal_sky_win.rs` | Royal-Sky: picture of the screen, blackout, double Esc, one signed step at a time (SKY-01 to SKY-03) |
 | `audio_branding.rs` | Our names and icon in the Windows Volume Mixer, driven by events (AUD-01, AUD-07) |
 | `handoff.rs`, `boot_progress.rs` | Update hand-over from old to new version, honest splash progress |
 | `centered_resize.rs` | Shift + drag: resizing the window around its centre |
@@ -76,6 +77,7 @@ The server never needs the shell: `npm start` runs it alone, and the tests start
 | Proof | `methods.mjs`, `method_architect.mjs`, `production_gate.mjs`, `proof_capture.mjs`, `motion_check.mjs`, `visual_critic.mjs` | Production contract, gate, proof pictures, independent review |
 | Media Studio | `media_routes.mjs`, `media_studio.mjs`, `media_store.mjs`, `media_prompt.mjs`, `media_ffmpeg.mjs`, `comfy_bridge.mjs`, `gpu_lease.mjs` | Storyboards, prompts, reel, ComfyUI on this PC, one owner of the GPU (MED-02, MED-06, MED-07) |
 | Media Studio tools | `media_import.mjs`, `ffmpeg_gpu_export.mjs`, `media_upscale.mjs`, `media_batch.mjs` | Import from a project or chat, export on the graphics card, Real-ESRGAN, picture batches (MED-02, MED-07, MED-09, MED-10) |
+| Royal-Sky | `royal_sky.mjs`, `royal_sky_dsl.mjs`, `royal_sky_safety.mjs`, `royal_sky_planner.mjs`, `royal_sky_routes.mjs` | Words to steps, risk of each step, approvals and signed tickets, workflows (SKY-03, SKY-04) |
 | Plan blocks and templates | `plan_templates.mjs` | Four-block plans with a filled "Must have"; HANDOFF.md, PLAN.md and burst_check.gd as new files only |
 | Paid generations | `media_spend.mjs`, `mcp_oauth.mjs`, `mcp_http_client.mjs`, `provider_higgsfield.mjs`, `paid_mcp.mjs` | Higgsfield sign-in, one click per paid run, no paid tools for bees (MED-01, MED-03 to MED-05) |
 | New and older projects | `project_wizard.mjs`, `methods_upgrade.mjs` | Guided Project Creator; adding a contract to an existing project |
@@ -95,6 +97,7 @@ The server never needs the shell: `npm start` runs it alone, and the tests start
 | Layout | `flex_dock.js`, `flex_tree.js`, `auto_hide.js`, `dock_density.js` | Dockable panels: drawing, pure layout model, tucked edges, room for content |
 | Chat | `render_utils.js`, `rich_chat.js`, `app_action_card.js`, `composer_memory.js`, `context_widget.js`, `side_preview.js` | Text to HTML, folds and cards, app action cards, unsent drafts, the Context meter with Fresh Start, the preview drawer |
 | Browser | `browser_panel.js`, `browser_tabs.js`, `airspace.js`, `native_view.js` | The panel, the pure tab rules, and when the native page must step aside for our own UI |
+| Royal-Sky | `royal_sky.js` | The cockpit: preview with numbers and reticle, approval cards, workflows, log (SKY-01) |
 | Studio | `studio_hive_view.js`, `studio_setup.js`, `studio_council_view.js`, `council_start.js`, `council_settings.js`, `hill_card.js`, `pivot_card.js`, `file_check_card.js` | Hive map and rooms, setup dialog, council, job cards, proof card, the card for files that are not in Git |
 | Project creator | `project_wizard.js`, `method_step.js` | The dialog, and its step where a production method is approved |
 | Settings | `settings_modal.js`, `v2_options_panel.js`, `extensions_panel.js`, `plugins_store.js` | The dialog and its pages |
@@ -170,6 +173,7 @@ works". Merging working code never opens the gate (MTH-08). A project without a 
 | A change reaches the screen | service → `state_store.mjs` saves the changed rows → live event → `app.js` → the panel redraws |
 | A setting is saved | `settings_modal.js` draft → settings route → `state_store.mjs` checks it → event → the look is applied |
 | You open a web page | `browser_panel.js` → native command → `native_browser.rs` checks the address → page. Page events come back with their tab |
+| Royal-Sky does a step | `royal_sky.js` → `royal_sky.mjs` plans and rates it → your click on Approve → signed ticket → `royal_sky.rs` checks window, rights and picture → input (SKY-03) |
 | A bee uses the Browser | bee's tool → `agent_browser.mjs` checks token and approval → `app.js` → a background tab (BRW-04, BRW-07, BRW-08) |
 | You talk to the Queen | `voice.js` → speech engine → text in the owning chat → reply → sentence by sentence to the speaker (CTX-01, AUD-09) |
 | An old chat is imported | log of another CLI → `chat_import.mjs` → messages in one thread. `live_sync.mjs` adds only new turns |
@@ -238,6 +242,7 @@ Every binding rule in [DESIGN_RULES.md](DESIGN_RULES.md) has an ID. Code and com
 | `MTH` | Production contract, proof and gate | `methods.mjs`, `production_gate.mjs` |
 | `ACT` | Queen Bee suggests an app change, only your click applies it | `app_actions.mjs`, `app_action_card.js` |
 | `MED` | Media Studio: paid clicks, one GPU owner, sealed sign-in, files | `media_studio.mjs`, `gpu_lease.mjs`, `media_spend.mjs`, `media_studio.js` |
+| `SKY` | Royal-Sky: no own window, secrets black, Dry-Run and approval, https links | `royal_sky.mjs`, `royal_sky_safety.mjs`, `royal_sky.rs`, `royal_sky.js` |
 | `HIL`, `PST` | Honey Climb and Ever-Buzz | `hill_climb.mjs`, `cycle_engine.mjs` |
 | `DAT`, `CTX` | Saved data, backups, privacy; words stay with their own chat | `state_store.mjs`, `app.js` |
 | `RMT`, `V2M` | Paired phone, shared projects, safe upgrades | `remote_gateway.mjs`, `v2_routes.mjs` |

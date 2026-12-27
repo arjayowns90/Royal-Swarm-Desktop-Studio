@@ -205,7 +205,7 @@ let safety = { ...DEFAULT_SAFETY };
 let storedAnthropicKey = null;
 let storedOpenAiKey = null; // v1.2.26 audit: only ever used to scrub worker output
 /** v1.2.26 audit: env credentials a child process inherits; a worker running `env` must not persist them. */
-const SECRET_ENV_NAMES = Object.freeze(["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "HIVEMIND_ACCESS_TOKEN"]);
+const SECRET_ENV_NAMES = Object.freeze(["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "HIVEMIND_ACCESS_TOKEN", "HIVEMIND_SKY_KEY"]);
 
 /** v2.8.4 (WRK-26): local image tokens. One of a running bee stays until it is revoked; of the ended ones the last 200 (late output is still scrubbed). */
 const liveImageTokens = new Set();

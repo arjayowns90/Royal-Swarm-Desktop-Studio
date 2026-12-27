@@ -43,7 +43,7 @@ const HALF_WRITTEN_RE = /\.tmp-[\w-]+$/;
 const TMP_STORES = Object.freeze([
   ...ROOT_FILES, ...CACHE_FILES, ...ROLLING_BACKUPS, "mcp_servers.json", "claude_bees_mcp.json", "machine_local.json", "scheduled_tasks.json",
   "workflows.json", "workflow_runs.json", "plugins.json", "adblock.json", "accounts.json", "machine_quotas.json", "sync_state.json",
-  "media_store.json", "peer_shares.json", "peer_sync.json", "remote_devices.json", "remote_web_push.json", "installer_preset.json",
+  "media_store.json", "royal_sky.json", "peer_shares.json", "peer_sync.json", "remote_devices.json", "remote_web_push.json", "installer_preset.json",
 ]);
 /** A write leftover of one of those files: "state.json.tmp-1234-ab12cd34", "usage_bars_cache.json.tmp-1234-mxknlxug-ab12cd". Never "personal.tmp-notes". */
 export const OWNED_TMP_RE = new RegExp(`^(?:${TMP_STORES.map((n) => n.replace(/[.]/g, "\\.")).join("|")})\\.tmp-\\d+-[0-9a-z]{6,12}(?:-[0-9a-f]{6})?$`);

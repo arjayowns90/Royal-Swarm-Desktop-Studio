@@ -25,7 +25,7 @@ const ROOT = path.join(import.meta.dirname, "..");
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 const NAME = "Royal-Swarm Desktop Studio";
 const REPO = "arjayowns90/Royal-Swarm-Desktop-Studio";
-const VERSION = "1.0.0";
+const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version; // every release after 1.0.0 keeps these checks
 const LICENSE = "GPL-3.0-only";
 const CLIENT_ID = "https://arjayowns90.github.io/Royal-Swarm-Desktop-Studio/oauth/higgsfield-client-metadata.json";
 
@@ -75,8 +75,8 @@ describe("v1.0.0: one brand", () => {
     assert.deepEqual([pkg.license, /^license = "([^"]+)"/m.exec(cargo)[1]], [LICENSE, LICENSE]);
     assert.deepEqual([pkg.name, /^name = "([^"]+)"/m.exec(cargo)[1]], ["royal-swarm-desktop-studio", "royal-swarm-desktop-studio"]);
     assert.deepEqual([conf.productName, PRODUCT_NAME, conf.identifier], [NAME, NAME, "com.arjayowns90.royalswarm.desktop"]);
-    assert.match(read("README.md"), /Version 1\.0\.0 \(RSDS\)/);
-    assert.deepEqual(read("CHANGELOG.md").match(/^## .*$/gm), ["## v1.0.0"]);
+    assert.ok(read("README.md").includes(`**Version ${VERSION} (RSDS)**`));
+    const releases = read("CHANGELOG.md").match(/^## .*$/gm); assert.deepEqual([releases[0], releases.at(-1)], [`## v${VERSION}`, "## v1.0.0"]);
   });
   test("LICENSE is the notice plus the complete GPLv3 text", () => {
     const text = read("LICENSE").replace(/\r\n/g, "\n");

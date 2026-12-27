@@ -49,6 +49,13 @@
     "allow-browser-native-view-source",
     "allow-browser-native-adblock-stats",
     "allow-browser-native-toggle-theater",
-    "allow-browser-native-lens-zoom"
+    "allow-browser-native-lens-zoom",
+    "allow-detect-gpu-adapters",
+    "allow-sky-capture",
+    "allow-sky-observe",
+    "allow-sky-execute",
+    "allow-sky-stop",
+    "allow-sky-resume",
+    "allow-sky-guard"
   ]
 }

@@ -206,7 +206,7 @@ test("native CLI update: runs `<exe> update` under the shared lock (no npm, no s
   const calls = [];
   const execImpl = async (file, args, opts) => {
     calls.push({ file, args: [...args], opts: { ...opts } });
-    if (args[0] === "update") { version = "1.1.0"; return { ok: true, stdout: "updated" }; }
+    if (args[0] === "update") { version = "1.9.0"; return { ok: true, stdout: "updated" }; }
     if (args.includes("--version") || args.includes("-v") || args.includes("version")) return { ok: true, stdout: `agy ${version}` };
     return { ok: true, stdout: "Usage: agy [options]\n  --model <m>\n" };
   };
@@ -218,7 +218,7 @@ test("native CLI update: runs `<exe> update` under the shared lock (no npm, no s
     await w.probeCli("agy", exe);
     const r = await w.updateCli("agy", { forceManual: true });
     assert.equal(r.method, "native"); assert.equal(r.channel, "native");
-    assert.equal(r.status, "updated"); assert.equal(r.ok, true); assert.equal(r.version, "1.1.0");
+    assert.equal(r.status, "updated"); assert.equal(r.ok, true); assert.equal(r.version, "1.9.0");
     const upd = calls.filter((c) => c.args[0] === "update");
     assert.equal(upd.length, 1);
     assert.equal(upd[0].file, exe);

@@ -69,7 +69,7 @@ export function applyPaneShape(el, width, height, opts) {
   return s;
 }
 /** Thresholds for the window-wide top bar (it is never as narrow as a pane). */
-export const TOPBAR_SHAPE = Object.freeze({ narrow: 1200, tight: 760 }); // below 1200 the ten tabs, nine icons and the window buttons do not fit next to each other with labels
+export const TOPBAR_SHAPE = Object.freeze({ narrow: 1240, tight: 760 }); // below 1240 the eleven tabs, nine icons and the window buttons do not fit next to each other with labels
 const shapeObserver = typeof ResizeObserver === "function"
   ? new ResizeObserver((entries) => {
     for (const e of entries) {

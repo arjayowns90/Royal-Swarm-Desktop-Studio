@@ -65,13 +65,14 @@ describe("parseDesignRules / validateDesignRules", () => {
     assert.deepEqual(D.validateDesignRules(p), { errors: [], manualCount: 1 });
   });
 
-  test("the real docs/DESIGN_RULES.md follows the contract: 16 mechanisms, unique ids, <= 5 MANUAL", () => {
+  test("the real docs/DESIGN_RULES.md follows the contract: 17 mechanisms, unique ids, <= 5 MANUAL", () => {
     const p = D.parseDesignRules(REAL_DOC);
-    assert.deepEqual(p.mechanisms.map((m) => m.name), ["Windows & GPU", "Menus & Overlays", "Background Commands", "Model Catalog", "CLI Plugins", "Audio", "Startup & Updates", "Settings", "Workers", "Hive Studio", "Production Methods", "Honey Climb", "Telemetry", "App Actions", "Media Studio", "Data & Isolation"]);
+    assert.deepEqual(p.mechanisms.map((m) => m.name), ["Windows & GPU", "Menus & Overlays", "Background Commands", "Model Catalog", "CLI Plugins", "Audio", "Startup & Updates", "Settings", "Workers", "Hive Studio", "Production Methods", "Honey Climb", "Telemetry", "App Actions", "Media Studio", "Royal-Sky", "Data & Isolation"]);
     const v = D.validateDesignRules(p);
     assert.deepEqual(v.errors, []);
     assert.ok(v.manualCount <= D.MANUAL_CAP);
     assert.ok(D.MECHANISM_KEYWORDS["App Actions"]?.length, "a bee working on the cards gets the ACT rules");
+    assert.deepEqual(D.matchRules(p, { text: "make the Royal-Sky reticle bigger" }).rules.map((r) => r.id), ["SKY-01", "SKY-02", "SKY-03", "SKY-04"], "a bee working on Royal-Sky gets the SKY rules");
     for (const r of p.rules) assert.ok(r.manual || D.GUARD_ID_RE.test(r.guard), `${r.id} guard id`);
   });
 

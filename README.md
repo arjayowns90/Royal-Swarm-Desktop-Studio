@@ -4,7 +4,7 @@
 
 A Windows desktop app that runs the AI coding CLIs you already use as one coordinated team, from your own computer.
 
-**Version 1.0.0 (RSDS)** · GPL-3.0
+**Version 1.1.0 (RSDS)** · GPL-3.0
 
 [Download](../../releases/latest) · [Tutorial](docs/TUTORIAL.md) · [FAQ](docs/FAQ.md) · [Changelog](CHANGELOG.md)
 
@@ -43,6 +43,15 @@ RSDS is the clean third-generation relaunch of the original multi-CLI studio eng
 - **Usage-aware protocols.** Weekly and 5-hour bars track each plan against its pace. Set a model to Burn, Normal or
   Save, and switch all work between Full Tilt, Normal, Wind Down and End Now, by hand or on a timer.
 
+### Royal-Sky: your other Windows programs, by voice or typing
+
+- **Say it, check it, approve it.** Royal-Sky clicks, types, scrolls and opens web pages for you. Short commands such as
+  "scroll down" or "click 11" need no AI; a free sentence becomes a list of steps from an AI you are signed in to.
+
+It starts in Dry-Run, where nothing is clicked, and later every step waits for your approval. Payments, sign-ins, passwords,
+Send and Delete are always asked one by one. If the screen changed, nothing is clicked, and `Esc` twice stops everything.
+Password fields and password managers are painted black before the picture of the screen exists.
+
 ### Workspace
 
 - **Bees panel in 4 bands.** Queen Bee, queued, active and finished bees, grouped by project, each with a live line
@@ -70,9 +79,14 @@ RSDS is the clean third-generation relaunch of the original multi-CLI studio eng
 
 Click any image to view full size. Every picture uses 100 % synthetic demo data.
 
+### New in v1.1 — Royal-Sky
+<table><tr>
+    <td width="60%"><img src="docs/screenshots/53-royal-sky.png" alt="Royal-Sky tab in Approve Each mode: an approval queue with a medium-risk and a high-risk step above a preview of an invented order program with numbered controls and a blacked-out password field"><br><sub><b>Royal-Sky:</b> The next step waits for your click, and the blue ring shows where it would land. "Send order" is marked High risk and is always asked alone. The password field is black.</sub></td>
+    <td width="40%" valign="top"><sub><b>Numbers on everything:</b> Show Numbers puts a number on each button and field, so "click 11" is enough.<br><br><b>Dry-Run first:</b> Every start and every Resume begins in Dry-Run. You see the steps and nothing happens.<br><br><b>Drift guard:</b> Right before a click, the place is compared with the picture you approved. If it changed, nothing is clicked.<br><br><b>Programs with administrator rights:</b> Windows does not let other programs control them, so Royal-Sky says so and stops.<br><br><b>Your graphics card by name:</b> The badge shows the card Windows reports, AMD, NVIDIA or Intel.</sub></td>
+</tr></table>
+
 ### New in v1.0 — Councils, Live Bees, Smart Routing & Media Studio v2
-<table>
-  <tr>
+<table><tr>
     <td width="50%"><img src="docs/screenshots/34-studio-council.png" alt="Finished High Council run in Studio with rounds 1, 2, 3 Pass A and 3 Pass B, three signed seats, the votes, and an agreed decision, evidence, roadmap and risks"><br><sub><b>Shared-Plan Co-Editing:</b> The models answer, criticize each other, write one plan together and sign the same text. You see every vote and every answer.</sub></td>
     <td width="50%"><img src="docs/screenshots/52-councils.png" alt="Options page Councils with the three presets Fast Action Council, High Council and Queen's Royal Council and the seats of each"><br><sub><b>Councils you can configure:</b> Choose the models, the effort and the rounds of FAC, HC and QRC. Nothing runs before you click start.</sub></td>
   </tr>
@@ -83,12 +97,10 @@ Click any image to view full size. Every picture uses 100 % synthetic demo data.
   <tr>
     <td width="50%"><img src="docs/screenshots/42-media-storyboard.png" alt="Media Studio storyboard with illustrated shots, their length and status, a picture batch bar and a box to ask Queen Bee for draft shots"><br><sub><b>Local Media Studio v2:</b> Plan a film shot by shot, import scenes from a project or a chat, and make picture batches on your own GPU.</sub></td>
     <td width="50%"><img src="docs/screenshots/46-media-connections.png" alt="Connections page with cards for Higgsfield credits, Kling units, ComfyUI on this PC, FFmpeg, picture upscaling and bee protection"><br><sub><b>Kling, Higgsfield and ComfyUI:</b> A tool gets its buttons only after its check passed. A paid run always needs your own click.</sub></td>
-  </tr>
-</table>
+</tr></table>
 
 ### Fresh Start, Stuck Card, Motion Check & Blind Review
-<table>
-  <tr>
+<table><tr>
     <td width="50%"><img src="docs/screenshots/47-fresh-start.png" alt="Fresh Start dialog with an editable note in four sections, Done, Left, Decided and Why, and Open, and the buttons Cancel and Apply"><br><sub><b>Fresh Start:</b> When a chat gets long, go on in the same chat from a short note. You read and edit the note first, and the old messages are archived before anything is replaced.</sub></td>
     <td width="50%"><img src="docs/screenshots/48-stuck-card.png" alt="Chat with a stuck card that names the task and its error and offers Fresh-Eyes Investigator, Ask a Council, Try a Different Approach and Leave It"><br><sub><b>Stuck card:</b> When Studio work fails again in the same way, Royal-Swarm stops and asks. Nothing starts until you click one of the four buttons.</sub></td>
   </tr>
@@ -99,44 +111,36 @@ Click any image to view full size. Every picture uses 100 % synthetic demo data.
   <tr>
     <td width="50%"><img src="docs/screenshots/51-blind-review-setup.png" alt="Studio Setup with four switches, Blind Review turned on"><br><sub><b>Its switch:</b> Blind Review is off by default. Turn it on per project in Studio Setup. It works in the Isolated workspace.</sub></td>
     <td width="50%" valign="top"><sub><b>Files to leave alone:</b> A Lead can name files that a bee must not touch. In the Isolated workspace such a change is not taken over. In the Checkpointed workspace you get a warning, and nothing is put back.<br><br><b>Clear reports:</b> Every bee ends with what changed, its proof and what is still open. Royal-Swarm fills in the changed files itself.<br><br><b>Claude Sonnet 5.6:</b> The new default for the Scout, the Coordinator and light tasks on Claude Code, with room for 1,000,000 tokens. It needs Claude Code 2.1.358 or newer. Sonnet 5.5 stays in the list.</sub></td>
-  </tr>
-</table>
+</tr></table>
 
 ### Media Studio
-<table>
-  <tr>
+<table><tr>
     <td width="50%"><img src="docs/screenshots/43-media-shot.png" alt="One shot with its finished prompt and the ways to send it on top, the start frame with a motion sketch and a take below on the left, and the camera, lens, light and mood controls on the right"><br><sub><b>Shot page:</b> The prompt and every way to send it stand on top. Draw arrows, boxes and notes on a frame. The marks become words in the prompt, and your picture stays as it is.</sub></td>
     <td width="50%"><img src="docs/screenshots/44-media-bible.png" alt="Bible page with two characters and two color palettes, one of each locked"><br><sub><b>Bible:</b> Describe a character or a palette once, lock it, and use it in every shot.</sub></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/45-media-reel.png" alt="Reel page with trimmed clips, draft voice lines, export settings and two finished clips"><br><sub><b>Reel:</b> Trim and join clips, add music and a draft voice, and export with the FFmpeg on your PC. The graphics card is not used.</sub></td>
     <td width="50%" valign="top"><sub><b>Three ways to make a picture or clip:</b><br><br><b>By hand:</b> Open Kling or Higgsfield in the built-in Browser with the prompt copied and the frames ready in a folder, then import the result.<br><br><b>On your PC:</b> Send a shot to your own ComfyUI. Only one GPU job runs at a time. Video workflows are experimental.<br><br><b>With credits:</b> Sign in to Higgsfield and confirm one run at a time. A run without a clear answer is never sent again.<br><br>Finished clips stay on your PC and are not part of a Royal-Swarm backup. Reference pictures are.</sub></td>
-  </tr>
-</table>
+</tr></table>
 
 ### Self-Aware Queen & 1-Click Chat Control
-<table>
-  <tr>
+<table><tr>
     <td width="50%"><img src="docs/screenshots/41-app-action-card.png" alt="Chat with Queen Bee showing an action card that raises the Wave 0 proof budget with Dismiss and Apply buttons, and above it a finished spellcheck change with an Undo button"><br><sub><b>Ask in chat, confirm with 1 click:</b> Queen Bee suggests the change, the card shows the old and new value, and nothing changes until you click <b>Apply</b>. Most changes have <b>Undo</b>.</sub></td>
     <td width="50%" valign="top"><sub><b>Self-Aware Queen:</b> Queen Bee can look up the app's current settings and answer questions about them. Keys show only as set or not set.<br><br><b>Raise a proof limit in place:</b> Used launches, gates and approvals stay as they are.<br><br><b>Live quota for every subscription:</b> Limits refresh for all signed-in plans, plan upgrades are picked up, and Codex Pro works with its weekly-only limit.</sub></td>
-  </tr>
-</table>
+</tr></table>
 
 ### Production Methods, Proof Gates & Model Matching
-<table>
-  <tr>
+<table><tr>
     <td width="50%"><img src="docs/screenshots/39-method-step.png" alt="Guided Project Creator on Step 4 Method showing two compared production methods (Recommended vs Challenged Risk), Wave 0 Proof Gate summary, built-in exceptions, and Approve and Lock Method"><br><sub><b>Discover &amp; challenge methods first:</b> Step 4 compares at least two distinct method families with real asset math, challenges whether tests could false-pass, and locks approval to your concept art.</sub></td>
     <td width="50%"><img src="docs/screenshots/40-proof-gate-pivot.png" alt="Wave 0 Proof Gate and Pivot Card in Chat showing Wax Seal Passed beside Proof Seal Method Pivot, three captured game proof frames, active exceptions, Merge Systems Code Only, and Switch Method buttons"><br><sub><b>Prove the hardest case before scaling:</b> Independent visual critic + real captures gate scaling. Keep good systems code via separate Merge while switching methods with one click.</sub></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/37-studio-specialty.png" alt="Hive Studio Setup with the UI and HUD department open, showing its Specialty set to UI and UX, the automatic Claude Lead on Opus 5.6 and a suggested Codex Lead with its own quota"><br><sub><b>Department specialties:</b> Each department tries the models that suit its work first. Models on SAVE or out of quota are skipped, and a Lead you pick always wins.</sub></td>
     <td width="50%"><img src="docs/screenshots/38-model-matching.png" alt="Options page Routing and Queen Speed with two switches: Specialty first, fall back to quota order, and Match the Claude model to the difficulty"><br><sub><b>Match models to the work:</b> Sonnet 5.6 for light reading, Opus 5.5 for routine work, Opus 5.6 for hard work and every retry. Both switches can be turned off.</sub></td>
-  </tr>
-</table>
+</tr></table>
 
 ### Guided Project Creator & Hive Studio
-<table>
-  <tr>
+<table><tr>
     <td width="50%"><img src="docs/screenshots/35-guided-creator-concept-art.png" alt="Guided Project Creator on the concept art step for a synthetic game, showing three generated pictures with Approve, Reroll, Tweak and Upload Image buttons"><br><sub><b>Approve the look first:</b> Three concept pictures per project, made by Gemini or uploaded by you, with <b>Yeah</b>, <b>Reroll</b> and <b>Tweak</b>.</sub></td>
     <td width="50%"><img src="docs/screenshots/36-guided-creator-launch.png" alt="Guided Project Creator summary showing the new project folder, a three-wave plan, approved pictures and eight Studio departments with their folders"><br><sub><b>Ready to launch:</b> Folder, design bible, wave plan, first local commit and mapped Studio departments. No AI starts until you ask.</sub></td>
   </tr>
@@ -146,20 +150,16 @@ Click any image to view full size. Every picture uses 100 % synthetic demo data.
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/33-studio-setup.png" alt="Hive Studio Setup modal showing Game Dev, Web App, Desktop App and Blank presets, workspace isolation mode, opt-in Honey Climb and Ever-Buzz switches, and editable department owned folders"><br><sub><b>Studio Setup:</b> Presets, unlimited customizable departments, owned-folder routing, and opt-in <b>Honey Climb</b> &amp; <b>Ever-Buzz</b> switches.</sub></td>
-  </tr>
-</table>
+</tr></table>
 
 ### Plugins & Skills Store and CLI & Model Updates
-<table>
-  <tr>
+<table><tr>
     <td width="50%"><img src="docs/screenshots/13-plugins-skills-store.png" alt="Unified Plugins & Skills Store merging Claude Code, Antigravity, Codex and Royal-Swarm plugins, skills, connectors, themes and bridges into one searchable storefront"><br><sub><b>Plugins &amp; Skills Store:</b> Browse &amp; Installed tabs, Claude / Antigravity / Codex filters, reviewed shelves, and one-click skill sharing.</sub></td>
     <td width="50%"><img src="docs/screenshots/14-cli-model-updates.png" alt="CLI & Model Updates screen showing installed Claude Code, Codex and Antigravity CLIs, live lock states, Opus 5.6 model catalog and automatic update switches"><br><sub><b>CLI &amp; Model Updates:</b> Official CLI updates, live model discovery (Opus 5.6), and independent auto-refresh toggles.</sub></td>
-  </tr>
-</table>
+</tr></table>
 
 ### Workspace, Orchestration & Stage Tabs
-<table>
-  <tr>
+<table><tr>
     <td width="50%"><img src="docs/screenshots/11-first-time-setup.png" alt="First-Time Setup welcome screen: detected AI tools on the right, and a Smart Default card on the left that picks Fable 5.2 as Queen Bee with Claude Code, Codex and Google Claude as workers"><br><sub><b>First-Time Setup:</b> Auto-detected AI CLIs and one-click Smart Default routing.</sub></td>
     <td width="50%"><img src="docs/screenshots/08-plan-and-browser.png" alt="Plan checklist for planned.md next to the built-in Browser panel"><br><sub><b>Plan &amp; Built-In Browser:</b> Live <code>planned.md</code> checklist side by side with the native signed-in Browser.</sub></td>
   </tr>
@@ -177,12 +177,10 @@ Click any image to view full size. Every picture uses 100 % synthetic demo data.
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/05-chat-import-modal.png" alt="Import chats window listing Claude Code, Codex and Antigravity chats"><br><sub><b>Chat Import:</b> One-click import and sync from Claude Code, Codex and Antigravity.</sub></td>
-  </tr>
-</table>
+</tr></table>
 
 ### Layouts, Appearance & Customization
-<table>
-  <tr>
+<table><tr>
     <td width="50%"><img src="docs/screenshots/02-minimal-usage-narrow.png" alt="Minimal Live Usage mode with hover pace tooltip and compact narrow right sidebar"><br><sub><b>Minimal Usage &amp; Narrow Rail:</b> Compact usage bars with instant pace hover tooltips.</sub></td>
     <td width="50%"><img src="docs/screenshots/03-horizontal-dock-custom.png" alt="Custom layout with System Metrics and Live Usage as strips along the top and Protocol and Wave along the bottom"><br><sub><b>Custom Edge Docking:</b> Drag any panel into horizontal strips, splits, or pop-out windows.</sub></td>
   </tr>
@@ -193,12 +191,10 @@ Click any image to view full size. Every picture uses 100 % synthetic demo data.
   <tr>
     <td width="50%"><img src="docs/screenshots/09-background-settings.png" alt="Options showing the Global background page with the Image animation menu and the Pan speed slider, next to the Left Side Panel, Right Side Panel and Main Chat background pages"><br><sub><b>Background Controls:</b> Image animation, pan speed, dimness, and zone selectors.</sub></td>
     <td width="50%"><img src="docs/screenshots/28-ai-head-settings.png" alt="AI Head settings for the optional 3D/2D honeycomb AI head chat backdrop"><br><sub><b>Honeycomb AI Head:</b> Optional reactive 3D/2D AI head backdrop behind the chat.</sub></td>
-  </tr>
-</table>
+</tr></table>
 
 ### Routing, Tools, Safety, Storage & Companion Settings
-<table>
-  <tr>
+<table><tr>
     <td width="50%"><img src="docs/screenshots/27-rules-editor.png" alt="Global and project Rules editor with one-click import from Claude, Codex and Antigravity"><br><sub><b>User &amp; Project Rules:</b> Edit global rules and import existing rules from your other CLIs.</sub></td>
     <td width="50%"><img src="docs/screenshots/26-workflows.png" alt="Saved Workflows settings page for reusable multi-step prompts"><br><sub><b>Saved Workflows:</b> Reusable prompt workflows and templates.</sub></td>
   </tr>
@@ -220,8 +216,7 @@ Click any image to view full size. Every picture uses 100 % synthetic demo data.
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/01-main-workspace.png" alt="Full Royal-Swarm Desktop Studio main workspace showing chats, Queen Bee, live usage, model controls and bees"><br><sub><b>Main Workspace:</b> Everything coordinated in one single GPU-safe desktop window.</sub></td>
-  </tr>
-</table>
+</tr></table>
 
 <sub>All screenshots use 100 % synthetic demo data and pass an automated DOM privacy scan. Regenerate with <code>npm run docs:screenshots</code> and <code>node scripts/v250_gallery_screenshots.mjs</code>.</sub>
 
@@ -289,6 +284,8 @@ Add `/low`, `/med`, `/high` or `/extra` to set the effort, `[context: path]` to 
   optional official API-key mode.
 - **Local only.** The server listens on `127.0.0.1`, refuses requests whose `Host` header is not a loopback address,
   and requires an access token that changes on every launch. Worker and terminal processes never receive that token.
+- **Royal-Sky.** The picture of your screen stays in memory and is never saved or sent. For a free sentence, your AI gets
+  the sentence, the title of the window and the names of its controls. Direct commands send nothing.
 - **Encrypted secrets.** API keys are encrypted with Windows DPAPI, and MCP secrets are shown as `••••`.
 - **No telemetry.** There are no analytics or crash reports. Besides your CLIs, the app only contacts Anthropic's and
   OpenAI's usage endpoints for live usage readings (with your existing sign-in), GitHub Releases for update checks (on
@@ -304,7 +301,7 @@ around third-party wrappers. You are responsible for following each AI vendor's 
 - [Tutorial](docs/TUTORIAL.md): a full walkthrough of setup and every feature.
 - [FAQ](docs/FAQ.md): account safety, SmartScreen, privacy and security, hardware guards and chat import.
 - [Changelog](CHANGELOG.md): what changed in each release.
-- [Third-party licenses](THIRD_PARTY_LICENSES.md): Tauri and Rust crates, WebView2, the word lists and the vendor CLI notice.
+- [Third-party licenses](THIRD_PARTY_LICENSES.md): Tauri and Rust crates, WebView2, the word lists, the SkyStrike notice and the vendor CLI notice.
 
 ## License
 

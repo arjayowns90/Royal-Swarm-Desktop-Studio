@@ -33,7 +33,7 @@ const openStacks = (tree) => { let k = 0; const walk = (n, root) => { if (!root 
 
 describe("R2-D. model drag + sidebar tree + flex dock: corrupted layouts recover, hostile sidebar data never throws, drag order never loses ids, blur cancels a dock drag", () => {
   // ------------------------------------------------------------------ flex_tree: saved layout recovery
-  test("300 random corrupted layout blobs never throw at boot and always yield a valid, visible layout", () => {
+  test("600 random corrupted layout blobs never throw at boot and always yield a valid, visible layout", () => {
     const rnd = prng(2026);
     const pick = (a) => a[Math.floor(rnd() * a.length)];
     const junk = () => pick([null, 0, -1, NaN, 1e308, "", "x", "__proto__", [], {}, true, [1, 2], { type: "tabs" }, "chat", "projects"]);
@@ -51,7 +51,7 @@ describe("R2-D. model drag + sidebar tree + flex dock: corrupted layouts recover
     // corruption: every leaf of a (possibly valid) tree docked closed, as a hand-edited / half-written save can leave it
     const dockAll = (n) => { if (n && typeof n === "object" && !Array.isArray(n)) { if (n.type === "tabs") { n.closed = true; delete n.back; delete n.px; if (Array.isArray(n.panels)) n.active = n.panels[0]; } else if (Array.isArray(n.children)) { n.sizes = n.children.map(() => 50); delete n.closed; n.children.forEach(dockAll); } } return n; };
     let customKept = 0; let repaired = 0;
-    for (let i = 0; i < 300; i++) {
+    for (let i = 0; i < 600; i++) {
       const name = rnd() < 0.6 ? pick(["Mine", "Minimalist Gen 1", "Coding Focus"]) : pick(PROTO_NAMES);
       pool = [...F.PANEL_IDS, "projects", "chat:t1", "chat:t2"].sort(() => rnd() - 0.5);
       let blob = { version: pick([1, 2, 3, 4, "4", null, junk()]), locked: junk(), active: rnd() < 0.7 ? name : junk(), profiles: rnd() < 0.1 ? junk() : { [name]: rnd() < 0.3 ? dockAll(node(0)) : node(0), [pick(PROTO_NAMES)]: node(0) }, aspectProfiles: rnd() < 0.2 ? junk() : { standard_16_9: name, [pick(["__proto__", "x"])]: name }, profileOpts: { [name]: { gap: junk(), snapPct: junk(), minSizes: junk() } } };

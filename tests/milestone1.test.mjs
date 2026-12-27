@@ -1525,7 +1525,7 @@ describe("privacy", () => {
     { why: "macOS user home path", re: /\/Users\/(?!<|\$|Shared\b)[A-Za-z0-9]/ },
     { why: "Linux home path", re: /\/home\/(?!user\b|<|\$)[a-z0-9]+\//i },
     { why: "absolute path on a private (non-system) drive", re: /\b[D-Z]:[\\/]+[A-Za-z0-9]/ },
-    { why: "GitHub owner other than the your-org placeholder", re: /github\.com[/:](?!your-org\/|k2-fsa\/sherpa-onnx\/releases\/|xinntao\/Real-ESRGAN\/releases\/)[A-Za-z0-9-]+/i }, // v1.2.34: public sherpa-onnx model releases; v2.16.0: the public upscaler release
+    { why: "GitHub owner other than the your-org placeholder", re: /github\.com[/:](?!your-org\/|k2-fsa\/sherpa-onnx\/releases\/|xinntao\/Real-ESRGAN\/releases\/|(?:Gerbzz\/SkyStrike|saadkamal\/opensky|walidboulanouar\/freefall|colonelpanic8\/freefall|GeekLuffy\/ZeroDrag|cjpais\/Handy|cjpais\/transcribe-rs|algesten\/str0m|pykeio\/earshot|thewh1teagle\/kokoro-onnx)\))[A-Za-z0-9-]+/i }, // v1.2.34: public sherpa-onnx model releases; v2.16.0: the public upscaler release; v1.1.0: the credited public projects in THIRD_PARTY_LICENSES.md, exact links only
     { why: "personal e-mail address", re: /[A-Za-z0-9._%+-]+@(?:gmail|googlemail|outlook|hotmail|live|yahoo|icloud|proton|protonmail|aol)\.[a-z]{2,}/i },
   ];
   const dynamicTerms = () => {

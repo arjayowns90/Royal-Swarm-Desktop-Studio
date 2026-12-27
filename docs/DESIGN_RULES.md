@@ -200,7 +200,8 @@ host DOM. The native Browser page is a child window, so anything that must sit a
 ## Mechanism: Background Commands
 
 Every background child process must start without a console window (no `conhost.exe` flash on Windows 10/11) and
-must never inherit the server's per-launch `HIVEMIND_ACCESS_TOKEN`.
+must never inherit the server's per-launch `HIVEMIND_ACCESS_TOKEN` or its
+Royal-Sky signing key `HIVEMIND_SKY_KEY`.
 
 ### BG-01: Node child processes never show a console
 - Applies-To: server/**
@@ -211,7 +212,7 @@ must never inherit the server's per-launch `HIVEMIND_ACCESS_TOKEN`.
 ### BG-02: Wrappers force hidden windows and strip the token
 - Applies-To: server/subprocess.mjs, server/runners.mjs
 - Guard: background_commands:wrappers-hide-and-strip
-- Rule: `spawnHidden()` / `execHidden()` always pass `windowsHide: true` and an env without `HIVEMIND_ACCESS_TOKEN` (any letter case), and bee runs build their env with `stripAccessToken()`.
+- Rule: `spawnHidden()` / `execHidden()` always pass `windowsHide: true` and an env without `HIVEMIND_ACCESS_TOKEN` and `HIVEMIND_SKY_KEY` (any letter case), and bee runs build their env with `stripAccessToken()`.
 - Safe-Wrapper: `stripAccessToken()` + `withZeroFlashEnv()` in `server/subprocess.mjs`
 
 ### BG-03: PowerShell runs hidden with no profile
@@ -1044,6 +1045,36 @@ click. Money, the graphics card and the user's sign-in are the three things this
 - Guard: media:kling-click-grok-locked
 - Rule: Kling follows MED-01 through the same spend gate: `client.submit()` inside `submit()` is the only paid call, it needs the approval of one click (without one the answer is 403), the approval is used up and the run is saved before the request leaves, nothing waits in between, and it is sent once. The approval is bound to the API key too, so another key voids it. Our run id travels as `external_task_id`: a run whose answer was lost, by a timeout, a server error or a restart, is `unknown`, never "not started", and is looked up under that id with a read-only question (a task without our id is never taken for ours) or closed by the user; while one is unclear, no second one starts. Only a refusal that is certain (`NEVER_STARTED`: bad key, no units, not allowed, content, too many requests, and no 5xx) ends as `failed` with "The generation was not started." Signing out of Higgsfield leaves Kling's runs alone. The price is said in Kling units from the dated price list in the file, and the dollar figure is called approximate and dependent on the plan. What Kling cannot do (length, format, picture type) is an error before the click, never a quiet change. The key is `klingApiKey` in the encrypted key store: tried with a read-only question before it is saved, given to the output scrubber, never in a log, a backup, an answer to the window or the repository. Every `kling/*` route answers 403 to a bee token and to a server without the desktop sign-on; Kling's tool servers count as paid (MED-05). Without a key the website handoff stays as it is. Grok Build has `readOnly: null` until a live test on Windows proves a switch that blocks writes: it is no council seat, is greyed out there with "no verified read-only mode", and gets no read-only task, but it works as a normal bee. Its prompt goes through a private file (`--prompt-file`), it gets no MCP tool, and Royal-Swarm never fetches or runs its installer: a missing Grok is a line of text with the address.
 - Safe-Wrapper: `createKlingStudio()` in `server/provider_kling.mjs` + `createSpendGate()` in `server/media_spend.mjs` + `makeSpec()` in `server/extra_clis.mjs`
+
+## Mechanism: Royal-Sky
+
+Royal-Sky lets a person drive other Windows programs by typing or speaking. It can click and type anywhere, so its walls
+matter more than its speed. The path of every step is: words, plan, risk check, card, click on Approve, signed ticket,
+native check, input. Nothing may skip a part of that path.
+
+### SKY-01: Royal-Sky has no window of its own
+- Applies-To: src-tauri/src/royal_sky.rs, src-tauri/src/royal_sky_win.rs, src-tauri/src/lib.rs, web/royal_sky.js, web/styles.css
+- Guard: royal_sky:no-overlay-window
+- Rule: The numbers, the reticle, the black areas and the cards are drawn by `web/royal_sky.js` inside its panel, over a still picture (GPU-00 / GPU-01). The native half never creates, clips, layers or re-styles a window: no `CreateWindow*`, `RegisterClass*`, `UpdateLayeredWindow` / `UpdateLayeredWindowIndirect` (banned in all of `src-tauri/src`), `SetWindowRgn`, `SetWindowLong*`, `SetParent`, DirectComposition device or second Tauri window, and no Picture-in-Picture in the page. The double-Esc listener is two low-level hooks on a thread with a message queue and no window. `SelfHidden`, `Guard`, `Hook` and `Driving` give back in `Drop` what they took, so a failed step leaves no hook, no thread and no capture setting behind. `WDA_EXCLUDEFROMCAPTURE` is set on our own window only while a picture is taken. The cockpit uses no `backdrop-filter` and no `will-change` (GPU-09).
+- Safe-Wrapper: `SelfHidden::new()` + `Guard::start()` in `src-tauri/src/royal_sky_win.rs` + `createRoyalSky()` in `web/royal_sky.js`
+
+### SKY-02: Secrets are black before a picture exists
+- Applies-To: src-tauri/src/royal_sky.rs, src-tauri/src/royal_sky_win.rs, server/royal_sky.mjs, server/royal_sky_planner.mjs
+- Guard: royal_sky:blackout-before-encode
+- Rule: `capture()` is the only place that turns screen pixels into a picture. It looks for password fields before and after the grab, starts again when a window moved in between, paints every find `#000000` into the raw pixels with `Frame::blackout()`, and only then calls `to_rgb()` / `encode_png()` or keeps the frame. Password fields get a margin of 4 pixels. Windows of password managers are black as a whole, and so is every window that UI Automation could not read in time (`not_checked`): unknown counts as secret. A black place is never clicked (`check_drift()`). Pictures stay in memory: never on disk, never in a log, never sent to a model. The planning AI gets the window title and the names of the controls, no picture.
+- Safe-Wrapper: `capture()` + `blackouts()` in `src-tauri/src/royal_sky_win.rs` + `Frame::blackout()` in `src-tauri/src/royal_sky.rs`
+
+### SKY-03: Dry-Run first, and a person approves
+- Applies-To: server/royal_sky.mjs, server/royal_sky_safety.mjs, server/royal_sky_dsl.mjs, server/royal_sky_routes.mjs, server/index.mjs, src-tauri/src/royal_sky.rs, src-tauri/src/royal_sky_win.rs, web/royal_sky.js
+- Guard: royal_sky:dry-run-and-lock
+- Rule: There are two modes, `dry_run` and `approve_each`, and none without approval. The mode is never saved: every start and every Resume begins in Dry-Run, where nothing is clicked or typed. `classifyAction()` rates what it does not know as risky. A `high` or `critical` step (payment, sign-in, password field, command line, system tool, unknown program, Send, Delete, dangerous shortcut) has `lock: true`: it is approved alone, by mouse, and neither "approve the rest" nor F8 nor `next()` can take it along. An approval names what the card showed (`sig`), so a changed screen asks again. The server then signs exactly one ticket (HMAC-SHA256 with the key of this launch, valid 20 seconds, used once, void after a stop) in `issue()`. `sky_execute()` accepts nothing else, starts no step without a working double Esc, and `execute()` checks the window, its place, its rights (`verify_uipi_target()`) and the drift of the picture before the first input. `send()` looks at the stop flag before each batch. The key `HIVEMIND_SKY_KEY` is read once, deleted from the environment and stripped from every child process (BG-02). Bee tokens and the phone gateway never reach these routes. END NOW stops Royal-Sky too.
+- Safe-Wrapper: `SafetyGate.decide()` in `server/royal_sky_safety.mjs` + `issue()` in `server/royal_sky.mjs` + `open_ticket()` in `src-tauri/src/royal_sky.rs`
+
+### SKY-04: Links are https and public, and no new port opens
+- Applies-To: server/royal_sky.mjs, server/royal_sky_dsl.mjs, server/royal_sky_safety.mjs, server/royal_sky_planner.mjs, server/royal_sky_routes.mjs, server/index.mjs, src-tauri/src/royal_sky.rs, src-tauri/src/royal_sky_win.rs
+- Guard: royal_sky:https-only-no-port
+- Rule: `open_url` takes only `https://` links with a public DNS name: no other scheme, login, own port, IP address, local or internal name. `resolveOpenUrl()` looks the name up right before opening and refuses one that points into this PC or network. `issue()` is the only place that opens a link, and only the checked one. Royal-Sky adds `/api/royal-sky/*` to the existing `127.0.0.1` server behind its launch token; a change needs the token in the `X-Hivemind-Token` header. No Royal-Sky file, on either side, listens on a port, connects anywhere or starts a program.
+- Safe-Wrapper: `validateOpenUrl()` + `resolveOpenUrl()` in `server/royal_sky_safety.mjs` + `createRoyalSkyRoutes()` in `server/royal_sky_routes.mjs`
 
 ## Mechanism: Data & Isolation
 

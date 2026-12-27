@@ -1,0 +1,196 @@
+// Royal-Sky cockpit (v1.1.0, docs/DESIGN_RULES.md SKY-01 to SKY-04). Loaded by web/app.js the first time the panel is shown.
+//
+// Owns: the picture with its marks, the command box, the approval cards, workflows and the log.
+// Does NOT own: any decision. The server classifies and signs, the desktop shell checks and clicks. This page only passes
+// a signed step on, and shows what came back. Every mark is an element of this page: no other window is ever opened.
+const RISK = Object.freeze({ safe_read: "Safe", low: "Low risk", medium: "Medium risk", high: "High risk", critical: "Critical" });
+const STATE = Object.freeze({ pending: "Waiting for you", preview: "Dry-Run", approved: "Approved", running: "Working", done: "Done", failed: "Did not work", rejected: "Rejected", cancelled: "Not done", blocked: "Blocked" });
+const CHIPS = Object.freeze(["Scroll down", "Scroll up", "Show numbers", "Undo", "Next tab", "Zoom in", "Press enter", "Capture screen"]);
+const BLACKOUT = Object.freeze({ password_manager: "Password manager or sign-in window", password_field: "Password field", not_checked: "This window could not be checked for password fields" });
+/** An older picture is taken again before a command is planned on it. */
+const PICTURE_MAX_AGE_MS = 15_000;
+const ESC_MS = 400;
+const pct = (v, of) => `${Math.round((v / of) * 1e4) / 100}%`;
+/** "AMD Radeon RX 6950 XT · DirectML / Vulkan / CPU" of the best real card. */
+export function gpuText(list) { const a = (list || []).find((x) => !x.software) || (list || [])[0]; return a ? `${a.name} · ${a.backend}` : ""; }
+/** Style of a mark over the picture, in percent of the captured screen, so it fits at every size of the panel. */
+export function markStyle([l, t, r, b], { width, height }) { const x0 = Math.max(0, l); const y0 = Math.max(0, t); return `left:${pct(x0, width)};top:${pct(y0, height)};width:${pct(Math.min(width, r) - x0, width)};height:${pct(Math.min(height, b) - y0, height)}`; }
+
+export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, shell = null, voice = null, now = () => Date.now(), pause = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  const base = "/api/royal-sky"; let S = null; let shown = false; let shot = null; let gpu = ""; let busy = ""; let editing = null; let heldKey = false; let guardOn = false; let escAt = 0; let seenStop = 0; let aim = null; let loadError = "";
+  const wf = { open: false, form: null, run: null }; const html = new Map(); let loading = null; let again = false;
+  root.classList.add("sky");
+  root.innerHTML = `<div class="sky-bar" data-sky="bar"></div><div class="sky-body"><div class="sky-main"><div data-sky="notice"></div><div data-sky="stage"></div><form class="sky-ask" data-sky-form><button type="button" class="sky-orb" data-sky-act="talk" aria-label="Talk" data-tip="Click, or hold Right Ctrl, and talk"><svg><use href="#i-mic"/></svg></button><textarea rows="1" maxlength="4000" data-sky-input aria-label="Command" placeholder="Say or type what to do, for example: scroll down"></textarea><button type="submit" class="btn primary" data-sky-send>Go</button></form><div class="sky-chips">${CHIPS.map((c) => `<button type="button" class="pill-btn" data-sky-say="${esc(c)}">${esc(c)}</button>`).join("")}</div></div><div class="sky-side"><div data-sky="queue"></div><div data-sky="flows"></div><div data-sky="log"></div></div></div>`;
+  const part = (n) => root.querySelector(`[data-sky="${n}"]`); const input = root.querySelector("[data-sky-input]"); const orb = root.querySelector(".sky-orb");
+  const step = () => S?.plan?.steps.find((s) => s.id === S.plan.currentId) || null;
+
+  // ==== Drawing ====
+  /** Draws one part, only when it really changed, so a click or a text field is never pulled away. */
+  function put(name, markup) {
+    if (html.get(name) === markup) return; html.set(name, markup); const el = part(name); const a = document.activeElement;
+    const back = el.contains(a) && (a.dataset.skyKey || a.dataset.skyAct) ? [a.dataset.skyKey ? `[data-sky-key="${CSS.escape(a.dataset.skyKey)}"]` : `[data-sky-act="${CSS.escape(a.dataset.skyAct)}"]`, a.selectionStart, a.selectionEnd] : null;
+    el.innerHTML = markup; if (!back) return; const to = el.querySelector(back[0]); to?.focus({ preventScroll: true }); if (Number.isInteger(back[1])) try { to?.setSelectionRange(back[1], back[2]); } catch { /* not a text field */ }
+  }
+  const act = (id, label, { cls = "", on = null, tip = "", off = false, data = "" } = {}) => `<button type="button" class="btn sm ${cls}" data-sky-act="${id}"${on === null ? "" : ` aria-pressed="${on}"`}${tip ? ` data-tip="${esc(tip)}"` : ""}${off ? " disabled" : ""}${data}>${label}</button>`;
+  function barHtml() {
+    const live = S.mode === "approve_each"; const can = Boolean(shell && S.executor);
+    return `<span class="sky-gpu" data-tip="The graphics card of this PC and what it can use"><i></i>${esc(gpu || (shell ? "Looking for the graphics card" : "Desktop app needed for screen control"))}</span>`
+      + `<span class="sky-seg" role="group" aria-label="Mode"><button type="button" data-sky-act="mode-dry" aria-pressed="${!live}" data-tip="Shows every step. Nothing is clicked or typed">Dry-Run</button><button type="button" data-sky-act="mode-live" aria-pressed="${live}"${can && !S.stopped ? "" : " disabled"} data-tip="Asks you before every step">Approve Each</button></span>`
+      + act("speak", "Speak Back", { cls: "sky-toggle", on: S.speakBack, tip: "Reads short confirmations aloud" }) + act("numbers", "Show Numbers", { cls: "sky-toggle", on: S.showNumbers, tip: "Puts a number on every button, so you can say: click number 4" })
+      + `<span class="sky-gap"></span>${S.stopped ? act("resume", "Resume", { cls: "go" }) : ""}<button type="button" class="sky-stop" data-sky-act="stop" data-tip="Stops everything at once. Pressing Esc twice does the same"><svg><use href="#i-stop"/></svg>Emergency Stop<kbd>Esc x2</kbd></button>`;
+  }
+  function noticeHtml() {
+    const say = (cls, text, extra = "") => `<div class="sky-note ${cls}" role="status"><span>${text}</span>${extra}</div>`;
+    if (S.stopped) return say("bad", `<b>Stopped.</b> ${esc({ esc: "You pressed Esc twice.", takeover: "You used the mouse or keyboard while a step was running.", voice: "You said stop.", end_now: "End Now was used." }[S.stopped.reason] || "")} Nothing moves until you click Resume.`);
+    if (S.planning) return say("blue", `Planning: ${esc(S.planning.text)}${S.planning.steps ? ` (${S.planning.steps} steps so far)` : ""}`);
+    if (S.plan?.question) return say("gold", `<b>Question:</b> ${esc(S.plan.question)}`);
+    if (!shell || !S.executor) return say("", "Screen pictures and clicks work in the Royal-Swarm desktop window only. Here every command stays a Dry-Run.");
+    return "";
+  }
+  function stageHtml() {
+    const head = `<div class="sky-row"><b>Live preview</b>${S.look?.window ? `<span class="sky-dim sky-cut">${esc(S.look.window.title || S.look.window.process)}</span>` : ""}<span class="sky-gap"></span>${act("capture", busy === "look" ? "Looking" : "Take picture", { off: !shell || Boolean(busy) || Boolean(S.stopped) })}</div>`;
+    if (!shot) return `${head}<div class="sky-stage empty"><span>${shell ? "No picture yet. A picture is only taken when you ask for one or send a command. It stays on this PC." : "The preview needs the desktop window."}</span></div>`;
+    const size = { width: shot.width, height: shot.height }; const s = step(); const marks = [];
+    for (const r of shot.redactions || []) marks.push(`<i class="sky-black" style="${markStyle(r.rect, size)}" data-tip="Blacked out: ${esc(BLACKOUT[r.reason] || "hidden")}"></i>`);
+    if (S.showNumbers) for (const b of S.badges) marks.push(`<button type="button" class="sky-num${s?.badge === b.n ? " on" : ""}" style="left:${pct(b.x, size.width)};top:${pct(b.y, size.height)}" data-sky-num="${b.n}" data-tip="${esc(`${b.role}: ${b.name}`)}">${b.n}</button>`);
+    const at = s?.at || aim; if (at) marks.push(`<i class="sky-reticle ${s?.lock ? "hot" : ""}" style="left:${pct(at.x, size.width)};top:${pct(at.y, size.height)}"></i>`);
+    if (s?.at?.x2 !== undefined && s?.at?.x2 !== null) marks.push(`<i class="sky-reticle end" style="left:${pct(s.at.x2, size.width)};top:${pct(s.at.y2, size.height)}"></i>`);
+    const n = (shot.redactions || []).length; const unchecked = (shot.redactions || []).some((r) => r.reason === "not_checked");
+    const facts = [`<span>${size.width} x ${size.height}</span>`, `<span class="${n ? "gold" : ""}" data-tip="Password fields and password managers are painted black before the picture is made">${n ? `${n} area${n === 1 ? "" : "s"} blacked out` : "Nothing to black out"}</span>`,
+      `<span class="${drift.cls}" data-tip="Right before a click the area around the target is compared with this picture">${esc(drift.text)}</span>`, `<span>${S.badges.length} numbers</span>`, S.lookNeeded ? `<span class="gold">Picture is out of date</span>` : ""];
+    return `${head}<div class="sky-stage"><div class="sky-shot" data-sky-shot style="aspect-ratio:${size.width}/${size.height}"><img alt="Picture of your screen" src="${shot.image}" draggable="false">${marks.join("")}</div></div><div class="sky-facts">${facts.join("")}</div>${unchecked ? `<p class="sky-dim">A window that does not answer the password check is blacked out as a whole.</p>` : ""}`;
+  }
+  const DRIFT_ON = Object.freeze({ text: "Drift guard is on", cls: "blue" }); let drift = DRIFT_ON;
+  function cardHtml(s, current) {
+    const waiting = current && ["pending", "preview", "blocked"].includes(s.state); const live = S.mode === "approve_each"; const hot = s.lock && !["done", "cancelled", "rejected"].includes(s.state);
+    const rest = live && S.plan.steps.filter((x) => x !== s && x.state === "pending" && !x.lock && ["low", "medium"].includes(x.risk)).length;
+    const buttons = !waiting ? "" : editing?.id === s.id
+      ? `<div class="sky-edit"><input type="text" data-sky-key="edit" value="${esc(editing.line)}" maxlength="4000" aria-label="Command of this step">${act("edit-save", "Save", { cls: "primary" })}${act("edit-cancel", "Cancel", { cls: "ghost" })}</div>`
+      : `<div class="sky-row">${s.state === "pending" ? act("approve", hot ? "Approve this one" : "Approve<kbd>F8</kbd>", { cls: hot ? "danger" : "primary", off: Boolean(busy) || !shell }) : ""}${s.state === "pending" && !hot && rest ? act("approve-rest", `Approve ${rest + 1} safe steps`, { off: Boolean(busy) || !shell, tip: "Risky steps are still asked one by one" }) : ""}${act("edit", "Edit", { off: Boolean(busy) })}${act("reject", "Reject", { off: Boolean(busy) })}</div>`;
+    return `<li class="sky-card ${current ? "on" : ""} ${hot ? "hot" : ""} is-${s.state}"><div class="sky-row"><code class="sky-cut" data-tip="${esc(s.line)}">${esc(s.label ? `${s.type} "${s.label}"` : s.line)}</code><span class="sky-gap"></span><span class="sky-risk r-${s.risk}">${RISK[s.risk] || ""}</span></div>`
+      + (current || s.error ? `<p class="sky-dim">${s.window ? `${esc(s.window.process)}${s.window.title ? ` · ${esc(s.window.title)}` : ""}` : ""}</p>` : "")
+      + (current && hot ? `<ul class="sky-why">${s.reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : "") + (s.error ? `<p class="sky-err">${esc(s.error)}</p>` : "")
+      + `<div class="sky-row"><span class="sky-dim">${STATE[s.state] || ""}</span></div>${buttons}</li>`;
+  }
+  function queueHtml() {
+    const p = S.plan; const open = p?.currentId;
+    return `<section class="sky-box"><div class="sky-row"><b>Approval queue</b><span class="sky-gap"></span>${p?.by ? `<span class="sky-dim">Planned by ${esc(p.by)}</span>` : ""}</div>${p?.steps.length ? `<p class="sky-dim sky-cut">${esc(p.title)}</p><ol class="sky-cards">${p.steps.map((s) => cardHtml(s, s.id === open)).join("")}</ol>${p.summary && !open ? `<p class="sky-ok">${esc(p.summary)}</p>` : ""}` : `<p class="sky-dim">Nothing is waiting. Every click and every key press shows up here first.</p>`}</section>`;
+  }
+  function flowsHtml() {
+    const f = wf.form; const r = wf.run;
+    const rows = S.workflows.map((w) => `<li class="sky-flow"><div class="sky-row"><b class="sky-cut">${esc(w.name)}</b><span class="sky-dim">${w.lines.length} step${w.lines.length === 1 ? "" : "s"}</span><span class="sky-gap"></span>${act("wf-pick", "Use", { data: ` data-id="${esc(w.id)}"` })}${act("wf-edit", "Edit", { cls: "ghost", data: ` data-id="${esc(w.id)}"` })}${act("wf-delete", "Delete", { cls: "ghost", data: ` data-id="${esc(w.id)}"` })}</div>${r?.id === w.id ? `${w.fields.map((k) => `<label class="sky-field"><span>${esc(k)}</span><input type="text" data-sky-key="v-${esc(k)}" data-sky-value="${esc(k)}" value="${esc(r.values[k] || "")}" maxlength="2000"></label>`).join("")}<div class="sky-row">${act("wf-run", "Start", { cls: "primary", off: Boolean(S.stopped) })}${act("wf-preview", "Preview")}${act("wf-close", "Close", { cls: "ghost" })}</div>${r.steps ? `<ol class="sky-prev">${r.steps.map((s) => `<li><code class="sky-cut">${esc(s.line)}</code><span class="sky-risk r-${s.risk}">${RISK[s.risk] || ""}</span>${s.error ? `<p class="sky-err">${esc(s.error)}</p>` : ""}</li>`).join("")}</ol>` : ""}` : ""}</li>`).join("");
+    return `<section class="sky-box"><div class="sky-row">${act("wf-open", `Workflows (${S.workflows.length})`, { cls: "ghost sky-fold", on: wf.open })}<span class="sky-gap"></span>${wf.open && !f ? act("wf-new", "New") : ""}</div>${!wf.open ? "" : f
+      ? `<label class="sky-field"><span>Name</span><input type="text" data-sky-key="wf-name" value="${esc(f.name)}" maxlength="80"></label><label class="sky-field"><span>Steps, one per line. A field looks like {{name}}</span><textarea rows="6" spellcheck="false" data-sky-key="wf-steps" placeholder='focus "Notepad"&#10;type "Hello {{name}}"&#10;press enter'>${esc(f.steps)}</textarea></label><div class="sky-row">${act("wf-save", "Save", { cls: "primary" })}${act("wf-cancel", "Cancel", { cls: "ghost" })}</div>`
+      : rows ? `<ul class="sky-flows">${rows}</ul>` : `<p class="sky-dim">Save steps you use often, and fill in the changing parts each time.</p>`}</section>`;
+  }
+  const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const logHtml = () => `<section class="sky-box"><b>Activity and safety log</b>${S.log.length ? `<ol class="sky-log">${S.log.slice(0, 30).map((l) => `<li class="k-${esc(l.kind)}"><time>${clock(l.at)}</time><span>${esc(l.text)}</span></li>`).join("")}</ol>` : `<p class="sky-dim">Empty. It is kept only until the app closes, and typed text is never written down.</p>`}</section>`;
+  function render() {
+    if (loadError && !S) { put("notice", `<div class="sky-note bad"><span>${esc(loadError)}</span>${act("reload", "Try again")}</div>`); return; }
+    if (!S || !shown) return;
+    put("bar", barHtml()); put("notice", noticeHtml()); put("stage", stageHtml()); put("queue", queueHtml()); put("flows", flowsHtml()); put("log", logHtml());
+    root.classList.toggle("is-stopped", Boolean(S.stopped)); const talking = Boolean(voice?.active()); orb.classList.toggle("on", talking); orb.setAttribute("aria-pressed", String(talking)); root.querySelector("[data-sky-send]").disabled = Boolean(busy);
+  }
+
+  // ==== Server and shell ====
+  function take(next) {
+    S = next; loadError = ""; if (S.stopped && S.stopped.at !== seenStop) { seenStop = S.stopped.at; busy = ""; if (shell) shell("sky_stop").catch(() => {}); }
+    if (!step() || editing?.id !== step().id) editing = null;
+    syncGuard(); render(); return S;
+  }
+  /** The newest state. Several updates at once become one more read, never a queue of them. */
+  function load() {
+    if (loading) { again = true; return loading; }
+    loading = api(base).then(take, (e) => { loadError = e?.message || "Royal-Sky does not answer"; render(); }).finally(() => { loading = null; if (again) { again = false; load(); } }); return loading;
+  }
+  const oops = (e) => { if (e?.data?.code !== "stopped" && e?.code !== "stopped") toast(e?.message || String(e || "That did not work"), { error: true, ms: 4200 }); };
+  async function post(path, body = {}) { const r = await api(`${base}/${path}`, body); const st = r?.state || (r?.mode ? r : null); if (st) take(st); return r; }
+  /** The double-Esc listener of the shell runs exactly while Approve Each is on. */
+  function syncGuard() { const want = S.mode === "approve_each"; if (!shell || want === guardOn) return; guardOn = want; shell("sky_guard", { on: want }).catch((e) => { guardOn = false; if (want) { oops(e); post("settings", { mode: "dry_run" }).catch(oops); } }); }
+  /** Looks at the screen. `full` takes a new picture; otherwise only windows and controls are read again. */
+  async function look(full) {
+    let o; try { o = await shell(full ? "sky_capture" : "sky_observe"); } catch (e) { if (full || e?.code !== "no_picture") throw e; o = await shell("sky_capture"); }
+    const { image, redactions, ...rest } = o; if (image) { shot = { image, redactions, width: o.width, height: o.height, at: now() }; aim = null; drift = DRIFT_ON; }
+    return post("observe", rest);
+  }
+  /** Runs one job at a time. A stop always gets through. */
+  async function work(name, fn) { if (busy) return; busy = name; render(); try { await fn(); } catch (e) { oops(e); await load(); } finally { if (busy === name) busy = ""; render(); } }
+
+  async function send(raw, source = "text") {
+    const text = String(raw || "").trim(); if (!text) return; if (/^(?:stop|cancel|halt|abort)\b[\s\S]{0,12}$/i.test(text)) { input.value = ""; return stop("user"); }
+    await work("command", async () => {
+      if (shell && !S.stopped && (!shot || S.lookNeeded || now() - shot.at > PICTURE_MAX_AGE_MS)) { try { await look(true); } catch (e) { oops(e); } }
+      const r = await post("command", { text, source }); if (r.kind === "echo") return; input.value = ""; grow();
+      if (r.spoken && S.speakBack) voice?.speak(r.spoken);
+      if (r.control === "capture") { if (!shell) return toast("Pictures need the desktop window."); await look(true); }
+    });
+  }
+  /** One approved step after the other: do it, report it, look again. The server decides whether there is a next one. */
+  async function carryOut(r) {
+    while (r?.ticket) {
+      let done = { stepId: r.step.id, ok: true }; await load();
+      try { await shell("sky_execute", r.ticket); drift = { text: "Target area matched", cls: "ok" }; } catch (e) { done = { stepId: r.step.id, ok: false, error: e?.message || String(e), code: e?.code || "" }; if (e?.code === "drift") drift = { text: "Screen changed: nothing was clicked", cls: "bad" }; }
+      const shownDrift = drift; await post("result", done); if (S.stopped) return; await pause(450); await look(true); drift = done.ok ? DRIFT_ON : shownDrift; render();
+      r = S.plan?.steps.some((s) => s.state === "approved") ? await api(`${base}/next`, {}) : null;
+    }
+    if (r?.opened) { await pause(1200); await look(true); }
+  }
+  async function approve(rest = false) {
+    const s = step(); if (!s || s.state !== "pending" || !shell) return;
+    await work("approve", async () => {
+      await look(false);
+      try { await carryOut(await api(`${base}/approve`, { stepId: s.id, sig: s.sig, rest })); } catch (e) { if (e?.data?.code === "changed") { toast(e.message, { ms: 4200 }); await load(); } else throw e; }
+    });
+  }
+  /** Both sides at once: the shell stops input within this moment, the server cancels everything that waits. */
+  function stop(reason = "user") { voice?.stop({ cancel: true }); if (shell) shell("sky_stop").catch(() => {}); busy = ""; return api(`${base}/stop`, { reason }).then(load, oops); }
+  const talk = () => { if (!voice || S?.stopped) return; if (voice.active()) return voice.stop(); Promise.resolve(voice.start(input, (text) => { render(); if (text) send(text, "voice"); })).finally(render); render(); };
+
+  // ==== Clicks and keys ====
+  const value = (k) => root.querySelector(`[data-sky-key="${k}"]`)?.value || ""; const keepRun = () => { if (wf.run) for (const el of root.querySelectorAll("[data-sky-value]")) wf.run.values[el.dataset.skyValue] = el.value; };
+  const ACT = {
+    reload: () => load(), stop: () => stop("user"), talk, capture: () => work("look", () => look(true)), approve: () => approve(false), "approve-rest": () => approve(true),
+    resume: () => work("resume", async () => { const r = await post("resume"); if (r.ticket && shell) await shell("sky_resume", r.ticket); }),
+    "mode-dry": () => work("mode", () => post("settings", { mode: "dry_run" })), "mode-live": () => work("mode", () => post("settings", { mode: "approve_each" })),
+    speak: () => post("settings", { speakBack: !S.speakBack }).catch(oops), numbers: () => post("settings", { showNumbers: !S.showNumbers }).catch(oops),
+    edit: () => { const s = step(); if (s) { editing = { id: s.id, line: s.line }; render(); root.querySelector('[data-sky-key="edit"]')?.select(); } }, "edit-cancel": () => { editing = null; render(); },
+    "edit-save": () => work("edit", async () => { const line = value("edit"); editing.line = line; await post("edit", { stepId: editing.id, line }); editing = null; }), reject: () => { const s = step(); if (s) work("reject", () => post("reject", { stepId: s.id })); },
+    "wf-open": () => { wf.open = !wf.open; render(); }, "wf-new": () => { wf.form = { name: "", steps: "" }; render(); root.querySelector('[data-sky-key="wf-name"]')?.focus(); }, "wf-cancel": () => { wf.form = null; render(); }, "wf-close": () => { wf.run = null; render(); },
+    "wf-edit": (id) => { const w = S.workflows.find((x) => x.id === id); if (w) { wf.form = { id, name: w.name, steps: w.lines.join("\n") }; render(); } }, "wf-pick": (id) => { wf.run = { id, values: {}, steps: null }; render(); },
+    "wf-save": () => { const f = { ...wf.form, name: value("wf-name"), steps: value("wf-steps") }; wf.form = f; return api(`${base}/workflows`, f).then(() => { wf.form = null; return load(); }).catch(oops); },
+    "wf-delete": async (id) => { const w = S.workflows.find((x) => x.id === id); if (w && await confirmBox({ title: "Delete workflow", text: `"${w.name}" will be gone.`, ok: "Delete" })) await apiDelete(`${base}/workflows/${encodeURIComponent(id)}`).then(load, oops); },
+    "wf-preview": () => { keepRun(); return api(`${base}/workflows/preview`, { id: wf.run.id, values: wf.run.values }).then((r) => { wf.run.steps = r.steps; render(); }).catch(oops); },
+    "wf-run": () => work("workflow", async () => { keepRun(); if (shell && (!shot || S.lookNeeded)) await look(true); await post("workflows/run", { id: wf.run.id, values: wf.run.values }); wf.run = null; }),
+  };
+  const fill = (text) => { input.value = text; grow(); input.focus(); };
+  function grow() { input.style.height = "auto"; input.style.height = `${Math.min(120, input.scrollHeight)}px`; }
+  root.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-sky-act], [data-sky-say], [data-sky-num], [data-sky-shot]"); if (!b || !S && b.dataset.skyAct !== "reload" && b.dataset.skyAct !== "stop") return;
+    if (b.dataset.skySay) return void send(b.dataset.skySay); if (b.dataset.skyNum) return fill(`click #${b.dataset.skyNum}`);
+    if (b.dataset.skyAct) return void ACT[b.dataset.skyAct]?.(b.dataset.id);
+    const r = b.getBoundingClientRect(); aim = { x: Math.min(shot.width - 1, Math.max(0, Math.round(((e.clientX - r.left) / r.width) * shot.width))), y: Math.min(shot.height - 1, Math.max(0, Math.round(((e.clientY - r.top) / r.height) * shot.height))) }; render(); fill(`click ${aim.x} ${aim.y}`);
+  });
+  root.querySelector("[data-sky-form]").addEventListener("submit", (e) => { e.preventDefault(); send(input.value); });
+  input.addEventListener("input", grow);
+  root.addEventListener("keydown", (e) => {
+    if (e.target === input && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(input.value); }
+    if (e.target.dataset?.skyKey === "edit" && e.key === "Enter") { e.preventDefault(); ACT["edit-save"](); }
+  });
+  const here = () => shown && (root.contains(document.activeElement) || document.activeElement === document.body) && !document.querySelector("dialog[open], .modal-overlay");
+  const onKeyDown = (e) => {
+    if (!e.isTrusted) return; // a script on the page can never approve or stop
+    if (e.key === "Escape" && !e.repeat) { const t = now(); if (t - escAt <= ESC_MS && S && !S.stopped && (here() || S.mode === "approve_each")) { escAt = 0; e.preventDefault(); e.stopPropagation(); stop("esc"); } else escAt = t; return; }
+    escAt = 0; if (!here() || !S) return;
+    if (e.code === "ControlRight" && !e.repeat && !heldKey && voice && !voice.active() && !S.stopped) { heldKey = true; e.stopPropagation(); talk(); }
+    if (e.code === "F8" && !e.repeat && voice?.talkKey() !== "F8") { const s = step(); if (s?.state === "pending" && !s.lock && !busy) { e.preventDefault(); e.stopPropagation(); approve(false); } } // a red card always needs a click
+  };
+  const release = () => { if (!heldKey) return; heldKey = false; if (voice?.active()) voice.stop(); };
+  window.addEventListener("keydown", onKeyDown, true); window.addEventListener("keyup", (e) => { if (e.code === "ControlRight") release(); }, true); window.addEventListener("blur", release);
+
+  return {
+    show() { shown = true; load(); if (shell && !gpu) shell("detect_gpu_adapters").then((l) => { gpu = gpuText(l) || "Graphics card not found"; render(); }, () => { gpu = "Graphics card not found"; render(); }); },
+    hide() { shown = false; release(); },
+    onUpdate() { if (shown || guardOn) load(); },
+    send, stop, get state() { return S; },
+  };
+}

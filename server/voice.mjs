@@ -99,7 +99,7 @@ export function parseToolArgs(a) {
  */
 export const FULL_TILT_CONFIRM_TTL_MS = 60_000;
 
-export function createVoiceService({ store, keystore, orchestrator, endNow, getUsage = async () => [], getHardware = () => null, onSecretsChanged = () => {}, fetchImpl = (...a) => globalThis.fetch(...a), emit = () => {}, pollMs = 250, now = () => Date.now(), confirmTtlMs = FULL_TILT_CONFIRM_TTL_MS, models = null, sherpa = null, edgeSynth = edgeSynthesize } = {}) {
+export function createVoiceService({ store, keystore, orchestrator, endNow, getUsage = async () => [], getHardware = () => null, onSecretsChanged = () => {}, fetchImpl = (...a) => globalThis.fetch(...a), emit = () => {}, pollMs = 250, now = () => Date.now(), confirmTtlMs = FULL_TILT_CONFIRM_TTL_MS, models = null, sherpa = null, edgeSynth = edgeSynthesize, onSpoken = () => {} } = {}) {
   const voiceSettings = () => migrateVoice(store.state.settings.voice);
   // Server-side confirmation gate for full_tilt: { expiresAt } after the user was asked, else null. A client cannot
   // skip the question by sending confirmed: true on the first turn - the server must have asked within the TTL.
@@ -371,6 +371,7 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
     const text = typeof body.text === "string" ? body.text.replace(/\s+/g, " ").trim() : "";
     if (!text) throw httpError(400, "text is required");
     if (text.length > TTS_MAX_CHARS) throw httpError(400, `text too long (max ${TTS_MAX_CHARS} characters per sentence)`);
+    onSpoken(text); // v1.1.0: Royal-Sky must not hear this sentence as a command
     const v = voiceSettings();
     let engine = body.engine ?? (v.ttsEngine === "gpt" ? "gpt" : v.ttsEngine);
     if (engine === "openai" || engine === "gpt") {

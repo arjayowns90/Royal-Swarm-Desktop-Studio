@@ -1185,6 +1185,27 @@ describe("permanent guard suite", () => {
     ["browser_privacy:browser-hint-parity", (f) => edit(f, "server/orchestrator.mjs", "    \"  PowerShell: & $env:HIVEMIND_BROWSER_NODE $env:HIVEMIND_BROWSER_CLI navigate 'https://example.com/page'\",\n", "")],
     ["browser_privacy:browser-hint-parity", (f) => edit(f, "server/orchestrator.mjs", "    lines.push(BROWSER_REMINDER); // v2.5.3 (BRW-10): resumed Queen always remembers the built-in signed-in Browser\n", "")],
     ["workers:fixture-repo-owners", (f) => f.set("tests/zz_probe.test.mjs", `export const U = "https://${["github.com", "zz-private-owner", "repo"].join("/")}";\n`)],
+    // v1.1.0 Royal-Sky
+    ["royal_sky:no-overlay-window", (f) => append(f, "src-tauri/src/royal_sky_win.rs", "\nunsafe fn zz(h: HWND) { let _ = UpdateLayeredWindowIndirect(h, std::ptr::null()); }\n")],
+    ["royal_sky:no-overlay-window", (f) => append(f, "src-tauri/src/lib.rs", "\nunsafe fn zz_sky() { UpdateLayeredWindow(); }\n")],
+    ["royal_sky:no-overlay-window", (f) => append(f, "src-tauri/src/royal_sky.rs", "\nfn zz(app: &AppHandle) { tauri::WebviewWindowBuilder::new(app, \"marks\", Default::default()); }\n")],
+    ["royal_sky:no-overlay-window", (f) => edit(f, "src-tauri/src/royal_sky_win.rs", "let _hidden = SelfHidden::new(windows, r);", "")],
+    ["royal_sky:no-overlay-window", (f) => append(f, "web/styles.css", "\n.sky-card:hover { backdrop-filter: blur(4px); }\n")],
+    ["royal_sky:blackout-before-encode", (f) => edit(f, "src-tauri/src/royal_sky_win.rs", "rects.iter().for_each(|r| frame.blackout(*r));", "")],
+    ["royal_sky:blackout-before-encode", (f) => edit(f, "src-tauri/src/royal_sky_win.rs", 'None => whole("not_checked")', "None => {}")],
+    ["royal_sky:blackout-before-encode", (f) => edit(f, "src-tauri/src/royal_sky.rs", "p.copy_from_slice(&[0, 0, 0, 255]);", "p[3] = 255;")],
+    ["royal_sky:blackout-before-encode", (f) => append(f, "src-tauri/src/royal_sky_win.rs", '\nfn zz(b: &[u8]) { let _ = std::fs::write("look.png", b); }\n')],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "server/royal_sky_safety.mjs", 'DEFAULT_MODE = "dry_run"', 'DEFAULT_MODE = "approve_each"')],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "server/royal_sky_safety.mjs", 'rank(risk) >= rank("high")', 'rank(risk) >= rank("critical")')],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "server/royal_sky.mjs", 'x.state === "pending" && !x.lock &&', 'x.state === "pending" &&')],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "server/royal_sky.mjs", 'if (s.lock) throw err(409, "This step needs its own approval", "locked");', "")],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "src-tauri/src/royal_sky.rs", 'let ticket = take_ticket(&sky, &payload, &sig, "action")?;', "let ticket: Ticket = serde_json::from_str(&payload).unwrap();")],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "src-tauri/src/royal_sky_win.rs", "if !verify_uipi_target(pid_of(h)) {", "if false {")],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "server/index.mjs", "delete process.env.HIVEMIND_SKY_KEY;", "")],
+    ["royal_sky:https-only-no-port", (f) => edit(f, "server/royal_sky_safety.mjs", 'if (u.protocol !== "https:")', 'if (u.protocol === "file:")')],
+    ["royal_sky:https-only-no-port", (f) => edit(f, "server/royal_sky.mjs", "await openUrl(v.url)", "await openUrl(a.url)")],
+    ["royal_sky:https-only-no-port", (f) => append(f, "server/royal_sky_routes.mjs", "\nexport const zz = (s) => s.listen(8765);\n")],
+    ["royal_sky:https-only-no-port", (f) => append(f, "src-tauri/src/royal_sky.rs", '\nfn zz() { let _ = std::net::TcpListener::bind("127.0.0.1:0"); }\n')],
   ];
   // The builder's own account folder is caught too (only when the account name is specific enough to be personal).
   const me = (() => { try { return String(os.userInfo().username || "").toLowerCase(); } catch { return ""; } })();

@@ -2,6 +2,30 @@
 
 All notable changes to Royal-Swarm Desktop Studio (RSDS). Build files are on the GitHub releases page.
 
+## v1.1.0
+
+**Royal-Sky: control your other Windows programs by voice or typing, one approved step at a time**
+
+**The new Royal-Sky tab**
+- **Say it or type it:** click, type, press keys, drag, scroll, bring a window to the front, or open a web page. Short commands work at once and need no AI. A free sentence becomes a list of steps from an AI you are signed in to.
+- **Show Numbers:** every button and field of the window gets a number, so "click 11" is enough.
+- **Live preview:** a still picture of the screen with the numbers, the black areas and a ring where the next click would land.
+- **Workflows:** save steps with fields such as `{{name}}` and fill them in when you start them.
+- **Speak Back:** Royal-Sky says what it does, and does not take its own voice for a command.
+- **Graphics card badge:** shows the card that Windows reports (AMD, NVIDIA or Intel).
+
+**Safety**
+- **Dry-Run first:** every start and every Resume begins in Dry-Run, where nothing is clicked or typed.
+- **You approve every step:** easy steps of one plan can be approved together. Payments, sign-ins, passwords, command lines, system tools, unknown programs, Send and Delete are always asked one by one, with a mouse click.
+- **Secrets are black:** password fields, password managers and windows that could not be checked are painted black before the picture exists. The picture is never saved and never sent to an AI.
+- **Nothing is clicked on a changed screen:** the place is compared with the picture you approved right before the click.
+- **Stops at once:** `Esc` twice, the red button, the word "stop" or End Now. An approval from before the stop is void.
+- **Links:** only public `https://` addresses open. No new network port.
+
+**Under the hood**
+- Four new design rules (SKY-01 to SKY-04), each with an automatic check. The marks are drawn inside the app window: there is no second window over your screen.
+- Inspired by SkyStrike (MIT) and the projects it builds on. See THIRD_PARTY_LICENSES.md, section 7.
+
 ## v1.0.0
 
 **First release of Royal-Swarm Desktop Studio: the clean third-generation relaunch of the original multi-CLI studio engine**

@@ -33,8 +33,8 @@ describe("v1.2.3 wave 2: Cargo features (no new crates, version unchanged)", () 
       assert.ok(cargo.includes(`"${f}"`), f);
     }
     const deps = /\[dependencies\]([\s\S]*?)\[profile/.exec(cargo)[1].split(/\r?\n/).filter((l) => /^[a-z0-9_-]+\s*=/i.test(l)).map((l) => l.split("=")[0].trim());
-    // later releases added exactly two reviewed crates: sha2 (v1.3.30 installer re-verify) and windows-core (v1.3.19 COM)
-    assert.deepEqual(deps.sort(), ["getrandom", "serde", "serde_json", "sha2", "tauri", "webview2-com", "windows", "windows-core"].sort(), "no unreviewed crates");
+    // later releases added exactly three reviewed crates: sha2 (v1.3.30 installer re-verify), windows-core (v1.3.19 COM) and png (v1.1.0 Royal-Sky preview, already in the tree through tauri)
+    assert.deepEqual(deps.sort(), ["getrandom", "png", "serde", "serde_json", "sha2", "tauri", "webview2-com", "windows", "windows-core"].sort(), "no unreviewed crates");
     assert.match(read("src-tauri", "Cargo.lock"), /name = "tauri"\r?\nversion = "2\.13\./);
   });
 });
@@ -112,7 +112,7 @@ describe("v1.2.3 wave 2: window state save / restore", () => {
     assert.match(lib, /\.tmp"\)\);[\s\S]*?std::fs::rename\(&tmp/);
     assert.match(lib, /WindowEvent::Moved\(_\) \| tauri::WindowEvent::Resized\(_\) => record_window_state\(window\)/);
     assert.match(lib, /WindowEvent::Destroyed => save_window_states/);
-    assert.match(lib, /RunEvent::Exit = event \{\s*(?:handle\.state::<Shell>\(\)\.exiting\.store\(true, Ordering::SeqCst\);\s*)?save_window_states\(handle\);\s*kill_backend\(handle\);/);
+    assert.match(lib, /RunEvent::Exit = event \{\s*(?:handle\.state::<Shell>\(\)\.exiting\.store\(true, Ordering::SeqCst\);\s*)?(?:royal_sky::shutdown\(handle\);\s*)?save_window_states\(handle\);\s*kill_backend\(handle\);/);
     assert.match(lib, /label == "main" \|\| label\.starts_with\("popout-"\)/);
   });
 

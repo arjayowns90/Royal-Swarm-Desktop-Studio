@@ -491,6 +491,24 @@ function loadMediaStudio(again = 0) {
   return mediaLoading;
 }
 function showMediaStudio(on) { mediaWanted = on; if (mediaStudio) { if (on) mediaStudio.show(); else mediaStudio.hide(); } else if (on) loadMediaStudio(); }
+// ---- v1.1.0 Royal-Sky stage panel: the same way. A stop from the keyboard also reaches a panel that is not on the screen.
+let royalSky = null; let skyLoading = null; let skyWanted = false;
+function loadRoyalSky(again = 0) {
+  skyLoading ||= import(again ? `./royal_sky.js?again=${again}` : "./royal_sky.js").then((m) => {
+    royalSky = m.createRoyalSky($("#view-sky"), {
+      api, apiDelete, esc, toast: (t, o) => toast(t, o), confirmBox: (o) => confirmBox(o), shell: IN_SHELL ? shellInvoke : null,
+      voice: { start: (el, done) => voice.dictateInto(el, done), stop: (o) => voice.stopDictate(o), active: () => voice.dictating, speak: (t) => voice.readAloud(`royal-sky-${Date.now()}`, t), talkKey: () => (S.st?.settings?.voice?.pushToTalk === false ? "" : S.st?.settings?.voice?.pushToTalkKey || "Space") },
+    });
+    if (skyWanted) royalSky.show();
+  }).catch((e) => {
+    skyLoading = null;
+    const box = $("#view-sky");
+    box.innerHTML = `<div class="med-empty"><b>Royal-Sky could not be loaded</b><span>${esc(e?.message || "")}</span><button type="button" class="btn sm">Try again</button></div>`;
+    box.querySelector("button").onclick = () => { box.textContent = ""; loadRoyalSky(Date.now()); };
+  });
+  return skyLoading;
+}
+function showRoyalSky(on) { skyWanted = on; if (royalSky) { if (on) royalSky.show(); else royalSky.hide(); } else if (on) loadRoyalSky(); }
 /** "Ask Queen to draft shots": an ordinary message in the open chat. */
 async function askQueenForShots(text) {
   if (!S.threadId) throw new Error("Open a chat of this project first, then ask again.");
@@ -601,6 +619,7 @@ function stackedChartsOverflow(el) {
 function panelShown(id, on) {
   if (id === "arcade") { if (on) arcade.show(); else arcade.hide(); }
   if (id === "media") showMediaStudio(on);
+  if (id === "sky") showRoyalSky(on);
   if (id === "board") {
     if (on) {
       board.setWorkers(S.st?.workers || []);
@@ -7780,6 +7799,7 @@ function connect() {
   on("ever_buzz_update", (d) => applyStudioRun("everBuzz", d));
   on("council_update", (d) => { if (studioTab.council.apply(d)) studioTab.render(); });
   on("media_update", (d) => mediaStudio?.onUpdate(d)); // v2.11.0 Media Studio
+  on("royal_sky", () => royalSky?.onUpdate()); // v1.1.0
   on("media_connections", () => mediaStudio?.onUpdate(null));
   on("message", (m) => mediaStudio?.onReply(m)); // the Queen's draft shots can be imported there
   on("planned", () => loadPlanned());
@@ -8517,7 +8537,7 @@ async function checkUpdates({ force = false } = {}) {
 })();
 
 // Automation hook (screenshots / diagnostics): read-only views + the same actions the UI buttons use.
-window.__hmd = Object.freeze({ browserPanel, sidePreview, uiMemory, autoHide, topBarAutoHide, quickLaunch, chatPills, dock, board, seasons, usage, chatSearch, fileExplorer, sketchPanel, mediaStudio: () => mediaStudio, layout: () => layoutNow(), appearance: () => appearance, setAppearance: (p) => persistAppearance(p), switchProfile, setLocked, keybinds: () => keybindRows, quickSearch: () => quickSearch.open(), layoutEditor: () => toggleLayoutEditor(), quickTour: (at = 0) => quickTour.open({ at }), turnScrubber: () => turnScrubber.state(), jumpToTurn: (i) => turnScrubber.jumpTo(i), modelDrag: () => ({ dragging: !!modelDrag?.isDragging(), pending: pendingModelsRender }), densities: () => Object.fromEntries(DENSITY_PANELS.map((id) => [id, dockDensity?.densityOf(id) || null])), refitDensity: () => {
+window.__hmd = Object.freeze({ browserPanel, sidePreview, uiMemory, autoHide, topBarAutoHide, quickLaunch, chatPills, dock, board, seasons, usage, chatSearch, fileExplorer, sketchPanel, mediaStudio: () => mediaStudio, royalSky: () => royalSky, layout: () => layoutNow(), appearance: () => appearance, setAppearance: (p) => persistAppearance(p), switchProfile, setLocked, keybinds: () => keybindRows, quickSearch: () => quickSearch.open(), layoutEditor: () => toggleLayoutEditor(), quickTour: (at = 0) => quickTour.open({ at }), turnScrubber: () => turnScrubber.state(), jumpToTurn: (i) => turnScrubber.jumpTo(i), modelDrag: () => ({ dragging: !!modelDrag?.isDragging(), pending: pendingModelsRender }), densities: () => Object.fromEntries(DENSITY_PANELS.map((id) => [id, dockDensity?.densityOf(id) || null])), refitDensity: () => {
   dockDensity?.refit();
   return true;
 }, renderModels: () => {

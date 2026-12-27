@@ -41,6 +41,13 @@ fn main() {
                 "browser_native_adblock_stats",
                 "browser_native_toggle_theater",
                 "browser_native_lens_zoom",
+                "detect_gpu_adapters",
+                "sky_capture",
+                "sky_observe",
+                "sky_execute",
+                "sky_stop",
+                "sky_resume",
+                "sky_guard",
             ]),
         ),
     )

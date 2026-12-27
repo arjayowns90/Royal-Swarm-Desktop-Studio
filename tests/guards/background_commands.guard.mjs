@@ -204,14 +204,14 @@ export async function run(ctx) {
   const wrap = [];
   try {
     const sp = await import(pathToFileURL(path.join(ctx.root, WRAPPER_FILE)).href);
-    const env = { HIVEMIND_ACCESS_TOKEN: "secret", hivemind_access_token: "secret2", KEEP_ME: "1" };
+    const env = { HIVEMIND_ACCESS_TOKEN: "secret", hivemind_access_token: "secret2", HIVEMIND_SKY_KEY: "secret3", KEEP_ME: "1" };
     let spawned = null; let execd = null;
     sp.spawnHidden("git", ["status"], { env, spawnImpl: (f, a, o) => { spawned = o; return {}; }, resolveOptions: { platform: "linux" } });
     sp.execHidden("git", ["status"], { env, execFileImpl: (f, a, o) => { execd = o; return {}; }, resolveOptions: { platform: "linux" } }, () => {});
     for (const [name, o] of [["spawnHidden", spawned], ["execHidden", execd]]) {
       if (!o) { wrap.push(`${WRAPPER_FILE}: ${name} never reached its spawn implementation`); continue; }
       if (o.windowsHide !== true) wrap.push(`${WRAPPER_FILE}: ${name} must force windowsHide: true`);
-      if (Object.keys(o.env || {}).some((k) => k.toUpperCase() === "HIVEMIND_ACCESS_TOKEN")) wrap.push(`${WRAPPER_FILE}: ${name} leaked HIVEMIND_ACCESS_TOKEN into the child env`);
+      if (Object.keys(o.env || {}).some((k) => ["HIVEMIND_ACCESS_TOKEN", "HIVEMIND_SKY_KEY"].includes(k.toUpperCase()))) wrap.push(`${WRAPPER_FILE}: ${name} leaked HIVEMIND_ACCESS_TOKEN or HIVEMIND_SKY_KEY into the child env`);
       if (o.env?.KEEP_ME !== "1") wrap.push(`${WRAPPER_FILE}: ${name} dropped the caller's env`);
     }
   } catch (e) { wrap.push(`${WRAPPER_FILE}: wrapper self-test failed: ${e?.message || e}`); }

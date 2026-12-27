@@ -44,7 +44,9 @@ pinned in `src-tauri/Cargo.lock` at the time of writing.
 | `serde` | 1.0 | MIT OR Apache-2.0 | Serialization |
 | `serde_json` | 1.0 | MIT OR Apache-2.0 | JSON |
 | `getrandom` | 0.3 | MIT OR Apache-2.0 | OS random numbers for the per-launch access token |
-| `windows` (windows-rs) | 0.62 | MIT OR Apache-2.0 | Win32 bindings (process / security APIs) |
+| `sha2` | 0.11 | MIT OR Apache-2.0 | SHA-256: checks a downloaded update, signs Royal-Sky steps |
+| `png` | 0.18 | MIT OR Apache-2.0 | The Royal-Sky preview picture |
+| `windows` (windows-rs) | 0.62 | MIT OR Apache-2.0 | Win32 bindings (process, security, screen capture, UI Automation and input APIs) |
 | `webview2-com` | 0.39 | MIT | WebView2 COM bindings (microphone permission for `127.0.0.1` only) |
 
 The full transitive dependency graph is listed in `src-tauri/Cargo.lock`. It was audited against the license field
@@ -107,3 +109,53 @@ Studio or any OpenAI-compatible server) are reached over `127.0.0.1` HTTP only.
 
 All product names, logos and trademarks are the property of their respective owners. Their use here identifies
 compatible tools and does not imply endorsement.
+
+## 7. SkyStrike: the model for Royal-Sky
+
+Royal-Sky (new in v1.1.0) is inspired by [`Gerbzz/SkyStrike`](https://github.com/Gerbzz/SkyStrike) v0.3.0 and follows
+several of its designs: the one-command-per-line language, the instant commands, the numbered controls, the comparison
+of a 240 x 108 pixel area before a click, the blackout of password fields before encoding, the double-Esc stop, input in
+batches of 32 characters, and workflows with fields. Royal-Swarm's code was written for this app in its own structure
+(a Node.js server, a Tauri shell and a web page). No logo, icon, picture, sound or speech model of SkyStrike or
+ProWebDevSolutions is included, and there is no connection to them or endorsement by them.
+
+SkyStrike is under the MIT License:
+
+```text
+MIT License
+
+Copyright (c) 2026 ProWebDevSolutions (PWDS) and SkyStrike contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+SkyStrike names these projects as its own sources. The list credits where the ideas come from. **None of these programs,
+libraries or models is bundled with Royal-Swarm Desktop Studio.**
+
+| Project | Authors | License | Idea that reached Royal-Sky |
+|---|---|---|---|
+| [`saadkamal/opensky`](https://github.com/saadkamal/opensky) v0.9.17 | Saad Kamal and OpenSky contributors | MIT | Picture comparison before a click, `{{field}}` workflows, "show numbers", check of a window's rights |
+| [`walidboulanouar/freefall`](https://github.com/walidboulanouar/freefall) v0.3.1+ | Walid Boulanouar and Freefall contributors | MIT | Streamed one-command-per-line language, instant commands, blackout of password managers |
+| [`colonelpanic8/freefall`](https://github.com/colonelpanic8/freefall) v0.18.1 | Ivan Malison and contributors | MIT | Desktop Duplication capture, high-priority input hooks |
+| [`GeekLuffy/ZeroDrag`](https://github.com/GeekLuffy/ZeroDrag) v1.5.0 | ZeroDrag Contributors | MIT | Blackout of password fields with a margin, capture exclusion of the own window, control differences, batched input, double Esc and F8 |
+| [`cjpais/Handy`](https://github.com/cjpais/Handy) and [`cjpais/transcribe-rs`](https://github.com/cjpais/transcribe-rs) v0.3.12 | CJ Pais and Handy Contributors | MIT | None (local speech recognition of SkyStrike) |
+| [NVIDIA `parakeet-tdt-0.6b-v3`](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) | NVIDIA | CC-BY-4.0 | None (speech model of SkyStrike) |
+| [`algesten/str0m`](https://github.com/algesten/str0m) v0.26.0 | Martin Algesten and contributors | MIT OR Apache-2.0 | None (WebRTC library of SkyStrike) |
+| [`pykeio/earshot`](https://github.com/pykeio/earshot) v2.0.0 | pykeio and contributors | MIT | None (voice detection of SkyStrike) |
+| [Kokoro-82M ONNX](https://github.com/thewh1teagle/kokoro-onnx) | hexgrad and thewh1teagle | Apache-2.0 | None (optional voice of SkyStrike) |
