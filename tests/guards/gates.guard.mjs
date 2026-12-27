@@ -44,6 +44,7 @@ function releasePaths(ctx) {
   if (!/`--remap-path-prefix=\$\{from\}=\$\{to\}`/.test(src) || !/\[\[home, "home"\], \[env\.CARGO_HOME \|\| [^\]]+, "cargo"\], \[env\.RUSTUP_HOME \|\| [^\]]+, "rustup"\], \[root, "rsds"\]\]/.test(src)) bad.push(`${BR}: home, Cargo, rustup and the repository must all be remapped`);
   if (!/TAURI_CLI, "build"\], \{ env: releaseEnv\(\) \}/.test(src)) bad.push(`${BR}: the build must run with releaseEnv()`);
   if (src.lastIndexOf("\n  scan();") < src.indexOf("fs.renameSync(path.join(NSIS_OUT") || !/if \(bad\) throw new Error/.test(src)) bad.push(`${BR}: the finished files must be scanned, and one hit must fail the build`);
+  if (!/fileLeaks\(rel, fs\.readFileSync\(f\), \{ emails \}\)/.test(src) || !/const found = commitLeaks\(log\);/.test(src) || !/import \{ SECRET_TEXT \} from "\.\.\/server\/uncommitted_files\.mjs";/.test(src) || !/"a user folder"/.test(src) || !/"a mail address"/.test(src)) bad.push(`${BR}: the scan must cover folders, mail addresses, keys and the commits`);
   const cli = (t) => /@tauri-apps\/cli@(\d+\.\d+\.\d+)/.exec(t || "")?.[1];
   if (!cli(src) || cli(src) !== cli(ctx.text(".github/workflows/release.yml"))) bad.push(`${BR}: must pin the same Tauri CLI as .github/workflows/release.yml (the installer template fits that one)`);
   if (/[A-Za-z]:[\\/]+(?:Users|GitHub)/i.test(src)) bad.push(`${BR}: contains a path of one PC`);

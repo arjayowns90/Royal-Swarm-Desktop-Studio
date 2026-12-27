@@ -148,7 +148,7 @@ export function validateInstall(dir, { blockedRoots = [], platform = process.pla
 
 /**
  * Where to look for an install, best first: the folder saved in machine_local.json, the environment, this app's own
- * folders, then two well-known folder names on the drives the user already keeps projects on (plus C:). Only those drives
+ * folders, then one well-known folder name on the drives the user already keeps projects on (plus C:). Only those drives
  * are looked at, so an empty card reader or a sleeping network drive is never touched.
  * allowHostDetect false (always under tests) = the saved folder and the data folder only.
  */
@@ -161,10 +161,10 @@ export function installCandidates({ savedDir = null, dataDir, env = process.env,
     for (const app of ["RoyalSwarmDesktop", "HivemindDesktop"]) if (env.LOCALAPPDATA) add(path.join(env.LOCALAPPDATA, app, "LocalImageGen"), "app folder"); // the second is an install of the older product
   }
   if (dataDir) add(path.join(dataDir, "LocalImageGen"), "data folder");
-  if (allowHostDetect && dataDir) add(path.join(path.dirname(dataDir), "HivemindDesktop", "LocalImageGen"), "data folder of the older app"); // DAT-14 moves the big model files over; until then they are still there
+  if (allowHostDetect && dataDir) add(path.join(path.dirname(dataDir), "HivemindDesktop", "LocalImageGen"), "data folder of the older app"); // DAT-14 never copies or deletes the big model files: they are used where they are
   if (allowHostDetect && platform === "win32") {
     const drives = [...new Set([...projectPaths.map((p) => /^([A-Za-z]):[\\/]/.exec(String(p || ""))?.[1]?.toUpperCase()).filter(Boolean), "C"])];
-    for (const d of drives) for (const sub of ["ArtificialIntelligence\\LocalImageGen", "LocalImageGen"]) add(`${d}:\\${sub}`, UNCONFIRMED);
+    for (const d of drives) add(`${d}:\\LocalImageGen`, UNCONFIRMED);
   }
   return out;
 }

@@ -127,7 +127,7 @@ describe("1. install folder: files only, nothing started", () => {
   test("candidates: host folders only on project drives plus C:, and none at all without host detection", () => {
     const env = { HIVEMIND_LOCAL_IMAGE_DIR: win("E", "gen"), LOCALAPPDATA: win("C", "Users", "Demo", "AppData", "Local") }; const base = { savedDir: win("D", "mine"), dataDir: "C:\\data", env, projectPaths: [win("F", "code", "a"), win("f", "code", "b"), "\\\\nas\\x"], platform: "win32" };
     const list = installCandidates({ ...base, allowHostDetect: true }).map((c) => c.dir);
-    assert.deepEqual(list, [win("D", "mine"), win("E", "gen"), path.join(env.LOCALAPPDATA, "RoyalSwarmDesktop", "LocalImageGen"), path.join(env.LOCALAPPDATA, "HivemindDesktop", "LocalImageGen"), path.join("C:\\data", "LocalImageGen"), path.join("C:\\", "HivemindDesktop", "LocalImageGen"), win("F", "ArtificialIntelligence", "LocalImageGen"), win("F", "LocalImageGen"), "C:\\ArtificialIntelligence\\LocalImageGen", "C:\\LocalImageGen"]);
+    assert.deepEqual(list, [win("D", "mine"), win("E", "gen"), path.join(env.LOCALAPPDATA, "RoyalSwarmDesktop", "LocalImageGen"), path.join(env.LOCALAPPDATA, "HivemindDesktop", "LocalImageGen"), path.join("C:\\data", "LocalImageGen"), path.join("C:\\", "HivemindDesktop", "LocalImageGen"), win("F", "LocalImageGen"), "C:\\LocalImageGen"]);
     assert.deepEqual(installCandidates(base).map((c) => c.dir), [win("D", "mine"), path.join("C:\\data", "LocalImageGen")]);
   });
   test("under node --test a service never looks at host folders and never starts a real program, even when asked to", async () => {

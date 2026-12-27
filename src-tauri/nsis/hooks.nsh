@@ -194,6 +194,43 @@
   !endif
 !macroend
 
+; A function of its own macro, so that tests/nsis_harness.mjs can use it without the pages.
+!macro HMD_DIR_CONTENT_FN
+  ; Usage: Push dir / Call HmdDirHasContent / Pop $out. 1 when dir has any entry besides "." and "..".
+  Function HmdDirHasContent
+    Exch $R0
+    Push $R1
+    Push $R2
+    Push $R3
+    Push $R4
+    StrCpy $R2 0
+    StrCpy $R4 0
+    ClearErrors
+    FindFirst $R1 $R3 "$R0\*.*"
+    ${IfNot} ${Errors}
+      ${DoWhile} $R3 != ""
+        ${If} $R3 != "."
+        ${AndIf} $R3 != ".."
+          StrCpy $R2 1
+          ${Break}
+        ${EndIf}
+        IntOp $R4 $R4 + 1
+        ${If} $R4 > 4
+          ${Break}
+        ${EndIf}
+        FindNext $R1 $R3
+      ${Loop}
+      FindClose $R1
+    ${EndIf}
+    StrCpy $R0 $R2
+    Pop $R4
+    Pop $R3
+    Pop $R2
+    Pop $R1
+    Exch $R0
+  FunctionEnd
+!macroend
+
 ; ---- the page itself: inserted right before the Finish page (after Tauri declares $PassiveMode / $UpdateMode) ----
 !macro NSIS_HOOK_PREFINISHPAGE
   Page custom CliSelectPageCreate CliSelectPageLeave
@@ -379,39 +416,7 @@
     Pop $R1
   FunctionEnd
 
-  ; Usage: Push dir / Call HmdDirHasContent / Pop $out. 1 when dir has any entry besides "." and "..".
-  Function HmdDirHasContent
-    Exch $R0
-    Push $R1
-    Push $R2
-    Push $R3
-    Push $R4
-    StrCpy $R2 0
-    StrCpy $R4 0
-    ClearErrors
-    FindFirst $R1 $R3 "$R0\*.*"
-    ${IfNot} ${Errors}
-      ${DoWhile} $R3 != ""
-        ${If} $R3 != "."
-        ${AndIf} $R3 != ".."
-          StrCpy $R2 1
-          ${Break}
-        ${EndIf}
-        IntOp $R4 $R4 + 1
-        ${If} $R4 > 4
-          ${Break}
-        ${EndIf}
-        FindNext $R1 $R3
-      ${Loop}
-      FindClose $R1
-    ${EndIf}
-    StrCpy $R0 $R2
-    Pop $R4
-    Pop $R3
-    Pop $R2
-    Pop $R1
-    Exch $R0
-  FunctionEnd
+  !insertmacro HMD_DIR_CONTENT_FN
 
   ; Matches one Uninstall DisplayName (in $R7) against the known CLI / local-model names.
   Function HmdMatchUninstallName
@@ -765,10 +770,40 @@
   ${Loop}
 !macroend
 
-; FOUND = 1 when an installed older app was there. When it cannot be stopped, it stays exactly as it is.
-; Clobbers $R1 - $R6.
-!macro HMD_RETIRE_OLD_APP FOUND
+; DIR = the folder in an UninstallString such as '"<folder>\uninstall.exe" /S', with or without quotes and arguments.
+; "" when it names another program (msiexec) or a folder where the older app is not. Clobbers $R5, $R6.
+!macro HMD_DIR_OF_UNINSTALLER DIR COMMAND
+  StrCpy ${DIR} ""
+  StrCpy $R6 0
+  ${Do}
+    StrCpy $R5 ${COMMAND} 14 $R6
+    ${If} $R5 == ""
+      ${Break}
+    ${EndIf}
+    ${If} $R5 == "\uninstall.exe"
+      StrCpy ${DIR} ${COMMAND} $R6
+      ${Break}
+    ${EndIf}
+    IntOp $R6 $R6 + 1
+  ${Loop}
+  StrCpy $R5 ${DIR} 1
+  ${If} $R5 == '"'
+    StrCpy ${DIR} ${DIR} "" 1
+  ${EndIf}
+  StrCpy $R5 ${DIR} 2 1
+  ${If} $R5 != ":\"
+    StrCpy ${DIR} ""
+  ${ElseIfNot} ${FileExists} "${DIR}\uninstall.exe"
+  ${AndIfNot} ${FileExists} "${DIR}\${HMD_OLD_EXE}"
+    StrCpy ${DIR} ""
+  ${EndIf}
+!macroend
+
+; FOUND = 1 when an installed older app was there, STOPPED = 1 when no copy of it runs any more. When it cannot be stopped,
+; it stays exactly as it is. Clobbers $R1 - $R6 (STOPPED is one of them).
+!macro HMD_RETIRE_OLD_APP FOUND STOPPED
   StrCpy ${FOUND} 0
+  StrCpy ${STOPPED} 0
   ; its folder: the Uninstall entry knows it on any drive, then the folder its setup remembered, then the default one
   ReadRegStr $R1 HKCU "${HMD_UNINSTALL_KEY}\${HMD_OLD_PRODUCT}" "InstallLocation"
   ReadRegStr $R2 HKCU "${HMD_UNINSTALL_KEY}\${HMD_OLD_PRODUCT}" "UninstallString"
@@ -777,10 +812,18 @@
     StrCpy $R1 $R1 -1 1
   ${EndIf}
   ${If} $R1 == ""
+    !insertmacro HMD_DIR_OF_UNINSTALLER $R1 $R2
+  ${EndIf}
+  ${If} $R1 == ""
     ReadRegStr $R1 HKCU "${HMD_OLD_SETUP_KEY}\${HMD_OLD_PRODUCT}" ""
   ${EndIf}
   ${If} $R1 == ""
     StrCpy $R1 "$LOCALAPPDATA\${HMD_OLD_PRODUCT}"
+  ${EndIf}
+  ; without a backslash at its end: it is compared with $INSTDIR below
+  StrCpy $R3 $R1 1 -1
+  ${If} $R3 == "\"
+    StrCpy $R1 $R1 -1
   ${EndIf}
   ${If} $R2 != ""
   ${OrIf} ${FileExists} "$R1\${HMD_OLD_EXE}"
@@ -788,8 +831,8 @@
   ${EndIf}
 
   ${If} ${FOUND} = 1
-    !insertmacro HMD_STOP_OLD_APP $R4
-    ${If} $R4 = 1
+    !insertmacro HMD_STOP_OLD_APP ${STOPPED}
+    ${If} ${STOPPED} = 1
       ; Start with Windows: the same choice for the new app
       ReadRegStr $R3 HKCU "${HMD_RUN_KEY}" "${HMD_OLD_RUN_VALUE}"
       ${If} $R3 == ""
@@ -803,35 +846,61 @@
 
       ; Its own uninstaller knows every file it brought, on any drive, and leaves the user's data alone. "_?=" keeps it in
       ; its folder, so this really waits for it. Never when this app went into the very same folder.
+      ; $R5 = 1 when it did its work or there is none. After a failure it and its registry entry stay, for another try.
+      StrCpy $R5 1
       ${If} $R1 != $INSTDIR
       ${AndIf} ${FileExists} "$R1\uninstall.exe"
+        StrCpy $R3 1
+        ClearErrors
         ExecWait '"$R1\uninstall.exe" /S _?=$R1' $R3
+        ${If} ${Errors}
+        ${OrIf} $R3 <> 0
+          StrCpy $R5 0
+        ${EndIf}
         ; the one file an earlier version brought and 2.12.1 no longer knows: it would keep the folder alive
         Delete "$R1\web\browser_tab_groups.js"
         RMDir "$R1\web"
       ${EndIf}
-      ; what it cannot remove: an exe that was renamed aside, itself, and its folder while its server is still closing
-      ClearErrors
-      FindFirst $R2 $R3 "$R1\${HMD_OLD_EXE}.*.old"
-      ${IfNot} ${Errors}
-        ${DoWhile} $R3 != ""
-          Delete "$R1\$R3"
-          FindNext $R2 $R3
-        ${Loop}
-        FindClose $R2
-      ${EndIf}
+      ; What it cannot remove: an exe that was renamed aside, itself, and its folder while its server is still closing.
+      ; Windows (or a virus scanner) can hold a stopped program for a moment, so all of it is tried again for up to 5 s.
+      ; $R2 = 1 when no copy of the old program is left.
       StrCpy $R6 0
       ${Do}
         Delete "$R1\${HMD_OLD_EXE}"
-        ${If} $R1 == $INSTDIR
-          ${IfNot} ${FileExists} "$R1\${HMD_OLD_EXE}"
+        Delete "$R1\${HMD_OLD_EXE}.old"
+        ClearErrors
+        FindFirst $R2 $R3 "$R1\${HMD_OLD_EXE}.*.old"
+        ${IfNot} ${Errors}
+          ${DoWhile} $R3 != ""
+            Delete "$R1\$R3"
+            FindNext $R2 $R3
+          ${Loop}
+          FindClose $R2
+        ${EndIf}
+        StrCpy $R2 0
+        ${IfNot} ${FileExists} "$R1\${HMD_OLD_EXE}"
+        ${AndIfNot} ${FileExists} "$R1\${HMD_OLD_EXE}.old"
+        ${AndIfNot} ${FileExists} "$R1\${HMD_OLD_EXE}.*.old"
+          StrCpy $R2 1
+          ${If} $R1 == $INSTDIR
             ${Break}
           ${EndIf}
-        ${Else}
-          Delete "$R1\uninstall.exe"
+          ${If} $R5 = 1
+            Delete "$R1\uninstall.exe"
+          ${EndIf}
           RMDir "$R1"
           ${IfNot} ${FileExists} "$R1\*.*"
             ${Break}
+          ${EndIf}
+          ; the folder is still there: only an empty one is worth waiting for, not one with other files in it
+          ${If} $R5 = 0
+          ${OrIfNot} ${FileExists} "$R1\uninstall.exe"
+            Push "$R1"
+            Call HmdDirHasContent
+            Pop $R3
+            ${If} $R3 = 1
+              ${Break}
+            ${EndIf}
           ${EndIf}
         ${EndIf}
         IntOp $R6 $R6 + 1
@@ -842,13 +911,17 @@
       ${Loop}
 
       ; shortcuts and registry entries, also when its uninstaller was missing
-      Delete "${HMD_DESKTOP_DIR}\${HMD_OLD_PRODUCT}.lnk"
-      Delete "${HMD_PROGRAMS_DIR}\${HMD_OLD_PRODUCT}.lnk"
-      Delete "${HMD_PROGRAMS_DIR}\${HMD_OLD_PRODUCT}\${HMD_OLD_PRODUCT}.lnk"
-      RMDir "${HMD_PROGRAMS_DIR}\${HMD_OLD_PRODUCT}"
-      DeleteRegKey HKCU "${HMD_UNINSTALL_KEY}\${HMD_OLD_PRODUCT}"
-      DeleteRegKey HKCU "${HMD_OLD_SETUP_KEY}\${HMD_OLD_PRODUCT}"
-      DeleteRegKey /ifempty HKCU "${HMD_OLD_SETUP_KEY}"
+      ${If} $R2 = 1
+        Delete "${HMD_DESKTOP_DIR}\${HMD_OLD_PRODUCT}.lnk"
+        Delete "${HMD_PROGRAMS_DIR}\${HMD_OLD_PRODUCT}.lnk"
+        Delete "${HMD_PROGRAMS_DIR}\${HMD_OLD_PRODUCT}\${HMD_OLD_PRODUCT}.lnk"
+        RMDir "${HMD_PROGRAMS_DIR}\${HMD_OLD_PRODUCT}"
+        ${If} $R5 = 1
+          DeleteRegKey HKCU "${HMD_UNINSTALL_KEY}\${HMD_OLD_PRODUCT}"
+          DeleteRegKey HKCU "${HMD_OLD_SETUP_KEY}\${HMD_OLD_PRODUCT}"
+          DeleteRegKey /ifempty HKCU "${HMD_OLD_SETUP_KEY}"
+        ${EndIf}
+      ${EndIf}
     ${EndIf}
   ${EndIf}
 !macroend
@@ -862,9 +935,11 @@
   Push $R5
   Push $R6
   !insertmacro HMD_USER_CONTEXT
-  !insertmacro HMD_RETIRE_OLD_APP $R0
+  !insertmacro HMD_RETIRE_OLD_APP $R0 $R4
   !insertmacro HMD_RESTORE_CONTEXT
+  ; never next to an older app that is still running: both would work on the same data
   ${If} $R0 = 1
+  ${AndIf} $R4 = 1
     StrCpy $R2 0
     ${If} ${Silent}
     ${OrIf} $PassiveMode = 1

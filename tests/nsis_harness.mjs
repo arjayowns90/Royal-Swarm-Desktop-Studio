@@ -56,6 +56,9 @@ Section
   WriteRegStr HKCU "\${HMD_OLD_SETUP_KEY}\\\${HMD_OLD_PRODUCT}" "" "$INSTDIR"
 SectionEnd
 Section Uninstall
+  IfFileExists "$INSTDIR\\fail.txt" 0 +3
+  SetErrorLevel 5
+  Quit
   Delete "$INSTDIR\\server\\index.mjs"
   RMDir "$INSTDIR\\server"
   Delete "$INSTDIR\\\${HMD_OLD_EXE}"
@@ -65,8 +68,12 @@ Section Uninstall
   DeleteRegValue HKCU "\${HMD_RUN_KEY}" "\${HMD_OLD_RUN_VALUE}"
 SectionEnd
 `);
-  make("new_setup.nsi", `!addplugindir "${nsis.plugin}"\n!include MUI2.nsh\n!include FileFunc.nsh\n!include LogicLib.nsh\n${defines}!define INSTALLMODE "currentUser"\n!define MAINBINARYNAME "${names.newExe.replace(/\.exe$/, "")}"
-!include "${HOOKS}"\nName "n"\nOutFile "new_setup.exe"\nVar PassiveMode
+  // the second one runs the same hooks, but its kill does nothing: an older app that cannot be stopped
+  const noKill = path.join(build, "hooks_nokill.nsh"); const real = fs.readFileSync(HOOKS, "utf8");
+  if (!real.includes("::KillProcessCurrentUser")) throw new Error("hooks.nsh no longer stops the older app");
+  fs.writeFileSync(noKill, real.replaceAll("::KillProcessCurrentUser", "::FindProcessCurrentUser"), "utf8");
+  for (const [out, hooks] of [["new_setup", HOOKS], ["new_setup_nokill", noKill]]) make(`${out}.nsi`, `!addplugindir "${nsis.plugin}"\n!include MUI2.nsh\n!include FileFunc.nsh\n!include LogicLib.nsh\n${defines}!define INSTALLMODE "currentUser"\n!define MAINBINARYNAME "${names.newExe.replace(/\.exe$/, "")}"
+!include "${hooks}"\nName "n"\nOutFile "${out}.exe"\nVar PassiveMode\n!insertmacro HMD_DIR_CONTENT_FN
 Section
   SetOutPath "$INSTDIR"
   File "${names.newExe}"
@@ -80,7 +87,12 @@ SectionEnd
   return {
     names, desktop, programs, running,
     installOld: (dir) => run("old_setup.exe", ["/S", `/D=${dir}`]),
-    installNew: (dir, args = ["/S"]) => run("new_setup.exe", [...args, `/D=${dir}`]),
+    installNew: (dir, args = ["/S"], { kill = true } = {}) => run(kill ? "new_setup.exe" : "new_setup_nokill.exe", [...args, `/D=${dir}`]),
+    /** Keeps a program file locked for about `seconds` by running it. */
+    hold: (file, seconds) => spawn(file, ["-n", String(seconds + 1), "127.0.0.1"], { stdio: "ignore", windowsHide: true }).unref(),
+    dropLocation: () => reg("delete", `HKCU\\${key}\\Uninstall\\${names.product}`, "/v", "InstallLocation", "/f"),
+    dropSetupKey: () => reg("delete", `HKCU\\${key}\\Setup`, "/f"),
+    setUninstallString: (value) => reg("add", `HKCU\\${key}\\Uninstall\\${names.product}`, "/v", "UninstallString", "/t", "REG_SZ", "/d", value, "/f"),
     startOld: async (dir) => {
       const child = spawn(path.join(dir, names.oldExe), ["-n", "60", "127.0.0.1"], { stdio: "ignore", windowsHide: true });
       child.unref();

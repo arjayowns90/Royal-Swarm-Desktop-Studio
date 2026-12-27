@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // v1.0.0 (WRK-39): the one way to build the Windows release. Usage:
-//   node scripts/build_release.mjs              build, move the setup to dist/, sign it, scan everything for personal paths
+//   node scripts/build_release.mjs              build, move the setup to dist/, sign it, scan everything (see fileLeaks())
 //   node scripts/build_release.mjs --no-sign    the same without a signature (a PC without the release key)
 //   node scripts/build_release.mjs --scan-only  only the scan of what is already built
 //
@@ -12,7 +12,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { SECRET_TEXT } from "../server/uncommitted_files.mjs";
 import { hashFileSha256Sync } from "../server/update_signing.mjs";
+import { SAFE_USER_NAMES } from "../tests/guards/data_safety.guard.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TAURI_CLI = "@tauri-apps/cli@2.13.0"; // the version src-tauri/nsis/installer.nsi was made for, and the one of the preview workflow: another one may not pack
@@ -46,18 +48,88 @@ export function personalLeaks(buf, patterns = personalPatterns()) {
   return patterns.filter(({ re }) => re.test(text) || re.test(wide)).map(({ why }) => why);
 }
 
+const FREE_MAIL = /^(?:(?:gmail|googlemail|outlook|hotmail|live|msn|yahoo|ymail|rocketmail|icloud|aol|gmx|proton|protonmail|fastmail|zoho|yandex)\.[a-z.]{2,8}|(?:me|mac|mail)\.com|pm\.me|web\.de)$/;
+const SAFE_MAIL_DOMAIN = /^(?:users\.noreply\.github\.com|example\.(?:com|net|org)|(?:.+\.)?(?:localhost|example|invalid|test))$/;
+/** Public addresses that belong in the sources: the ones of services, the credit a license asks for, and a sample in a Rust test. */
+const SAFE_MAIL = new Set(["git@github.com", "noreply@github.com", "noreply@anthropic.com", "biljir@pobox.com", "a@b.com"]);
+const USER_FOLDER = /[a-z]:[\\/]+Users[\\/]+(?![([])([^\\/:*?"<>|\s$%{}`'\0]+)/gi;
+const isTestFile = (rel) => /^tests[\\/]/.test(rel);
+const isBinary = (rel) => /\.(?:exe|dll|node|bin|png|webp|jpe?g|gif|ico|woff2?|ttf)$/i.test(rel);
+
+/** The same bytes read as plain text and as UTF-16, from an even and from an odd place. */
+function readings(buf) {
+  const plain = buf.toString("latin1");
+  if (!plain.includes("\0")) return [plain];
+  // whole pairs in a copy of their own: Node 24 crashes without a word on an odd number of bytes from an odd address
+  const wide = (from) => Buffer.from(buf.subarray(from, from + ((buf.length - from) & ~1))).toString("utf16le");
+  return [plain, wide(0), wide(1)];
+}
+
+/** Every mail address in `text`, in small letters. Looks only around each "@": one pattern over a 20 MB program takes minutes. */
+function* mails(text) {
+  for (let at = text.indexOf("@"); at >= 0; at = text.indexOf("@", at + 1)) {
+    const name = /[\w.%+-]+$/.exec(text.slice(Math.max(0, at - 64), at))?.[0];
+    const domain = name && /^(?:[a-z0-9-]{1,63}\.){0,8}[a-z0-9-]{2,63}/i.exec(text.slice(at + 1, at + 256))?.[0];
+    if (domain) yield [`${name}@${domain}`.toLowerCase(), domain.toLowerCase()];
+  }
+}
+
+function realMail(rel, text, own) {
+  for (const [mail, domain] of mails(text)) {
+    if (FREE_MAIL.test(domain) || own.includes(mail)) return true; // never fine, in no file
+    if (isTestFile(rel) || isBinary(rel)) continue; // made-up addresses of the tests; other people's libraries, and packed bytes that only look like one
+    if (SAFE_MAIL.has(mail) || SAFE_MAIL_DOMAIN.test(domain) || !/\.[a-z]{2,}$/.test(domain) || /^\dx\.\w+$/.test(domain)) continue; // name@2x.png is a picture
+    return true;
+  }
+  return false;
+}
+
+/** Everything that may not be published in `buf`, the content of `rel` ([] = clean): folders, mail addresses, keys. */
+export function fileLeaks(rel, buf, { home = os.homedir(), root = ROOT, user = os.userInfo().username, emails = [] } = {}) {
+  const out = personalLeaks(buf, personalPatterns({ home, root }));
+  const texts = readings(buf);
+  const own = emails.map((m) => m.toLowerCase()).filter((m) => m && !SAFE_MAIL_DOMAIN.test(m.split("@")[1] || ""));
+  const safe = (name) => SAFE_USER_NAMES.includes(name.toLowerCase());
+  const account = user && !safe(user) ? new RegExp(`[\\\\/](?:Users|home)[\\\\/]+${user.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "i") : null;
+  if (texts.some((t) => account?.test(t) || [...t.matchAll(USER_FOLDER)].some((m) => !safe(m[1])))) out.push("a user folder");
+  if (texts.some((t) => realMail(rel, t, own))) out.push("a mail address");
+  if (!isTestFile(rel) && texts.some((t) => SECRET_TEXT.some((re) => re.test(t)))) out.push("a key or token"); // the redaction tests are full of made-up keys
+  return out;
+}
+
+/** Commits whose author or committer shows a real address. rows = [hash, author, mail, committer, mail]. */
+export function commitLeaks(rows) {
+  const hidden = (mail) => /@users\.noreply\.github\.com$/i.test(mail) || mail === "noreply@github.com";
+  return rows.filter(([, an, ae, cn, ce]) => !hidden(ae) || !hidden(ce) || /\S@\S/.test(an + cn)).map(([hash]) => `commit ${hash.slice(0, 7)}: the author or committer shows a real mail address`);
+}
+
+function git(...args) {
+  const r = spawnSync("git", args, { cwd: ROOT, encoding: "utf8", windowsHide: true, timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+  return r.status === 0 ? r.stdout : null;
+}
+
+function commits() {
+  const text = git("log", "--format=%H%x00%an%x00%ae%x00%cn%x00%ce");
+  if (!text) throw new Error("git log failed");
+  return text.trim().split("\n").map((l) => l.trim().split("\0"));
+}
+
 function repoFiles() {
-  const r = spawnSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: ROOT, encoding: "utf8", windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
-  if (r.status !== 0) throw new Error("git ls-files failed");
-  return r.stdout.split("\0").filter(Boolean).map((f) => path.join(ROOT, f)).filter((f) => fs.existsSync(f));
+  const list = git("ls-files", "-z", "--cached", "--others", "--exclude-standard");
+  if (list === null) throw new Error("git ls-files failed");
+  return list.split("\0").filter(Boolean).map((f) => path.join(ROOT, f)).filter((f) => fs.existsSync(f));
 }
 
 function scan() {
   const files = [EXE, SETUP, ...repoFiles()];
-  let bad = 0;
-  for (const f of files) for (const why of personalLeaks(fs.readFileSync(f))) { bad++; console.error(`LEAK ${path.relative(ROOT, f)}: ${why}`); }
-  console.log(`privacy scan: ${files.length} files (the program, the setup, all sources), ${bad} leaks`);
-  if (bad) throw new Error("personal paths found: do not publish this build");
+  const emails = [git("config", "user.email")?.trim()].filter(Boolean);
+  const log = commits();
+  const found = commitLeaks(log);
+  for (const f of files) { const rel = path.relative(ROOT, f); for (const why of fileLeaks(rel, fs.readFileSync(f), { emails })) found.push(`${rel}: ${why}`); }
+  for (const line of found) console.error(`LEAK ${line}`);
+  const bad = found.length;
+  console.log(`privacy scan: ${files.length} files (the program, the setup, all sources) and ${log.length} commits, ${bad} leaks`);
+  if (bad) throw new Error("personal data found: do not publish this build");
 }
 
 function run(cmd, args, opts = {}) {

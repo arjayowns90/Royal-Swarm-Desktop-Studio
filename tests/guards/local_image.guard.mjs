@@ -28,7 +28,7 @@ export async function run(ctx) {
   need(/if \(!insideDir\(real, root\) \|\| canon\(real\) === canon\(root\)\) return/.test(li) && /realpathSync\.native/.test(li) && /if \(inBlocked\(root\) \|\| inBlocked\(dir\)\) return no\(/.test(li) && /if \(\/\^\[\\\\\/\]\{2\}\/\.test\(p\)\) return "network and device paths/.test(li), `${LI}: every file of the install is resolved inside it, outside bee-writable folders and never on a network path`);
   need(/const hostDetect = allowHostDetect === true && !underTests\(\);/.test(li) && /if \(!spawnImpl && underTests\(\)\) return/.test(li) && /const underTests = \(\) => Boolean\(process\.env\.NODE_TEST_CONTEXT\);/.test(li), `${LI}: under tests no host folder is looked at and nothing real is started`);
   need(/if \(p === "end_now"\) return/.test(li) && /if \(p === "wind_down"\) return/.test(li), `${LI}: END NOW and WIND DOWN refuse new pictures`);
-  need(/if \(v\.ok && c\.source === UNCONFIRMED\) \{ found = \{ ok: false,/.test(li) && /add\(`\$\{d\}:\\\\\$\{sub\}`, UNCONFIRMED\)/.test(li), `${LI}: an install that was only found on a drive is offered, never used, until the user saves it`);
+  need(/if \(v\.ok && c\.source === UNCONFIRMED\) \{ found = \{ ok: false,/.test(li) && /add\(`\$\{d\}:\\\\LocalImageGen`, UNCONFIRMED\)/.test(li), `${LI}: an install that was only found on a drive is offered, never used, until the user saves it`);
   need(/const no = barred\(\); if \(no\) return no;\s*const res = await execute\(/.test(li), `${LI}: the protocol and the Settings switch are asked once more right before the program starts`);
   need(/if \(g\?\.ok === true\) return null;/.test(li) && /catch \{\s*\}\s*return \{ code: "hardware_unavailable",/.test(li), `${LI}: a hardware guard that throws or gives no clear answer starts nothing`);
   need(/getProtocol: \(\) => \(endingNow \? "end_now" : store\.getProtocol\(\)\)/.test(idx) && /const endNow = async \(reason = ""\) => \{ endingNow\+\+; try \{ return await endEverything\(reason\); \} finally \{ endingNow--; \} \};/.test(idx), `${IDX}: while END NOW still runs, no picture is admitted`);
@@ -40,7 +40,7 @@ export async function run(ctx) {
   need(/if \(optionId === "local_image"\) \{/.test(idx) && idx.indexOf("if (optionId === \"local_image\") {") < idx.indexOf("await generateImageViaApi({"), `${IDX}: a local picture never reaches the paid image API`);
   for (const { rel, text } of [...ctx.list({ under: "server", ext: ".mjs" }), ...ctx.list({ under: "web", ext: ".js" })]) {
     const code = stripJsComments(text);
-    if (/["'`][A-Za-z]:(?:\\\\|\/)(?:ArtificialIntelligence|LocalImageGen)/.test(code)) one.push(`${rel}: a personal drive path is hardcoded (use installCandidates())`);
+    if (/["'`][A-Za-z]:(?:\\\\|\/)(?:ArtificialIntelligence|LocalImageGen)|ArtificialIntelligence[\\/]/.test(code)) one.push(`${rel}: a personal drive path is hardcoded (use installCandidates())`);
     if (rel !== LI && /["'`\\/]sd-(?:cli|server)(?:\.exe)?["'`]/.test(code)) one.push(`${rel}: only ${LI} may name or start the sd-cli program`);
   }
 

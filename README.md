@@ -247,7 +247,7 @@ npm start    # serves http://127.0.0.1:4789 (no npm install: there are no depend
 
 **Coming from Hivemind Desktop?** The Windows setup closes the old app and replaces it (from source: close it yourself first,
 tray icon, Stop All & Exit). The first start copies your chats, settings, keys, attachments and Browser sign-ins into the new data
-folder. The old folder is tidied away only after the copy is complete and checked. Open bee worktrees are not copied and never deleted.
+folder. From the old folder, only files whose copy was checked one by one are removed. What was not copied stays there: bee worktrees, older backups and AI models.
 
 <details>
 <summary>Developer commands</summary>

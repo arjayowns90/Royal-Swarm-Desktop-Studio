@@ -51,7 +51,7 @@ const SECRET_NAMES = [
 const SECRET_FOLDERS = /(?:^|\/)\.(?:ssh|aws|gnupg)\//i;
 const SECRET_WORD = "(?:api[_-]?key|secret|access[_-]?token|auth[_-]?token|refresh[_-]?token|password|passwd|passphrase|private[_-]?key)";
 const PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/;
-const SECRET_TEXT = [
+export const SECRET_TEXT = [
   PRIVATE_KEY, /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/, /\bgh[pousr]_[A-Za-z0-9]{30,}/, /\bgithub_pat_\w{40,}/, /\bglpat-[\w-]{20,}/,
   /\bsk-(?=[\w-]*[A-Z])(?=[\w-]*\d)[\w-]{20,}/, /\b[sr]k_live_[A-Za-z0-9]{16,}/, /\bAIza[\w-]{35}/, /\bxox[abeprs]-[\w-]{10,}/, /\bnpm_[A-Za-z0-9]{36}/, /\bhf_[A-Za-z0-9]{30,}/,
   /\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}/, /\b_auth(?:Token)?\s*=\s*(?!\$)\S{8,}/, /\bBearer\s+(?=[\w.~+/-]*\d)[\w.~+/-]{24,}/, /:\/\/[^\s/:@"'<>${}]+:(?=[^\s/@"'<>]*\d)[^\s/@"'<>${}]{8,}@/,

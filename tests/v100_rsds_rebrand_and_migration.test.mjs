@@ -14,8 +14,9 @@ import { clientMetadataUrl } from "../server/mcp_oauth.mjs";
 import { DEFAULT_REPO } from "../server/updater.mjs";
 import { IMPORT_MARKER, IMPORT_STAGE, importDue, importLegacyData } from "../server/legacy_import.mjs";
 import { cleanUpLegacyData } from "../server/legacy_cleanup.mjs";
+import { installCandidates } from "../server/local_image.mjs";
 import { LEGACY_BRIDGE_DOMAIN, RELEASE_DOMAIN, verifyReleaseSignature } from "../server/update_signing.mjs";
-import { personalLeaks, personalPatterns, releaseEnv, remapFlags } from "../scripts/build_release.mjs";
+import { commitLeaks, fileLeaks, personalLeaks, personalPatterns, releaseEnv, remapFlags } from "../scripts/build_release.mjs";
 import { buildHarness, findNsis } from "./nsis_harness.mjs";
 import { StateStore, dataDirOverride, defaultDataDir, legacyDataDir } from "../server/state_store.mjs";
 import { startServer } from "../server/index.mjs";
@@ -175,16 +176,27 @@ describe("v1.0.0: the first start copies the older app's data", () => {
       assert.ok(fs.existsSync(path.join(dataDir, IMPORT_MARKER)));
       const state = await (await fetch(`http://127.0.0.1:${app.port}/api/state`)).text();
       assert.ok(state.includes("An old chat"));
-      assert.deepEqual(await app.legacyCleanup, { status: "done", stays: ["worktrees"] });
+      const { status, stays } = await app.legacyCleanup;
+      assert.equal(status, "done");
+      for (const rel of ["worktrees", "server.log", "browser-profile-native"]) assert.ok(stays.includes(rel), `${rel} was not copied, so it stays`);
+      for (const rel of ["hivemind.db", "keystore.json", "attachments", "context"]) assert.ok(!stays.includes(rel), `${rel} was copied and is gone`);
     } finally { await app.close(); }
-    assert.deepEqual(snapshot(legacyDir), before.filter((x) => x.startsWith("worktrees")), "only the worktrees are left, byte for byte");
+    const left = snapshot(legacyDir);
+    assert.deepEqual(left.filter((x) => !before.includes(x)), [], "whatever is left is byte for byte what it was");
+    assert.deepEqual(left.filter((x) => x.startsWith("worktrees")), before.filter((x) => x.startsWith("worktrees")));
   });
 });
 
 describe("v1.0.0: the older folder goes only after its copy is proven", () => {
   const marker = (dataDir) => JSON.parse(fs.readFileSync(path.join(dataDir, IMPORT_MARKER), "utf8"));
   const clean = (o, lines = []) => cleanUpLegacyData({ ...o, waits: [], log: (l) => lines.push(l) });
-  const noWorktrees = () => { const o = oldApp(); fs.rmSync(path.join(o.legacyDir, "worktrees"), { recursive: true }); return o; };
+  /** An older folder in which every file is one that gets copied: afterwards nothing has to stay. */
+  const noWorktrees = () => {
+    const o = oldApp();
+    for (const rel of ["worktrees", "server.log", "browser-profile-native/Default/Cache"]) fs.rmSync(path.join(o.legacyDir, rel), { recursive: true });
+    put(o.legacyDir, "installer_preset.json", '{"applied":true}');
+    return o;
+  };
   const intact = async (o, reason) => {
     const before = snapshot(o.legacyDir);
     const lines = [];
@@ -199,7 +211,7 @@ describe("v1.0.0: the older folder goes only after its copy is proven", () => {
 
   test("no worktrees: chats, notes, settings and keys are in the new folder, the check says ok, the old folder is gone", async () => {
     const o = noWorktrees();
-    put(o.legacyDir, "backups/old.bak", "b"); put(o.legacyDir, "updates/upd-3.0.0-x/setup.exe", "MZ"); put(o.legacyDir, "plugins-v2/p/plugin.json", "{}"); put(o.legacyDir, "cache/models_catalog_cache.json", "{}");
+    put(o.legacyDir, "backups/old.bak", "b"); put(o.legacyDir, "plugins-v2/p/plugin.json", "{}"); put(o.legacyDir, "cache/models_catalog_cache.json", "{}");
     const was = chats(o.legacyDir);
     await importLegacyData(o);
     assert.equal(marker(o.dataDir).cleanup.state, "due");
@@ -211,15 +223,107 @@ describe("v1.0.0: the older folder goes only after its copy is proven", () => {
     for (const rel of ["context/atlas_context.md", "keystore.json", "desktop_settings.json", "attachments/a.png", "plugins-v2/p/plugin.json", "cache/models_catalog_cache.json"]) assert.ok(fs.statSync(path.join(o.dataDir, rel)).size > 0, rel);
     assert.deepEqual(await clean(o), { status: "not_due" }, "once");
   });
-  test("an empty worktrees/ goes too; one with anything in it is the only thing that stays", async () => {
+  test("an empty worktrees/ goes too; one with anything in it stays as it is, empty folders inside included", async () => {
     const empty = noWorktrees(); fs.mkdirSync(path.join(empty.legacyDir, "worktrees"));
     await importLegacyData(empty); await clean(empty);
     assert.ok(!fs.existsSync(empty.legacyDir));
-    const o = oldApp(); const trees = snapshot(path.join(o.legacyDir, "worktrees"));
+    const o = noWorktrees(); put(o.legacyDir, "worktrees/atlas/bee-1/big.bin", "a project copy"); fs.mkdirSync(path.join(o.legacyDir, "worktrees/atlas/empty"));
+    const trees = snapshot(path.join(o.legacyDir, "worktrees"));
     await importLegacyData(o);
     assert.deepEqual(await clean(o), { status: "done", stays: ["worktrees"] });
-    assert.deepEqual(fs.readdirSync(o.legacyDir), ["worktrees"]);
     assert.deepEqual(snapshot(path.join(o.legacyDir, "worktrees")), trees);
+  });
+  test("only files on the verified list are deleted: old backups, skipped folders and files that came later all stay", async () => {
+    const o = noWorktrees();
+    for (let i = 1; i <= 5; i++) { put(o.legacyDir, `backups/copy${i}.bak`, `b${i}`); fs.utimesSync(path.join(o.legacyDir, `backups/copy${i}.bak`), 1000 + i, 1000 + i); }
+    put(o.legacyDir, "updates/upd/setup.exe", "MZ"); put(o.legacyDir, "server.log", "log");
+    await importLegacyData(o);
+    const list = marker(o.dataDir).cleanup.verifiedFiles;
+    assert.ok(list.some((f) => f.path === "context/atlas_context.md" && f.size > 0) && list.every((f) => !/copy[12]\.bak|updates|server\.log|hivemind\.db/.test(f.path)), JSON.stringify(list));
+    put(o.legacyDir, "attachments/later.png", "added after the copy"); put(o.legacyDir, "brand-new/note.md", "mine");
+    assert.deepEqual(await clean(o), { status: "done", stays: ["attachments", "backups", "brand-new", "server.log", "updates"] });
+    assert.deepEqual(fs.readdirSync(o.legacyDir, { recursive: true }).map((x) => String(x).replaceAll("\\", "/")).sort(), ["attachments", "attachments/later.png", "backups", "backups/copy1.bak", "backups/copy2.bak", "brand-new", "brand-new/note.md", "server.log", "updates", "updates/upd", "updates/upd/setup.exe"]);
+  });
+  test("a file that was already in the new folder counts only when it is the same one", async () => {
+    const o = noWorktrees(); put(o.legacyDir, "context/same_size.md", "AAAA"); put(o.legacyDir, "context/equal.md", "equal");
+    put(o.dataDir, "attachments/a.png", "x"); put(o.dataDir, "context/same_size.md", "BBBB"); put(o.dataDir, "context/equal.md", "equal");
+    await importLegacyData(o);
+    const list = marker(o.dataDir).cleanup.verifiedFiles.map((f) => f.path);
+    assert.deepEqual(["attachments/a.png", "context/same_size.md", "context/equal.md"].map((p) => list.includes(p)), [false, false, true]);
+    assert.deepEqual(await clean(o), { status: "done", stays: ["attachments", "context"] });
+    assert.equal(fs.readFileSync(path.join(o.legacyDir, "attachments/a.png"), "utf8"), "picture");
+    assert.deepEqual([fs.readdirSync(path.join(o.legacyDir, "context")), fs.readFileSync(path.join(o.dataDir, "context/same_size.md"), "utf8")], [["same_size.md"], "BBBB"]);
+  });
+  test("every copy is looked at again right before its original goes", async () => {
+    const o = noWorktrees(); put(o.legacyDir, "context/b.md", "bbb"); put(o.legacyDir, "context/c.md", "ccc");
+    await importLegacyData(o);
+    fs.rmSync(path.join(o.dataDir, "attachments/a.png")); put(o.dataDir, "context/b.md", "b"); put(o.legacyDir, "context/c.md", "CCC");
+    assert.deepEqual(await clean(o), { status: "done", stays: ["attachments", "context"] });
+    assert.deepEqual(fs.readdirSync(path.join(o.legacyDir, "context")), ["b.md", "c.md"]);
+  });
+  test("a list that points outside the older folder deletes nothing there", async () => {
+    const o = noWorktrees(); await importLegacyData(o);
+    const outside = path.join(o.root, "mine.txt"); put(o.root, "mine.txt", "mine"); put(o.root, "elsewhere/deep.txt", "mine");
+    fs.symlinkSync(path.join(o.root, "elsewhere"), path.join(o.legacyDir, "linked"), "junction");
+    const m = marker(o.dataDir); const entry = (p, f) => { const st = fs.statSync(f); return { path: p, size: st.size, mtimeMs: st.mtimeMs }; };
+    put(o.dataDir, "linked/deep.txt", "mine");
+    m.cleanup.verifiedFiles.push(entry("../mine.txt", outside), entry(outside, outside), entry("linked/deep.txt", path.join(o.root, "elsewhere/deep.txt")), null, { path: 7 });
+    put(o.dataDir, IMPORT_MARKER, JSON.stringify(m));
+    assert.deepEqual(await clean(o), { status: "done", stays: ["linked"] });
+    assert.ok(fs.existsSync(outside) && fs.existsSync(path.join(o.root, "elsewhere/deep.txt")));
+  });
+  test("a write to the old database while its copy is being checked stops the cleanup", async () => {
+    const o = noWorktrees(); const db = path.join(o.legacyDir, "hivemind.db"); const { prepare } = DatabaseSync.prototype; let wrote = 0;
+    DatabaseSync.prototype.prepare = function (sql, ...rest) { if (sql === "PRAGMA quick_check" && !wrote++) fs.utimesSync(db, new Date(), new Date(Date.now() + 5000)); return prepare.call(this, sql, ...rest); };
+    try { await importLegacyData(o); } finally { DatabaseSync.prototype.prepare = prepare; }
+    assert.equal(wrote, 1);
+    assert.equal((await clean(o)).status, "kept");
+    assert.ok(fs.existsSync(db) && fs.existsSync(path.join(o.legacyDir, "keystore.json")));
+  });
+  test("a file that was locked is copied at a later start, and only then the older folder may go", async () => {
+    const o = noWorktrees(); const copyFile = fs.promises.copyFile; const lines = [];
+    const locked = async (fn) => { fs.promises.copyFile = async (from, to) => { if (String(from).endsWith("Cookies")) throw Object.assign(new Error("locked"), { code: "EBUSY" }); return copyFile(from, to); }; try { return await fn(); } finally { fs.promises.copyFile = copyFile; } };
+    const name = "browser-profile-native/Default/Network/Cookies"; const before = snapshot(o.legacyDir);
+    assert.equal((await locked(() => importLegacyData({ ...o, log: (l) => lines.push(l) }))).status, "imported");
+    assert.deepEqual([marker(o.dataDir).pending, marker(o.dataDir).cleanup.state], [[name], "pending"]);
+    assert.ok(lines.some((l) => /WARNING.*tried again at the next start/.test(l)));
+    assert.deepEqual(await clean(o), { status: "not_due" });
+    const again = await locked(() => importLegacyData(o));
+    assert.deepEqual([again.status, again.pending], ["retried", [name]]);
+    assert.deepEqual(snapshot(o.legacyDir), before);
+    put(o.dataDir, "context/atlas_context.md", "edited in the new app");
+    assert.deepEqual(await importLegacyData(o), { status: "retried", copied: 1, pending: [] });
+    assert.equal(fs.readFileSync(path.join(o.dataDir, name), "utf8"), "sign-ins");
+    assert.equal(fs.readFileSync(path.join(o.dataDir, "context/atlas_context.md"), "utf8"), "edited in the new app", "a retry copies only what is missing");
+    assert.deepEqual(await importLegacyData(o), { status: "not_due" });
+    assert.deepEqual(await clean(o), { status: "done", stays: ["context"] });
+  });
+  test("a retry never replaces a file the new app made meanwhile, and a used older app is never tidied", async () => {
+    const o = noWorktrees(); const copyFile = fs.promises.copyFile;
+    fs.promises.copyFile = async (from, to) => { if (/Cookies|a\.png/.test(String(from))) throw Object.assign(new Error("locked"), { code: "EBUSY" }); return copyFile(from, to); };
+    try { await importLegacyData(o); } finally { fs.promises.copyFile = copyFile; }
+    put(o.dataDir, "browser-profile-native/Default/Network/Cookies", "new sign-ins");
+    const db = new DatabaseSync(path.join(o.legacyDir, "hivemind.db")); db.exec("CREATE TABLE later (a)"); db.close();
+    const before = snapshot(o.legacyDir);
+    assert.deepEqual(await importLegacyData(o), { status: "retried", copied: 1, pending: [] });
+    assert.equal(fs.readFileSync(path.join(o.dataDir, "browser-profile-native/Default/Network/Cookies"), "utf8"), "new sign-ins");
+    assert.deepEqual([marker(o.dataDir).cleanup.state, (await clean(o)).status], ["kept", "not_due"]);
+    assert.deepEqual(snapshot(o.legacyDir), before);
+  });
+  test("the marker says running before the old database goes, and a stop right there is finished later", async () => {
+    const o = noWorktrees(); await importLegacyData(o); const real = fs.rmSync; let seen = null;
+    fs.rmSync = (p, opt) => { if (String(p) === path.join(o.legacyDir, "hivemind.db")) { seen = marker(o.dataDir).cleanup.state; throw Object.assign(new Error("power cut"), { code: "ECUT" }); } return real(p, opt); };
+    try { assert.equal((await clean(o)).status, "partly"); } finally { fs.rmSync = real; }
+    assert.equal(seen, "running");
+    assert.ok(fs.existsSync(path.join(o.legacyDir, "hivemind.db")) && fs.existsSync(path.join(o.legacyDir, "keystore.json")));
+    assert.deepEqual(await clean(o), { status: "done", stays: [] });
+  });
+  test("a marker without a list of verified files deletes nothing", async () => {
+    for (const state of ["due", "running"]) {
+      const o = noWorktrees(); await importLegacyData(o); const before = snapshot(o.legacyDir);
+      const m = marker(o.dataDir); put(o.dataDir, IMPORT_MARKER, JSON.stringify({ ...m, cleanup: { state, source: m.cleanup.source } }));
+      assert.equal((await clean(o)).status, "kept"); assert.deepEqual(snapshot(o.legacyDir), before);
+    }
   });
   test("a database that fails the integrity check: the app starts, the old folder stays 100% intact", async () => {
     const o = noWorktrees();
@@ -255,25 +359,23 @@ describe("v1.0.0: the older folder goes only after its copy is proven", () => {
     try { held.prepare("SELECT count(*) FROM sqlite_master").get(); assert.equal((await clean(open)).status, "partly"); assert.deepEqual(fs.readdirSync(open.legacyDir).filter((n) => !/-(wal|shm)$/.test(n)), names); } finally { held.close(); }
     assert.deepEqual(await clean(open), { status: "done", stays: [] }, "the next start finishes it");
   });
-  test("a cleanup that was cut off goes on; a link in the old folder goes, what it points to stays", async () => {
+  test("a cleanup that was cut off goes on; a link in the old folder and what it points to stay", async () => {
     const o = noWorktrees(); await importLegacyData(o);
-    const outside = path.join(o.root, "outside"); put(outside, "mine.txt", "mine");
-    fs.symlinkSync(outside, path.join(o.legacyDir, "linked"), "junction");
+    const outside = path.join(o.root, "outside"); put(outside, "mine.txt", "mine"); fs.mkdirSync(path.join(o.root, "empty"));
+    fs.symlinkSync(outside, path.join(o.legacyDir, "linked"), "junction"); fs.symlinkSync(path.join(o.root, "empty"), path.join(o.legacyDir, "worktrees"), "junction");
     fs.rmSync(path.join(o.legacyDir, "hivemind.db")); // as if it had stopped right after its first step
-    const m = marker(o.dataDir); put(o.dataDir, IMPORT_MARKER, JSON.stringify({ ...m, cleanup: { state: "running" } }));
-    assert.deepEqual(await clean(o), { status: "done", stays: [] });
+    const m = marker(o.dataDir); put(o.dataDir, IMPORT_MARKER, JSON.stringify({ ...m, cleanup: { ...m.cleanup, state: "running" } }));
+    assert.deepEqual(await clean(o), { status: "done", stays: ["linked", "worktrees"] });
     assert.equal(fs.readFileSync(path.join(outside, "mine.txt"), "utf8"), "mine");
   });
-  test("AI models move over instead of being deleted, and stay when the settings name the old place", async () => {
-    const o = noWorktrees(); put(o.legacyDir, "LocalImageGen/models/big.safetensors", "gigabytes");
+  test("AI models are neither copied nor touched; they stay where the app still finds them", async () => {
+    const o = noWorktrees(); put(o.legacyDir, "LocalImageGen/models/big.safetensors", "gigabytes"); fs.mkdirSync(path.join(o.legacyDir, "LocalImageGen/outputs"));
+    const before = snapshot(path.join(o.legacyDir, "LocalImageGen"));
     await importLegacyData(o);
-    assert.ok(!fs.existsSync(path.join(o.dataDir, "LocalImageGen")), "never copied: they are too big");
-    assert.deepEqual(await clean(o), { status: "done", stays: [] });
-    assert.equal(fs.readFileSync(path.join(o.dataDir, "LocalImageGen/models/big.safetensors"), "utf8"), "gigabytes");
-    const saved = noWorktrees(); put(saved.legacyDir, "LocalImageGen/a", "m"); put(saved.legacyDir, "machine_local.json", JSON.stringify({ localImageGenDir: path.join(saved.legacyDir, "LocalImageGen") }));
-    await importLegacyData(saved);
-    assert.deepEqual(await clean(saved), { status: "done", stays: ["LocalImageGen"] });
-    assert.ok(fs.existsSync(path.join(saved.legacyDir, "LocalImageGen/a")));
+    assert.deepEqual(await clean(o), { status: "done", stays: ["LocalImageGen"] });
+    assert.deepEqual(snapshot(path.join(o.legacyDir, "LocalImageGen")), before);
+    assert.ok(!fs.existsSync(path.join(o.dataDir, "LocalImageGen")));
+    assert.ok(installCandidates({ dataDir: o.dataDir, env: {}, allowHostDetect: true }).some((c) => c.dir === path.join(o.legacyDir, "LocalImageGen")));
   });
   test("no other folder is ever cleaned, whatever the marker says", async () => {
     const o = noWorktrees(); await importLegacyData(o);
@@ -344,6 +446,56 @@ describe("v1.0.0: the setup replaces Hivemind Desktop", () => {
       assert.ok(fs.existsSync(path.join(old, h.names.newExe)) && fs.existsSync(path.join(old, "server", "index.mjs")));
       assert.equal(h.hasKey(`Uninstall\\${h.names.product}`), false);
     });
+    test("an older app that cannot be stopped stays complete, and the new one is not opened next to it", async () => {
+      setup(); const [old, dir] = dirs(6);
+      h.installOld(old); h.setRun("OldRun", "x"); await h.startOld(old);
+      const before = fs.readdirSync(old).sort();
+      h.installNew(dir, ["/S"], { kill: false });
+      assert.ok(h.running());
+      assert.deepEqual(fs.readdirSync(old).sort(), before);
+      assert.deepEqual([h.hasKey(`Uninstall\\${h.names.product}`), h.getRun("OldRun"), h.getRun("RoyalSwarmDesktop"), fs.readdirSync(h.desktop).length], [true, "x", null, 1]);
+      assert.equal(await h.started(dir, 1500), false);
+    });
+    test("its uninstaller fails: the uninstaller and its entry stay for another try", async () => {
+      setup(); const [old, dir] = dirs(7);
+      h.installOld(old); put(old, "fail.txt", "");
+      h.installNew(dir);
+      assert.ok(fs.existsSync(path.join(old, "uninstall.exe")));
+      assert.ok(h.hasKey(`Uninstall\\${h.names.product}`) && h.hasKey("Setup"));
+      assert.ok(await h.started(dir), "it was stopped, so the new app opens");
+    });
+    test("no InstallLocation: the folder comes from UninstallString, with or without quotes and arguments", async () => {
+      for (const [n, form] of [[8, (d) => `"${d}\\uninstall.exe" /S`], [9, (d) => `${d}\\uninstall.exe /S`]]) {
+        setup(); const [old, dir] = dirs(n);
+        h.installOld(old); h.dropLocation(); h.dropSetupKey(); h.setUninstallString(form(old));
+        h.installNew(dir, ["/S", "/NORUN"]);
+        gone(old);
+      }
+    });
+    test("an UninstallString of another program is never taken for its folder", async () => {
+      setup(); const [old, dir] = dirs(10); const other = path.join(root, "Other"); put(other, "msiexec.exe", "MZ"); put(other, "mine.txt", "mine");
+      h.installOld(old); h.dropLocation(); h.setUninstallString(`"${other}\\msiexec.exe" /x`);
+      h.installNew(dir, ["/S", "/NORUN"]);
+      assert.deepEqual(fs.readdirSync(other).sort(), ["mine.txt", "msiexec.exe"]);
+    });
+    test("a shared folder with other files in it: they stay, and nobody waits for it", async () => {
+      setup(); const [old, dir] = dirs(11);
+      h.installOld(old); put(old, "My Models/big.bin", "mine");
+      const at = Date.now(); h.installNew(dir, ["/S", "/NORUN"]); const ms = Date.now() - at;
+      assert.deepEqual(fs.readdirSync(old), ["My Models"]);
+      assert.equal(h.hasKey(`Uninstall\\${h.names.product}`), false);
+      assert.ok(ms < 5000, `${ms} ms`); // the full wait alone is over 5 s
+    });
+    test("an exe that was renamed aside and is still locked for a moment goes too", async () => {
+      setup(); const [old, dir] = dirs(12);
+      h.installOld(old);
+      const aside = [`${h.names.oldExe}.77.old`, `${h.names.oldExe}.old`].map((n) => path.join(old, n));
+      for (const f of aside) { fs.copyFileSync(path.join(old, h.names.oldExe), f); h.hold(f, 3); }
+      await new Promise((r) => setTimeout(r, 400));
+      assert.throws(() => fs.unlinkSync(aside[0]), "it is locked");
+      h.installNew(dir, ["/S", "/NORUN"]);
+      gone(old);
+    });
   });
 });
 
@@ -378,6 +530,29 @@ describe("v1.0.0: bridge signature and clean release builds", () => {
     assert.deepEqual(personalLeaks(Buffer.from("MZ cargo/registry/src rsds/src-tauri"), p), []);
     assert.deepEqual(personalLeaks(Buffer.from(`MZ\0${home}\\.cargo\0`), p), ["home folder"]);
     assert.deepEqual(personalLeaks(Buffer.from(`x${root.replaceAll(path.sep, "/")}/a.rs`, "utf16le"), p), ["build folder"]);
+  });
+  test("the scan also finds other accounts, real mail addresses and keys, as UTF-8 and UTF-16, in sources and programs", () => {
+    const at = "@"; const own = `me.myself${at}my-company.de`; const who = { home: path.join("C:", "Accounts", "someone"), root: path.join("D:", "Work", "Repo"), user: "someone", emails: [own] };
+    const both = (rel, text, why) => { for (const enc of ["utf8", "utf16le"]) for (const pad of ["", "x"]) assert.deepEqual(fileLeaks(rel, Buffer.concat([Buffer.from(pad), Buffer.from(`MZ ${text} end`, enc)]), who), why, `${rel} ${enc} ${text}`); };
+    const users = ["C:", "Users", "quentin", "x"];
+    for (const rel of ["server/a.mjs", "tests/a.test.mjs", "app.exe"]) {
+      both(rel, users.join("\\"), ["a user folder"]); both(rel, users.join("/"), ["a user folder"]); both(rel, users.join("\\\\"), ["a user folder"]);
+      both(rel, ["", "home", "someone", "x"].join("/"), ["a user folder"]);
+      both(rel, `jane.doe${at}gmail.com`, ["a mail address"]); both(rel, own, ["a mail address"]);
+      both(rel, `${["C:", "Users", "<name>", "x"].join("\\")} ${["C:", "Users", "yourname", "x"].join("/")} %USERPROFILE%`, []);
+      both(rel, `1+me${at}users.noreply.github.com a${at}example.com a${at}example.org root${at}localhost icon${at}2x.png`, []);
+    }
+    both("server/a.mjs", `jane${at}some-company.com`, ["a mail address"]); both("tests/a.test.mjs", `jane${at}some-company.com`, []);
+    const key = `gh${"p_"}${"aB3".repeat(12)}`; const pem = `-----BEGIN ${"PRIVATE KEY"}-----`;
+    for (const rel of ["server/a.mjs", "app.exe"]) { both(rel, key, ["a key or token"]); both(rel, pem, ["a key or token"]); }
+    both("tests/a.test.mjs", key, []); // made-up keys of the redaction tests
+    const picture = path.join(tmp(), "a.png"); fs.writeFileSync(picture, Buffer.alloc(158650, "\0\x01pq")); // its size once ended Node 24 without a message
+    for (let i = 0; i < 20; i++) assert.deepEqual(fileLeaks("docs/a.png", fs.readFileSync(picture), who), []);
+  });
+  test("the scan reads author and committer of every commit", () => {
+    const at = "@"; const ok = `1+ann${at}users.noreply.github.com`;
+    assert.deepEqual(commitLeaks([["abc1234", "Ann", ok, "GitHub", `noreply${at}github.com`]]), []);
+    assert.equal(commitLeaks([["abc1234", "Ann", `ann${at}gmail.com`, "Ann", ok], ["def5678", "Ann", ok, "Ann", `ann${at}my-pc.lan`], ["0123456", `ann${at}gmail.com`, ok, "Ann", ok]]).length, 3);
   });
 });
 
