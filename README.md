@@ -4,7 +4,7 @@
 
 A Windows desktop app that runs the AI coding CLIs you already use as one coordinated team, from your own computer.
 
-**Version 1.1.0 (RSDS)** · GPL-3.0-only
+**Version 1.1.1 (RSDS)** · GPL-3.0-only
 
 [Download](../../releases/latest) · [Tutorial](docs/TUTORIAL.md) · [FAQ](docs/FAQ.md) · [Changelog](CHANGELOG.md)
 

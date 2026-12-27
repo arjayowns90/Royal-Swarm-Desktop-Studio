@@ -11,13 +11,13 @@ export const guardMeta = {
 };
 
 const ORCH = "server/orchestrator.mjs"; const PICS = "server/queen_pictures.mjs"; const WAVE = "server/wave_planner.mjs"; const RUN = "server/runners.mjs";
-const PANEL = "web/bees_panel.js"; const APP = "web/app.js"; const STORE = "server/state_store.mjs"; const CSS = "web/styles.css";
+const PANEL = "web/bees_panel.js"; const APP = "web/app.js"; const STORE = "server/state_store.mjs"; const CSS = "web/styles.css"; const FILL = "server/bees_backfill.mjs";
 const mod = (ctx, rel) => import(pathToFileURL(path.join(ctx.root, rel)).href);
 const between = (s, from, to) => { const i = s.indexOf(from); const j = i < 0 ? -1 : s.indexOf(to, i + from.length); return j < 0 ? "" : s.slice(i, j); };
 
 export async function run(ctx) {
   const out = [];
-  const code = Object.fromEntries([ORCH, PICS, WAVE, RUN, PANEL, APP, STORE].map((f) => [f, stripJsComments(ctx.text(f) || "")]));
+  const code = Object.fromEntries([ORCH, PICS, WAVE, RUN, PANEL, APP, STORE, FILL].map((f) => [f, stripJsComments(ctx.text(f) || "")]));
   const orch = code[ORCH];
   const check = (list) => (ok, detail) => { if (!ok) list.push(detail); };
   const selfTest = async (list, file, fn) => { try { await fn(await mod(ctx, file)); } catch (e) { list.push(`${file}: self-test failed: ${e?.message || e}`); } };
@@ -29,6 +29,21 @@ export async function run(ctx) {
   bee(/if \(S\.st && beeWarnKey\(liveBees\(\), now\) !== beesWarned\) renderBees\(\);/.test(code[APP]), `${APP}: a folded project must show a stall without waiting for the next event`);
   bee(/pid === active \|\| \(band === "active" && pinned\.has\(pid\)\)/.test(code[PANEL]), `${PANEL}: a pinned project must stay open`);
   bee(/if \(bees\) state\.droppedBees = \(Number\(state\.droppedBees\) \|\| 0\) \+ bees;/.test(code[STORE]) && /kv: \["droppedBees"\]/.test(code[STORE]), `${STORE}: a dropped record must stay in the running total, and the total must be saved`);
+  // v1.1.1: the real function runs on made-up rows, so any way of letting Queen turns eat the places of the bees is found
+  try {
+    const cap = new Function("isQueenBee", "workerFinishedMs", "STALE_WORKER_STATUSES", "WORKER_HISTORY_MAX", "QUEEN_HISTORY_MAX",
+      `${between(code[STORE], "function queenTurnsToKeep(", "\n}\n")}\n}\n${between(code[STORE], "export function capWorkerHistory(", "\n}\n").replace("export ", "")}\n}\nreturn capWorkerHistory;`)(
+      (w) => w.role === "queen", (w) => w.endedAt || 0, ["working", "queued", "starting"], 5, 2);
+    const rows = (n, role, o = {}) => Array.from({ length: n }, (_, i) => ({ id: `${role}${i}`, role, threadId: "t", status: "done", endedAt: (role === "queen" ? 1000 : 1) + i, ...o }));
+    const after = (workers) => { const st = { workers }; cap(st); const n = (role) => st.workers.filter((w) => w.role === role).length; return `${n("worker")} ${n("queen")} ${st.droppedBees || 0}`; };
+    bee(after([...rows(5, "worker"), ...rows(9, "queen")]) === "5 2 0", `${STORE}: Queen turns must never share the history limit of the bees, nor count as dropped bees`);
+    bee(after([...rows(7, "worker"), ...rows(9, "queen")]) === "5 2 2", `${STORE}: only bees over their own limit are dropped and counted`);
+    bee(after([...rows(7, "worker", { status: "queued" }), ...rows(9, "queen", { status: "working" })]) === "7 9 0", `${STORE}: a live or queued row is never dropped`);
+  } catch (e) { bee(false, `${STORE}: capWorkerHistory() could not be checked: ${e?.message || e}`); }
+  bee(/export const WORKER_HISTORY_MAX = 500;/.test(code[STORE]) && /export const QUEEN_HISTORY_MAX = \d+;/.test(code[STORE]), `${STORE}: 500 places for the bees, and a separate limit for Queen turns`);
+  const fillStep = between(code[STORE], "backfillDroppedBees(option) {", "\n  }\n");
+  bee(/if \(!option \|\| this\.state\[BACKFILL_KEY\]\) return false;/.test(fillStep) && /this\.state\.droppedBees = Math\.max\(Number\(this\.state\.droppedBees\) \|\| 0, found\.missingCount\);/.test(fillStep) && /beesBackfill = !process\.env\.NODE_TEST_CONTEXT/.test(code[STORE]), `${STORE}: the backfill runs once, only raises the total, and is off under the test runner`);
+  bee(/searchParams\.set\("immutable", "1"\)/.test(code[FILL]) && /\{ readOnly: true \}/.test(code[FILL]) && !/\bfs\.(?:write|append|rm|unlink|rename|copy|mkdir|truncate)/.test(code[FILL]) && (code[FILL].match(/isSymbolicLink\(\)/g) || []).length === 2, `${FILL}: old data is only read, leaves no file behind, and links are never followed`);
   for (const line of (ctx.text(CSS) || "").split("\n")) if (/^\s*[^{]*\.bz-[^{]*\{/.test(line) && /backdrop-filter|will-change/.test(line)) bee(false, `${CSS}: no blur or layer hint in the Bees panel: ${line.trim().slice(0, 80)}`);
   await selfTest(bp, PANEL, (P) => {
     const now = 1_800_000_000_000; const view = P.createBeeGroups(); view.follow("a");

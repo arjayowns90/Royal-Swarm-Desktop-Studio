@@ -28,6 +28,7 @@ import { settleChecklist } from "./step_checklist.mjs"; // v1.2.34
 import { enforceBackupRetention, pendingRecovery } from "./storage_hygiene.mjs"; // v2.4.3 DAT-09 writer-side backup cap
 import { DB_FILENAME, createMethodStore, openDatabase, writeFullState, readFullState, recordUsageEvent, checkpoint as dbCheckpoint, quickCheck as dbQuickCheck, appendCompactedArchive, readCompactedArchives, compactedArchiveMeta, migrateCompactedArchives, writeRowsIncremental, tableBackedKeys } from "./db_store.mjs"; // v2.0 Phase 1
 import { backupFile, findBackupFile } from "./data_layout.mjs"; // v2.12.1 (DAT-12)
+import { BACKFILL_KEY, computeLifetimeDroppedBees, isQueenBee } from "./bees_backfill.mjs"; // v1.1.1 (BEE-01)
 import { migrateStateJsonToSqlite, isConfirmedDbCorruption, restoreFromLastGood } from "./db_migrate.mjs"; // v2.0 Phase 1
 import { normalizePlanLabels } from "./plan_detect.mjs";
 import { normalizeQuickLaunch, patchQuickLaunch, upsertItem, removeItem } from "./quick_launch.mjs"; // v1.2.34
@@ -832,11 +833,14 @@ export const STALE_WORKER_STATUSES = Object.freeze(["working", "queued", "starti
 // ==== Bee history — how many finished bees are kept, and how much of each ====
 // ---------------------------------------------------------------- v1.2.30 unlimited finished bee history
 /**
- * Ceiling for state.workers. Finished bee history used to be cut to the newest 200 records on every upsert; v1.2.30
+ * Ceiling for the bees in state.workers. Finished bee history used to be cut to the newest 200 records on every upsert; v1.2.30
  * raised it to 25,000, which let state.json grow without bound (each record can hold 64 KB of output). v1.3.35 keeps
  * the newest 500: past that, the oldest FINISHED records are dropped (never a live / queued one, never a chat message).
+ * v1.1.1 (BEE-01): Queen Bee's own turns have a limit of their own, so they never take the place of a bee.
  */
 export const WORKER_HISTORY_MAX = 500; // v1.3.35: was 25_000 (state.json bloat); live / queued bees are never dropped
+/** Finished Queen turns that are kept: the last one of each chat first, then the newest of all. Nothing lists the older ones. */
+export const QUEEN_HISTORY_MAX = 60;
 export const WORKER_TIME_FIELDS = Object.freeze(["startedAt", "endedAt", "finishedAt", "updatedAt", "queuedAt"]);
 /** A worker timestamp (epoch ms number, digit string or ISO string) as epoch ms; 0 when missing / unparseable. */
 export function workerTimeMs(v) {
@@ -1054,16 +1058,32 @@ export function normalizeQuotaPaused(raw, threads = null) {
   return out;
 }
 
-/** Drop the oldest finished records once the list passes `max` (live / queued bees are never dropped). Returns how many. */
-export function capWorkerHistory(state, max = WORKER_HISTORY_MAX) {
+/** The finished Queen turns that stay: the last one of every chat, then the newest others, `max` in all. */
+function queenTurnsToKeep(turns, max) {
+  const newest = [...turns].reverse().sort((a, b) => workerFinishedMs(b) - workerFinishedMs(a)); // same time: the later row first
+  const chats = new Set();
+  const lastOfChat = newest.filter((w) => { const id = w?.threadId ?? null; return !chats.has(id) && Boolean(chats.add(id)); });
+  return new Set([...new Set([...lastOfChat, ...newest])].slice(0, max));
+}
+
+/**
+ * Drop the oldest finished records: bees once there are more than `max` of them, Queen turns once more than `queenMax` have
+ * finished. The two never share a limit, and live / queued rows are never dropped. Returns how many rows went.
+ */
+export function capWorkerHistory(state, max = WORKER_HISTORY_MAX, queenMax = QUEEN_HISTORY_MAX) {
   const list = state.workers;
-  if (!Array.isArray(list) || list.length <= max) return 0;
-  const over = list.length - max;
-  const drop = new Set(list.filter((w) => !STALE_WORKER_STATUSES.includes(w?.status))
-    .sort((a, b) => workerFinishedMs(a) - workerFinishedMs(b)).slice(0, over));
+  if (!Array.isArray(list) || list.length <= Math.min(max, queenMax)) return 0;
+  const isFinished = (w) => !STALE_WORKER_STATUSES.includes(w?.status);
+  const workers = list.filter((w) => !isQueenBee(w));
+  const droppedWorkers = workers.length <= max ? [] : workers.filter(isFinished)
+    .sort((a, b) => workerFinishedMs(a) - workerFinishedMs(b)).slice(0, workers.length - max);
+  const turns = list.filter((w) => isQueenBee(w) && isFinished(w));
+  const keptTurns = turns.length <= queenMax ? null : queenTurnsToKeep(turns, queenMax);
+  const drop = new Set([...droppedWorkers, ...(keptTurns ? turns.filter((w) => !keptTurns.has(w)) : [])]);
+  if (!drop.size) return 0;
   state.workers = list.filter((w) => !drop.has(w));
   // v2.14.0 (BEE-01): the Bees panel counts every bee that ever finished, also the ones whose record is gone
-  const bees = [...drop].filter((w) => w?.role !== "queen").length;
+  const bees = droppedWorkers.length;
   if (bees) state.droppedBees = (Number(state.droppedBees) || 0) + bees;
   return drop.size;
 }
@@ -2136,7 +2156,7 @@ export class StateStore {
     if (opts != null && (typeof opts !== "object" || Array.isArray(opts))) {
       throw new TypeError("StateStore requires an options object: { dataDir, swarmStatePath, ... }");
     }
-    const { dataDir = defaultDataDir(), swarmStatePath = defaultSwarmStatePath(), onChange, handoffDelayMs = HANDOFF_DELAY_MS, saveDebounceMs = 150 } = opts || {};
+    const { dataDir = defaultDataDir(), swarmStatePath = defaultSwarmStatePath(), onChange, handoffDelayMs = HANDOFF_DELAY_MS, saveDebounceMs = 150, beesBackfill = !process.env.NODE_TEST_CONTEXT } = opts || {};
     this.dataDir = dataDir;
     // v1.2.8 Antigravity Catch-Up Handoff: thread ids whose <dataDir>/handoff/<id>.md is due for a deferred refresh
     this.handoffDelayMs = handoffDelayMs;
@@ -2489,8 +2509,29 @@ export class StateStore {
         }
       }
     }
-    if (stale || timesFixed || migrated || repaired || bgZonesMoved || linkClickMoved || workerLimitMoved || planRunsChanged || archivesMoved || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
+    const beesCounted = this.backfillDroppedBees(beesBackfill) && Boolean(saved); // v1.1.1 (BEE-01) one-time
+    if (stale || timesFixed || migrated || beesCounted || repaired || bgZonesMoved || linkClickMoved || workerLimitMoved || planRunsChanged || archivesMoved || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
     this.syncShellSettings();
+  }
+
+  /**
+   * v1.1.1 (BEE-01) one-time: count the bees that were dropped before `droppedBees` existed, and those of the HiveMind plugin.
+   * The total is only ever raised to what was found, never added to, so a second run (an older version or a restored backup
+   * lost the marker) changes nothing. option: false = off, an object = other folders (tests). Never throws.
+   */
+  backfillDroppedBees(option) {
+    if (!option || this.state[BACKFILL_KEY]) return false;
+    try {
+      let skipped = 0;
+      const found = computeLifetimeDroppedBees({
+        db: this.db, dataDir: this.dataDir, currentWorkers: this.state.workers, currentMessages: this.db ? null : this.state.messages, swarmStatePath: this.swarmStatePath,
+        ...(dataDirOverride() ? { legacyBackupsDir: null } : {}), // DAT-13: a copy in a named folder never looks at the older app's data
+        ...(isPlainObject(option) ? option : {}), onSkip: () => { skipped++; },
+      });
+      this.state.droppedBees = Math.max(Number(this.state.droppedBees) || 0, found.missingCount);
+      this.state[BACKFILL_KEY] = { at: Date.now(), ...found, skipped };
+      return true;
+    } catch { return false; /* the total stays as it was; tried again on the next start */ }
   }
 
   // ==== Small settings — safety, timers, context, approvals ====

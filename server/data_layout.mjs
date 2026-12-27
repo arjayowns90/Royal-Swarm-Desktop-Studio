@@ -122,6 +122,14 @@ export function listBackupNames(dataDir, re) {
   return out;
 }
 
+const COPY_OF_LIVE_RE = /^(?:hivemind\.db|state\.json)(?:$|\.)/i;
+/** Is this bare name in a backup folder a copy of the database or of state.json? No sidecar and no half-written file. */
+export function isBackupCopyName(name) {
+  const n = String(name ?? "");
+  if (DB_SIDECARS.some((s) => n.endsWith(s)) || HALF_WRITTEN_RE.test(n) || /\.tmp$/i.test(n)) return false;
+  return COPY_OF_LIVE_RE.test(n) || LEGACY_BACKUP_RES.some((re) => re.test(n));
+}
+
 /** Drop a known backup folder prefix ("backups/legacy/x.bak" -> "x.bak"); any other path is returned unchanged. */
 export function backupBaseName(rel) {
   const s = String(rel ?? "");

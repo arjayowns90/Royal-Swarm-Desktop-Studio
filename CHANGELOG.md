@@ -2,6 +2,14 @@
 
 All notable changes to Royal-Swarm Desktop Studio (RSDS). Build files are on the GitHub releases page.
 
+## v1.1.1
+
+**Finished Bees keeps all your bees**
+
+- **Queen Bee no longer takes their place:** her own turns filled more and more of the 500 places in Finished Bees. She now has a separate limit of 60 turns, and the last turn of each chat is kept first. All 500 places belong to your bees again.
+- **The total counts your older bees too:** the first start after this update looks once through your chats, Studio tasks, usage records, old backups and the HiveMind plugin, and adds the bees that were never counted. Each bee counts once. Nothing in those files is changed.
+- **What does not come back:** bees that were already dropped from the list are counted, but their cards cannot be restored.
+
 ## v1.1.0
 
 **Royal-Sky: control your other Windows programs by voice or typing, one approved step at a time**

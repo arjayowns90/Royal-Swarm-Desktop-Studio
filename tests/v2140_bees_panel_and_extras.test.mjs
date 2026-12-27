@@ -106,7 +106,7 @@ describe("1b) Finished Bees: one list for every project", () => {
     let s = new StateStore(opts); assert.equal(s.state.droppedBees, 0);
     s.state.workers = Array.from({ length: WORKER_HISTORY_MAX }, (_, i) => ({ id: `o${i}`, role: i < 2 ? "queen" : "worker", status: "done", endedAt: 1000 + i })); s.save();
     for (let i = 0; i < 5; i++) s.upsertWorker({ id: `new${i}`, role: "worker", status: "done", endedAt: NOW + i });
-    assert.equal(s.state.workers.length, WORKER_HISTORY_MAX); assert.equal(s.state.droppedBees, 3, "two of the five were Queen runs"); assert.equal(s.compactSnapshot({}).droppedBees, 3);
+    assert.equal(s.state.workers.length, WORKER_HISTORY_MAX + 2, "v1.1.1: the two Queen runs have places of their own"); assert.equal(s.state.droppedBees, 3, "498 + 5 bees for 500 places"); assert.equal(s.compactSnapshot({}).droppedBees, 3);
     s.close?.(); s = new StateStore(opts); assert.equal(s.state.droppedBees, 3); s.close?.();
     const p = panel(many, { groups: { dropped: 1000 }, finishedOpen: true }); assert.match(p.finished, /\(1350\)/); assert.match(p.finished, /1000 older bees are only counted\. The newest 350 are listed\./);
   });

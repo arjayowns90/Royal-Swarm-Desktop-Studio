@@ -76,6 +76,14 @@ describe("permanent guard suite", () => {
     ["bees:grouped-panel", (f) => edit(f, "web/app.js", "beeWarnKey(liveBees(), now) !== beesWarned", "false")],
     ["bees:grouped-panel", (f) => edit(f, "web/bees_panel.js", "(band === \"active\" && pinned.has(pid))", "false")],
     ["bees:grouped-panel", (f) => edit(f, "server/state_store.mjs", "if (bees) state.droppedBees =", "if (false) state.droppedBees =")],
+    // v1.1.1 BEE-01: Queen turns never share the history limit of the bees, and old bees are counted once, by reading only
+    ["bees:grouped-panel", (f) => edit(f, "server/state_store.mjs", "const workers = list.filter((w) => !isQueenBee(w));", "const workers = list;")],
+    ["bees:grouped-panel", (f) => edit(f, "server/state_store.mjs", "const keptTurns = turns.length <= queenMax ? null :", "const keptTurns = true ? null :")],
+    ["bees:grouped-panel", (f) => edit(f, "server/state_store.mjs", "const bees = droppedWorkers.length;", "const bees = drop.size;")],
+    ["bees:grouped-panel", (f) => edit(f, "server/state_store.mjs", "isQueenBee(w) && isFinished(w)", "isQueenBee(w)")],
+    ["bees:grouped-panel", (f) => edit(f, "server/state_store.mjs", "Math.max(Number(this.state.droppedBees) || 0, found.missingCount)", "(Number(this.state.droppedBees) || 0) + found.missingCount")],
+    ["bees:grouped-panel", (f) => edit(f, "server/state_store.mjs", "if (!option || this.state[BACKFILL_KEY]) return false;", "if (!option) return false;")],
+    ["bees:grouped-panel", (f) => edit(f, "server/bees_backfill.mjs", "url.searchParams.set(\"immutable\", \"1\");", "")],
     ["bees:grouped-panel", (f) => edit(f, "web/styles.css", ".bz-pin:hover { color: var(--text); opacity: 1; }", ".bz-pin:hover { color: var(--text); will-change: transform; }")],
     // v2.11.0 Media Studio (MED-01 … MED-08)
     ["media:paid-needs-bound-click", (f) => edit(f, "server/media_studio.mjs", "gate.consume(approval, r.request);", "")],
