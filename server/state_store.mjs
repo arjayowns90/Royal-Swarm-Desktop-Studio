@@ -4115,6 +4115,30 @@ export class StateStore {
     return next;
   }
 
+  /**
+   * v1.1.1 (CTX-07): forget every CLI session of this thread, so the next turn starts a fresh one from the chat's own
+   * history. The messages stay as they are. Returns whether there was anything to forget; a failed save changes nothing.
+   */
+  clearCliSessions(threadId) {
+    const t = this.getThread(threadId);
+    if (!t) return false;
+    const filled = (v) => Boolean(v && typeof v === "object" && Object.keys(v).length);
+    if (!filled(t.cliSessions) && !filled(t.cliSessionModels) && !t.resumeSessionId && !t.queenCtxHash && !t.studioCtx) return false;
+    const previous = { ...t };
+    t.cliSessions = {};
+    t.cliSessionModels = {};
+    t.resumeSessionId = null;
+    delete t.queenCtxHash;
+    delete t.studioCtx;
+    try { this.saveRows({ threads: [threadId] }); } catch (e) {
+      for (const k of Object.keys(t)) if (!(k in previous)) delete t[k];
+      Object.assign(t, previous);
+      throw e;
+    }
+    this.emit("thread", t);
+    return true;
+  }
+
   /** v2.5.0: the model the thread's stored native session for `runner` started with (null = unknown / no session). */
   cliSessionModelFor(threadId, runner) {
     const t = this.getThread(threadId);

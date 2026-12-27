@@ -1888,7 +1888,7 @@ export function createStudio({
     const d = parseQueenDispatch(q.text);
     const parsed = orch().parseQueen(d.text);
     deferTicks(ctx, parsed.plannedOps);
-    store.addMessage(ctx.threadId, { role: "queen", text: orch().shownReply(parsed, d.text), meta: { providerId: q.providerId, review: true, studio: true, studioJobId: ctx.id, dispatch: [] }, usage: q.usage });
+    store.addMessage(ctx.threadId, { role: "queen", text: orch().shownReply(parsed, d.text), meta: { providerId: q.providerId, review: true, studio: true, studioJobId: ctx.id, dispatch: [], ...(q.sessionRotated ? { sessionRotated: q.sessionRotated } : {}) }, usage: q.usage });
     await orch().runQueenActions?.(ctx.threadId, parsed, { turn: ctx.turn, fromUser: false, ownJob: ctx.id });
     if (halted(ctx)) return { halted: true };
     return { ok: true, entries: d.entries, error: d.entries ? null : d.error || null };

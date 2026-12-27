@@ -14,8 +14,8 @@ import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, d
 import { cleanAppActions, cleanAppLookup } from "./app_actions.mjs";
 import { buildModelCatalog, closestEffort, findCatalogModel, looksLikeAuthError, MODEL_EFFORTS, seatModelBlock, seatModelEntry } from "./discovery.mjs";
 import { formatHardwareContext, isHeavyItem, isGpuItem } from "./hardware.mjs";
-import { NO_EFFORT, probeCodexSubagentFeatures, sentEffort } from "./runners.mjs";
-import { computeThreadContext, compactMessages, freshNoteLines, packHistory, historyStart, historyBudgetTokens, cliPromptMaxBytes, fitPromptBytes, clipMiddleBytes, queenHistoryLine, directHistoryLine, contextLimitTokens, modelContextLimit, estimateTokens, HISTORY_WORKER_CHARS, AUTO_COMPACT_DEFAULT, SYSTEM_TOOLS_TOKENS } from "./context_meter.mjs";
+import { NO_EFFORT, probeCodexSubagentFeatures, sentEffort, usageContextTokens } from "./runners.mjs";
+import { computeThreadContext, compactMessages, freshNoteLines, packHistory, historyStart, historyBudgetTokens, cliPromptMaxBytes, fitPromptBytes, clipMiddleBytes, queenHistoryLine, directHistoryLine, contextLimitTokens, queenSessionCeiling, queenSessionOverCeiling, modelContextLimit, estimateTokens, HISTORY_WORKER_CHARS, AUTO_COMPACT_DEFAULT, SYSTEM_TOOLS_TOKENS } from "./context_meter.mjs";
 import { SUGGEST_PROMPT_HINT, extractNextSuggestion, createSuggestionStreamFilter } from "./prompt_suggest.mjs";
 import { appendNote, formatNoteEntry, notesStatus } from "./notes_relay.mjs";
 import { pushCheckpoint, patchCheckpoint, git } from "./checkpoints.mjs";
@@ -210,6 +210,9 @@ export function sumUsage(a, b) {
     ...(cumulative ? { cumulative: true } : {}),
   };
 }
+
+/** v1.1.1 (CTX-07): how full the CLI session was at the end of ONE run, or 0 when its usage is only a sum over many calls. */
+const sessionWindowTokens = (u) => (u && !(u.cumulative && !u.contextTokens) ? usageContextTokens(u) : 0);
 
 const TEST_SUMMARY_LINE_RE = /(?:^|\s)(?:ℹ\s*(?:tests|suites|pass|fail|cancelled|skipped)\s+\d+|Tests?:\s+\d+|Test Suites?:\s+\d+|test result:\s+(?:ok|FAILED)\b|\d+\s+(?:passed|failed|passing|failing)\b|\d+\/\d+\s+(?:pass(?:ed|ing)?|files? OK|modules? TDZ-clean)|(?:PASS|FAIL)\s+\S)/i;
 
@@ -647,6 +650,8 @@ export function queenActivityMeta(q, extraSteps = []) {
   if (Number(q?.durationMs) > 0) meta.durationMs = Math.round(Number(q.durationMs));
   const steps = activitySteps(q?.steps, extraSteps);
   if (steps.length) meta.steps = steps;
+  // v1.1.1 (CTX-07): the CLI session of this reply is gone, so the Context meter must not count its window
+  if (q?.sessionRotated) meta.sessionRotated = q.sessionRotated;
   return meta;
 }
 const dispatchActivitySteps = (dispatch, { proposed = false } = {}) => (Array.isArray(dispatch) ? dispatch : []).map((it) => ({
@@ -2881,17 +2886,21 @@ export class Orchestrator {
     };
     const t0 = Date.now();
     let res = await once(stored);
+    let lastUsage = res.usage; // of the final run alone: sumUsage() adds up runs in different sessions
+    let dropped = null; // the size of a session that was ended for its pictures
     let session = stored ? { runner, resumed: true } : null;
     if (stored && looksLikeResumeFailure(res)) {
       this.emit("orchestrator", { threadId, phase: "resume_fallback", providerId: pick.providerId });
       this.forgetSession(threadId, runner, stored);
       const prevUsage = res.usage;
       res = await once(null);
+      lastUsage = res.usage;
       const mergedUsage = sumUsage(prevUsage, res.usage);
       if (mergedUsage) res = { ...res, usage: mergedUsage };
       session = { runner, resumed: false, fallback: true };
     }
     if (res.pictureLimit) {
+      dropped = { tokens: sessionWindowTokens(lastUsage), ceiling: queenSessionCeiling(contextLimitTokens({ modelHint: runHint })) };
       // The session that swallowed the pictures is never continued: a fresh one starts with the chat's own history.
       if (continuity) for (const sid of new Set([stored, res.sessionId])) if (sid) this.forgetSession(threadId, runner, sid);
       if (!res.ok && !turn?.stopped) {
@@ -2901,9 +2910,11 @@ export class Orchestrator {
         this.emit("orchestrator", { threadId, phase: "picture_limit", providerId: pick.providerId, limit: QUEEN_PICTURE_LIMIT });
         const prevUsage = res.usage;
         res = await once(null);
+        lastUsage = res.usage;
         const mergedUsage = sumUsage(prevUsage, res.usage);
         if (mergedUsage) res = { ...res, usage: mergedUsage };
         session = { runner, resumed: false, fallback: true };
+        if (!res.pictureLimit && sessionWindowTokens(lastUsage) > 0) dropped = null; // the reply now tells the size of the new, live session
       }
     }
     if (continuity && !res.pictureLimit && res.sessionId && (res.ok || String(res.text || "").trim())) {
@@ -2914,7 +2925,10 @@ export class Orchestrator {
       }
       session = { ...(session || { runner, resumed: false }), sessionId: res.sessionId, ...(lastRunModel ? { model: lastRunModel } : {}) };
     }
-    const out = { ...res, providerId: pick.providerId, durationMs: Date.now() - t0, ...(session ? { session } : {}), ...(pick.warning ? { warning: pick.warning } : {}), ...(tierInfo ? { queenTier: tierInfo.tier, queenModel: tierInfo.label, tierReason: tierInfo.reason } : {}) };
+    const rotated = continuity && !res.pictureLimit && res.sessionId
+      ? await this.rotateFullSession({ threadId, project, runner, sessionId: res.sessionId, providerId: pick.providerId, runHint, windowTokens: sessionWindowTokens(lastUsage) }) : null;
+    const sessionRotated = rotated || (continuity ? dropped : null);
+    const out = { ...res, providerId: pick.providerId, durationMs: Date.now() - t0, ...(session ? { session } : {}), ...(sessionRotated ? { sessionRotated } : {}), ...(pick.warning ? { warning: pick.warning } : {}), ...(tierInfo ? { queenTier: tierInfo.tier, queenModel: tierInfo.label, tierReason: tierInfo.reason } : {}) };
     if (typeof out.text === "string")
       out.text = out.stopped ? extractNextSuggestion(out.text).cleanText : this.takeSuggestion(threadId, out.text);
     if (out.stopped && !out.error) out.error = "stopped";
@@ -2942,6 +2956,30 @@ export class Orchestrator {
     }
     const plainFailure = !out.ok && !out.stalled && !out.timedOut && !wasDenied(out);
     return { ...out, ok: false, text: "", error: plainFailure ? (out.error || why) : `${who} ${why}. Please send your message again, or pick another model in Settings.` };
+  }
+
+  /**
+   * v1.1.1 (CTX-07): a resumed session keeps every file, picture and tool result it ever read. Once it is over the ceiling
+   * and a fresh one would be clearly smaller, it is forgotten: the next turn starts from the chat's own history.
+   * Returns { tokens, ceiling } for the reply's meta, or null when the session stays.
+   */
+  async rotateFullSession({ threadId, project, runner, sessionId, providerId, runHint, windowTokens }) {
+    if (!(windowTokens > 0)) return null;
+    let ctx = null;
+    try { ctx = await this.threadContext(threadId, { project }); } catch { /* then only the window of the model counts */ }
+    const limitTokens = Math.min(contextLimitTokens({ modelHint: runHint }), ctx?.limitTokens || Infinity);
+    if (!queenSessionOverCeiling({ windowTokens, limitTokens, freshTokens: ctx?.estimatedTokens ?? ctx?.usedTokens ?? 0 })) return null;
+    try {
+      if (typeof this.store.clearCliSessions === "function") this.store.clearCliSessions(threadId);
+      else this.forgetSession(threadId, runner, sessionId);
+    } catch (e) {
+      this.emit("error", { threadId, error: `full session not cleared: ${String(e?.message || e)}` });
+      return null;
+    }
+    const rotated = { tokens: windowTokens, ceiling: queenSessionCeiling(limitTokens) };
+    this.emit("orchestrator", { threadId, phase: "session_rotated", providerId, ...rotated });
+    this.emit("notice", { threadId, text: `Queen Bee's session was full (${windowTokens.toLocaleString("en-US")} tokens). Her next reply starts a new session with this chat's history.` });
+    return rotated;
   }
 
   /** Drop a session id the CLI could not resume (stored id or an imported chat's resumeSessionId). */
@@ -5534,7 +5572,7 @@ export class Orchestrator {
     };
     ctxFor.commit = (q) => {
       const session = q?.session?.sessionId || null;
-      if (!session || !(q.ok || String(q.text || "").trim()) || q.stopped) return;
+      if (!session || q.sessionRotated || !(q.ok || String(q.text || "").trim()) || q.stopped) return;
       const sent = this.store.getThread(threadId)?.queenCtxHash || {};
       const appHash = app ? app.hash : sent.session === session ? sent.app : undefined;
       if (sent.session === session && sent.rules === rulesHash && sent.skills === skillsHash && sent.app === appHash) return;
@@ -5746,7 +5784,7 @@ export class Orchestrator {
       },
       commit: (q) => {
         const session = q?.session?.sessionId || null;
-        if (!session || q.stopped || !String(q.text || "").trim()) return;
+        if (!session || q.sessionRotated || q.stopped || !String(q.text || "").trim()) return;
         const cur = this.store.getThread(threadId)?.studioCtx;
         if (cur?.session === session && cur.hash === hash) return;
         try {

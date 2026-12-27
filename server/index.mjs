@@ -2695,7 +2695,8 @@ export async function startServer({
         const compacted = next !== before && next.length < before.length;
         if (compacted) store.setMessages(th.id, next); // emits SSE "state"
         else broadcast("state", { threadId: th.id, compacted: false });
-        return send(res, 200, { threadId: th.id, compacted, compactedCount: compacted ? next[0]?.meta?.compactedCount || 0 : 0, ...(await orchestrator.threadContext(th.id, { project })) });
+        const sessionReset = !compacted && store.clearCliSessions(th.id); // v1.1.1 (CTX-07): nothing to fold, so at least the full session goes
+        return send(res, 200, { threadId: th.id, compacted, ...(sessionReset ? { sessionReset } : {}), compactedCount: compacted ? next[0]?.meta?.compactedCount || 0 : 0, ...(await orchestrator.threadContext(th.id, { project })) });
       }
       // ---- v2.12.0 (CTX-05) Fresh Start: draft writes nothing into the chat, apply checks everything again and archives first
       if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/fresh-start\/draft$/))) {

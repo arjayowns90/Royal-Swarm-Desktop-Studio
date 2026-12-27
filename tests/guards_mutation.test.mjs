@@ -43,6 +43,8 @@ describe("permanent guard suite", () => {
   });
 
   const cases = [
+    // CTX-07 (v1.1.1): a full Queen session is not resumed again
+    ["bees:queen-session-ceiling", (f) => edit(f, "server/orchestrator.mjs", "this.store.clearCliSessions(threadId);", "void 0;")],
     // WRK-40 (v1.1.1): an edit runs the checks of what it changed
     ["workers:scoped-verification", (f) => edit(f, "server/orchestrator.mjs", "at most 4 full-window screenshots in total", "as many screenshots as you like")],
     // ART-01: light from inside a picture stays behind its front parts

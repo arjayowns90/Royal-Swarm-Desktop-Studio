@@ -105,11 +105,13 @@ const tok = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.round(Num
  *    session, so their stale window is ignored once compacted.
  *  - Multi-step cumulative totals (`usage.cumulative === true` without `usage.contextTokens`, e.g. Codex multi-tool
  *    `turn.completed`) are never treated as a single-call window (prevents false 963K -> 400K auto-compaction).
+ *  - v1.1.1 (CTX-07): a reply with `meta.sessionRotated` ended its CLI session, so its window and every older one are gone.
  */
 export function realUsage(messages) {
   const msgs = Array.isArray(messages) ? messages : [];
   const start = historyStart(msgs);
   const compactedAt = msgs[start]?.meta?.compacted ? (Number(msgs[start].meta.compactedAt) || 0) : 0;
+  const rotatedAt = msgs.findLastIndex((m) => m?.meta?.sessionRotated);
   let last = -1; let turns = 0; let inputTokens = 0; let outputTokens = 0; let cacheReadTokens = 0; let cacheWriteTokens = 0; let costUsd = 0; let costKnown = false;
   msgs.forEach((m, i) => {
     const u = m?.usage;
@@ -122,7 +124,7 @@ export function realUsage(messages) {
     // never pre-compaction turns, and never un-windowed cumulative sums)
     if (!sum) return;
     if (m?.role === "worker" && !m?.meta?.direct) return;
-    if (i < start) return;
+    if (i < start || i <= rotatedAt) return;
     if (compactedAt > 0 && Number(m?.at) > 0 && Number(m.at) <= compactedAt) return;
     if (u.cumulative && !tok(u.contextTokens)) return;
     last = i;
@@ -140,6 +142,22 @@ export function realUsage(messages) {
 export function contextLimitTokens({ autoCompactAt = "auto", modelHint = null } = {}) {
   const setting = autoCompactAt === "auto" || autoCompactAt == null ? "auto" : (() => { try { return normalizeAutoCompact(autoCompactAt); } catch { return "auto"; } })();
   return setting === "auto" ? resolveAutoCompact("auto", modelHint || {}) : resolveAutoCompact(setting);
+}
+
+/** v1.1.1 (CTX-07): a Queen session this full is not resumed again... */
+export const QUEEN_SESSION_CEILING_TOKENS = 160_000;
+/** ...or, on a smaller window, from this share of it on... */
+export const QUEEN_SESSION_CEILING_SHARE = 0.65;
+/** ...as long as a fresh session would be at least this much smaller. */
+export const QUEEN_SESSION_MIN_SHED_TOKENS = 40_000;
+/** The size in tokens at which a Queen session is given up. An unknown window counts as a big one. */
+export function queenSessionCeiling(limitTokens) {
+  return Number(limitTokens) > 0 ? Math.min(QUEEN_SESSION_CEILING_TOKENS, Math.floor(Number(limitTokens) * QUEEN_SESSION_CEILING_SHARE)) : QUEEN_SESSION_CEILING_TOKENS;
+}
+/** freshTokens = what the first prompt of a fresh session would take (0 = unknown). A chat that is big by itself is never rotated in a circle. */
+export function queenSessionOverCeiling({ windowTokens, limitTokens, freshTokens = 0 }) {
+  const ceiling = queenSessionCeiling(limitTokens);
+  return windowTokens >= ceiling && (freshTokens <= 0 || windowTokens - freshTokens >= Math.min(QUEEN_SESSION_MIN_SHED_TOKENS, Math.floor(ceiling / 4)));
 }
 
 /** History budget = Context limit - max(real prompt frame, FRAME_RESERVE_MIN_TOKENS) - REPLY_RESERVE_TOKENS (>= 0). */
@@ -473,6 +491,7 @@ export function computeThreadContext({ thread = null, messages = null, skills = 
     historyBudgetTokens: historyBudgetTokens(limitTokens, frameTokens), threadTokens,
     needsCompact: wouldCompact(limitTokens),
     compactable: all.length > 4,
+    sessionOverheadTokens: hasRealWindow ? Math.max(0, real.windowTokens - estimated) : 0, // files read, pictures and tool results inside the CLI session
     ...(real ? { source: "real", estimatedTokens: estimated, real } : {}),
     presets: presetsFor(wouldCompact),
   };

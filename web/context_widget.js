@@ -13,6 +13,8 @@ export const CONTEXT_SEGMENTS = Object.freeze([
 ]);
 export const WARN_PCT = 75;
 export const DANGER_PCT = 90;
+/** v1.1.1 (CTX-07): from this size on the popover says how much the CLI session holds besides the chat. */
+const SESSION_OVERHEAD_MIN_TOKENS = 4_000;
 
 // ---- v2.12.0 (CTX-05) Fresh Start: the quiet nudge above the chat box and the preview dialog
 /** The nudge shows at this measured size, or at this share of the model's real window, whichever is lower. */
@@ -118,7 +120,8 @@ export function realUsageHtml(ctx) {
   const r = ctx?.real; if (!r || !r.turns) return "";
   const c = Number(r.costUsd);
   const cost = r.costUsd != null && Number.isFinite(c) ? ` · $${c < 1 ? c.toFixed(3) : c.toFixed(2)} total` : "";
-  return `<div class="ctx-real" data-tip="${esc(`Measured from the CLI's own usage reports (${r.turns} turn${r.turns === 1 ? "" : "s"}); estimate ${fmtTokens(ctx.estimatedTokens || 0)}`)}">Real usage · last turn ${esc(fmtTokens(r.lastTurnTokens))} · ${esc(fmtTokens(r.inputTokens + r.cacheReadTokens + r.cacheWriteTokens))} in / ${esc(fmtTokens(r.outputTokens))} out${esc(cost)}</div>`;
+  const held = Number(ctx.sessionOverheadTokens) >= SESSION_OVERHEAD_MIN_TOKENS ? ` · about ${fmtTokens(ctx.sessionOverheadTokens)} held by the CLI session (files read, pictures, tool results)` : "";
+  return `<div class="ctx-real" data-tip="${esc(`Measured from the CLI's own usage reports (${r.turns} turn${r.turns === 1 ? "" : "s"}); estimate ${fmtTokens(ctx.estimatedTokens || 0)}`)}">Real usage · last turn ${esc(fmtTokens(r.lastTurnTokens))} · ${esc(fmtTokens(r.inputTokens + r.cacheReadTokens + r.cacheWriteTokens))} in / ${esc(fmtTokens(r.outputTokens))} out${esc(cost)}${esc(held)}</div>`;
 }
 
 /** Is there something to condense? An untouched synced chat and a chat of a few messages have nothing. A summary is no message (same count as the server). */
@@ -260,7 +263,7 @@ export function createContextWidget({ pill, pop, nudge = null, api, getThreadId,
     try {
       const r = await api(`/api/threads/${encodeURIComponent(id)}/compact`, {});
       ctx = r;
-      toast(r.compacted ? `Compacted ${r.compactedCount} earlier messages` : "Nothing to compact yet", { ms: 2000 });
+      toast(r.compacted ? `Compacted ${r.compactedCount} earlier messages` : r.sessionReset ? "Started a new Queen session" : "Nothing to compact yet", { ms: 2000 });
     } catch (err) { toast(err.message, { error: true }); } finally { busy = false; paint(); }
   });
   document.addEventListener("pointerdown", (e) => { if (open && !pop.contains(e.target) && !pill.contains(e.target)) close(); });
