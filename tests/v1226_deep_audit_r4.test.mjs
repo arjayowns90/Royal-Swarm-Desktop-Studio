@@ -242,9 +242,11 @@ describe("R4-5. NSIS: uninstall while running never leaves an empty install fold
     const pushes = (body.match(/Push \$R\d/g) || []).length; const pops = (body.match(/Pop \$R\d/g) || []).length;
     assert.equal(pushes, 4); assert.equal(pops, 4);
   });
-  test("still zero child processes / Exec and zero personal paths in the installer sources", () => {
+  test("no child process of its own and zero personal paths in the installer sources", () => {
     const nsi = read("src-tauri", "nsis", "installer.nsi");
-    assert.doesNotMatch(nsh, /\b(ExecWait|ExecShell|ExecShellWait|nsExec|ExecDos|Exec)\b/);
+    // v1.0.0 (STU-05): the one exception is the silent uninstaller of the older app this one replaces
+    const execs = nsh.split("\n").filter((l) => /\b(ExecWait|ExecShell|ExecShellWait|nsExec|ExecDos|Exec)\b/.test(l)).map((l) => l.trim());
+    assert.deepEqual(execs, ["ExecWait '\"$R1\\uninstall.exe\" /S _?=$R1' $R3"]);
     for (const src of [nsh, nsi]) assert.doesNotMatch(src, /C:\\Users\\(?!Public)[A-Za-z]|[DS]:\\(?!\*)[A-Za-z]/);
   });
 });

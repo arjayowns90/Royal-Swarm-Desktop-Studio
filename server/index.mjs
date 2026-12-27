@@ -43,6 +43,7 @@ import { signInSecretsOf, TOKEN_BLOB } from "./mcp_oauth.mjs"; // v2.11.0 (MED-0
 import { KLING_KEY } from "./provider_kling.mjs"; // v2.17.0 (MED-11)
 import { createModelManager, readMachineLocal, writeMachineLocal, modelsDirStatus, validateModelsDirPath, switchModelsDir } from "./voice_models.mjs";
 import { importLegacyData } from "./legacy_import.mjs"; // v1.0.0 (DAT-13) one copy of the older app's data
+import { cleanUpLegacyData } from "./legacy_cleanup.mjs"; // v1.0.0 (DAT-14) then its old folder goes, once the copy is proven
 import { migrateDataLayout, cacheFile, readableCacheFile } from "./data_layout.mjs"; // v2.12.1 (DAT-12) tidy data folder
 import { createStorageHygiene, hygieneLock } from "./storage_hygiene.mjs"; // v2.4.3 DAT-09 / DAT-10 Settings › Storage
 import { createSherpaHost } from "./sherpa_host.mjs";
@@ -3645,6 +3646,8 @@ export async function startServer({
   });
   boundPort = server.address().port;
   liveSync?.start();
+  // v1.0.0 (DAT-14): in the background, and only after the store opened the copied data and this server answers
+  const legacyCleanup = cleanUpLegacyData({ dataDir, legacyDir: legacyDataDir, log: (line) => console.log(line) });
   // v2.1.4: work interrupted by an update restart resumes once (the payload is cleared before anything is dispatched)
   setImmediate(() => {
     if (closed) return;
@@ -3721,7 +3724,7 @@ export async function startServer({
     await closeP;
   };
 
-  return { server, url, localImage, toolCooldowns, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, stagedRestore, hygiene, installerPreset, chatImportDone, hive, jobRegistry, orchestrator, appActions, worktrees, checkpoints, updates, updateInstaller, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, voiceModels, sherpa, secretsReady, endNow, getDiscovery, broadcast, syncTick, scheduleResetWake, liveSync, agentBrowser, browserStore, close };
+  return { server, url, localImage, toolCooldowns, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, stagedRestore, legacyCleanup, hygiene, installerPreset, chatImportDone, hive, jobRegistry, orchestrator, appActions, worktrees, checkpoints, updates, updateInstaller, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, voiceModels, sherpa, secretsReady, endNow, getDiscovery, broadcast, syncTick, scheduleResetWake, liveSync, agentBrowser, browserStore, close };
 }
 
 // ==== Run as a program — signals, the parent watch and the last flush ====

@@ -22,6 +22,8 @@ When a fix covers a reusable mechanism, add or extend its rule in `docs/DESIGN_R
 
 ## Installer Output Rule
 
+Build a release only with `npm run release:build` (`scripts/build_release.mjs`, WRK-39). It does everything below, signs the setup and fails when a personal path is left in it. A plain `cargo build` or `tauri build` writes the builder's account name into the program.
+
 Every Windows installer build must be moved (not copied) to `dist\Royal-Swarm Desktop Studio Setup.exe`, overwriting the previous one. Then delete the temporary `src-tauri\target\release\bundle\nsis\*.exe` file, so no extra installer copies remain in other folders.
 
 ## GitHub Release Publishing Rule

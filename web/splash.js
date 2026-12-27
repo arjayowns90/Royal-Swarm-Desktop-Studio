@@ -8,6 +8,7 @@
 //  - animated glossy dripping honey: drops form at the spouts, swell, stretch thin strands, fall onto the floor
 //    pools (ripple rings);
 //  - fast pixel-art bees streaming between the window edges and the holes (subtle trails) + close camera flybys;
+//  - v1.0.0: a slow studio glint that passes over the gold crown and its rubies, then rests;
 //  - a layered Web Audio hive soundscape: warm colony hum + close / mid / far multi-bee flybys with stereo panning,
 //    true Doppler pitch shift, distance low-pass and gain envelopes, all tied to the bees on screen.
 //  Inside the desktop shell it polls the native `splash_status` command (the shell starts the Node server, shows the
@@ -1209,6 +1210,93 @@ function drawBee(b) {
   ctx.globalAlpha = 1;
 }
 
+// ==== Crown glint — studio light passing over the forged gold and the rubies ====
+// v1.0.0: one soft light wanders over the crown on the upper-right rim, then rests. Every tip and ruby it passes answers
+// with a short 4-point star, and the bottom rim carries a warm highlight along with it. Drawn on #fx-canvas only (the
+// screen-blended warm light layer), so there is no extra canvas or element. Measured on the plate like everything above.
+const CROWN_BOX = [0.5030, 0.0060, 0.7140, 0.1760]; // [left, top, right, bottom]: no glint ever reaches outside it
+// [x, y, size, tint]: the fleur-de-lis tips and the six rubies on the front, left -> right
+const CROWN_SPOTS = [
+  [0.5290, 0.0225, 0.80, "gold"], [0.5376, 0.1178, 0.55, "ruby"], [0.5436, 0.0901, 0.70, "ruby"], [0.5608, 0.0215, 1.00, "gold"],
+  [0.5868, 0.1384, 0.60, "ruby"], [0.5957, 0.1110, 0.85, "ruby"], [0.6204, 0.0330, 1.00, "gold"], [0.6401, 0.1542, 0.55, "ruby"],
+  [0.6510, 0.1273, 0.75, "ruby"], [0.6764, 0.0600, 0.90, "gold"], [0.6960, 0.0800, 0.70, "gold"],
+];
+const CROWN_RIM = [[0.5127, 0.1143], [0.5411, 0.1306], [0.5745, 0.1469], [0.6112, 0.1589], [0.6480, 0.1650], [0.6647, 0.1651]]; // bottom rim, left -> right
+const CROWN_TINT = { gold: "255,226,160", ruby: "255,176,150" }; // champagne gold; the rubies answer a touch warmer
+const CROWN_REST = 0.9;   // s before the first pass (the hive fades in first)
+const CROWN_PASS = 2.6;   // s one pass takes
+const CROWN_PERIOD = 5.2; // s from one pass to the next
+const CROWN_OUT = 0.3;    // s to ease away when the splash fades
+const CROWN_REACH = 0.17; // how far around the light (share of the crown's width) a spot still answers
+let crownT = 0, crownLevel = 1;
+/** Where the light is: { p: 0..1 along the crown (a little outside at both ends), a: 0..1 strength }, or null while it rests. */
+function crownSweep(t) {
+  const u = (((t - CROWN_REST) % CROWN_PERIOD) + CROWN_PERIOD) % CROWN_PERIOD / CROWN_PASS;
+  if (t < CROWN_REST || u >= 1) return null;
+  return { p: -0.12 + 1.24 * smooth(0, 1, u), a: smooth(0, 0.18, u) * (1 - smooth(0.82, 1, u)) };
+}
+/** Largest radius around a point that stays inside CROWN_BOX (normalized to the picture's width). */
+const crownRoom = (x, y) => Math.max(0, Math.min(x - CROWN_BOX[0], CROWN_BOX[2] - x, ((y - CROWN_BOX[1]) * IMG_H) / IMG_W, ((CROWN_BOX[3] - y) * IMG_H) / IMG_W));
+/** Every star and the rim highlight at time t: [{ kind, x, y, r, a, tint }]. Empty while it rests and with reduced motion. */
+function crownGlints(t, level = 1) {
+  const light = REDUCED || level <= 0 ? null : crownSweep(t);
+  if (!light) return [];
+  const out = [];
+  const at = CROWN_BOX[0] + light.p * (CROWN_BOX[2] - CROWN_BOX[0]);
+  for (const [x, y, size, tint] of CROWN_SPOTS) {
+    const near = 1 - Math.abs(x - at) / (CROWN_REACH * (CROWN_BOX[2] - CROWN_BOX[0]));
+    if (near <= 0) continue;
+    const e = near * near * (3 - 2 * near);
+    out.push({ kind: "star", x, y, r: Math.min(crownRoom(x, y), 0.019 * size * (0.45 + 0.55 * e)), a: 0.85 * size * e * light.a * level, tint });
+  }
+  for (let i = 1; i < CROWN_RIM.length; i++) {
+    const [x0, y0] = CROWN_RIM[i - 1], [x1, y1] = CROWN_RIM[i];
+    if (at < x0 || at >= x1) continue;
+    const y = y0 + ((y1 - y0) * (at - x0)) / (x1 - x0);
+    const along = (at - CROWN_RIM[0][0]) / (CROWN_RIM[CROWN_RIM.length - 1][0] - CROWN_RIM[0][0]);
+    const ease = smooth(0, 0.22, along) * (1 - smooth(0.78, 1, along)); // it fades in and out at the ends of the rim
+    out.push({ kind: "rim", x: at, y, r: Math.min(crownRoom(at, y), 0.03), a: 0.4 * ease * light.a * level, tint: "gold", slope: ((y1 - y0) * IMG_H) / ((x1 - x0) * IMG_W) });
+  }
+  return out;
+}
+function drawCrown(dt) {
+  if (REDUCED) return;
+  crownT += dt;
+  if (fading) crownLevel = Math.max(0, crownLevel - dt / CROWN_OUT); // eases away with the splash
+  const list = crownGlints(crownT, crownLevel * (1 - 0.88 * flashLevel)); // ducks under lightning like every gold light
+  if (!list.length) return;
+  fx.save();
+  fx.globalCompositeOperation = "lighter";
+  for (const g of list) {
+    const [x, y] = toScreen(g.x, g.y);
+    const r = g.r * hive.w, c = CROWN_TINT[g.tint];
+    if (r < 0.5 || g.a < 0.01) continue;
+    fx.save();
+    fx.translate(x, y);
+    if (g.kind === "rim") { fx.rotate(Math.atan(g.slope)); fx.scale(1, 0.16); }
+    const halo = fx.createRadialGradient(0, 0, 0, 0, 0, r);
+    halo.addColorStop(0, `rgba(255,246,224,${(g.a * (g.kind === "rim" ? 1 : 0.8)).toFixed(3)})`);
+    halo.addColorStop(0.22, `rgba(${c},${(g.a * 0.42).toFixed(3)})`);
+    halo.addColorStop(1, `rgba(${c},0)`);
+    fx.fillStyle = halo;
+    fx.beginPath();
+    fx.arc(0, 0, r, 0, Math.PI * 2);
+    fx.fill();
+    if (g.kind === "star") {
+      // four tapering points, the upright pair longer: a lens star, never a cross of plain lines
+      const w = Math.max(0.5, r * 0.055), h = r * 0.62;
+      fx.fillStyle = `rgba(255,248,230,${g.a.toFixed(3)})`;
+      fx.beginPath();
+      fx.moveTo(0, -r);
+      for (const [cx, cy, px, py] of [[w, -w, h, 0], [w, w, 0, r], [-w, w, -h, 0], [-w, -w, 0, -r]]) { fx.lineTo(cx, cy); fx.lineTo(px, py); }
+      fx.closePath();
+      fx.fill();
+    }
+    fx.restore();
+  }
+  fx.restore();
+}
+
 // ==== Frame loop — one draw order for every layer ====
 let last = performance.now();
 let running = true;
@@ -1222,6 +1310,7 @@ function frame(now) {
   updateDrips(dt);
   for (const c of [fx, el, ctx]) { c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H); c.lineCap = "round"; }
   drawLight(sec, pulse, dt);
+  drawCrown(dt);
   ctx.imageSmoothingEnabled = true;
   drawFloorReflection(sec, pulse, flashLevel, bursts);
   drawHoney(sec, dt);

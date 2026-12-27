@@ -73,6 +73,8 @@ function snapshotTree(dir) {
 
 // ============================================================ 1. NSIS page geometry + copy
 const nsh = read("src-tauri", "nsis", "hooks.nsh");
+// v1.0.0: the block that replaces the older app is allowed to act (rules STU-03 / STU-05, own tests); the wizard pages are not
+const wizard = nsh.replace(/!macro (?:HMD_STOP_OLD_APP|HMD_RETIRE_OLD_APP|NSIS_HOOK_POSTINSTALL)\b[\s\S]*?\n!macroend/g, "");
 const fnBody = (name) => { const m = new RegExp(`Function ${name}\\n([\\s\\S]*?)\\n\\s*FunctionEnd`).exec(nsh); assert.ok(m, `Function ${name}`); return m[1]; };
 const macroBody = (sig) => { const i = nsh.indexOf(`!macro ${sig}\n`); assert.ok(i >= 0, sig); return nsh.slice(i, nsh.indexOf("!macroend", i)); };
 const U = (v) => { if (v === "0") return 0; const m = /^(\d+)u$/.exec(v); assert.ok(m, `dialog units expected, got ${v}`); return Number(m[1]); };
@@ -122,7 +124,7 @@ describe("v1.2.8 installer: 'Import Chats from Other CLIs' page fits with zero v
     assert.doesNotMatch(nsh, /RMDir\s+\/r/i);
     assert.doesNotMatch(nsh, /\bDelete\b[^\n]*\*/);
     assert.doesNotMatch(nsh, /(?:RMDir|Delete)[^\n]*RoyalSwarmDesktop/i);
-    assert.doesNotMatch(nsh, /\b(ExecWait|ExecShell|nsExec|Exec)\b/);
+    assert.doesNotMatch(wizard, /\b(ExecWait|ExecShell|nsExec|Exec)\b/);
     for (const fn of ["CliSelectPageCreate", "ChatImportPageCreate"]) {
       const b = fnBody(fn);
       assert.match(b, /IfSilent 0 \+2\s+Abort\s+\$\{If\} \$PassiveMode = 1\s+\$\{OrIf\} \$UpdateMode = 1\s+Abort/, `${fn}: only silent / passive / updater skip`);

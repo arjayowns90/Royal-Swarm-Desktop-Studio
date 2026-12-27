@@ -1,5 +1,5 @@
 // Mechanism: Startup & Updates — hidden launch, silent updates, safe installers, bounded reveal
-// (docs/DESIGN_RULES.md STU-01..STU-04).
+// (docs/DESIGN_RULES.md STU-01..STU-05).
 import { blockAfter, verdict } from "./_scan.mjs";
 
 export const guardMeta = {
@@ -10,6 +10,7 @@ export const guardMeta = {
     "startup_updates:installer-silent",
     "startup_updates:installer-no-recursive-delete",
     "startup_updates:reveal-gate-bounded",
+    "startup_updates:old-app-replaced",
   ],
 };
 
@@ -47,11 +48,26 @@ export async function run(ctx) {
     const c = nsisCode(text);
     if (/\bRMDir\s+(?:\/REBOOTOK\s+)?\/r\b/i.test(c)) del.push(`${rel}: recursive RMDir /r`);
     if (/\bDelete\s+[^\n]*\*/i.test(c)) del.push(`${rel}: wildcard Delete`);
-    for (const line of c.split("\n").filter((l) => /RoyalSwarmDesktop/i.test(l))) {
-      if (/\b(RMDir|Delete|DeleteRegKey)\b/i.test(line)) del.push(`${rel}: deletes the user's RoyalSwarmDesktop data: ${line.trim().slice(0, 100)}`);
+    for (const line of c.split("\n").filter((l) => /RoyalSwarmDesktop|\$APPDATA[^\n]*Hivemind|HivemindDesktop\\/i.test(l))) {
+      if (/\b(RMDir|Delete|DeleteRegKey)\b/i.test(line)) del.push(`${rel}: deletes the user's data: ${line.trim().slice(0, 100)}`);
     }
   }
   out.push(verdict("startup_updates:installer-no-recursive-delete", del, `${nsis.length} NSIS scripts clean`));
+
+  // STU-05 (v1.0.0): the setup replaces the older app and opens the new one
+  const HK = "src-tauri/nsis/hooks.nsh"; const hooks = nsisCode(ctx.text(HK) || "");
+  const macro = (name) => new RegExp(`!macro ${name}\\b([\\s\\S]*?)\\n!macroend`).exec(hooks)?.[1] || "";
+  const retire = macro("HMD_RETIRE_OLD_APP"); const post = macro("NSIS_HOOK_POSTINSTALL"); const stop = macro("HMD_STOP_OLD_APP");
+  const at = (s) => retire.indexOf(s); const old = [];
+  if (!/HMD_OLD_PRODUCT "Hivemind Desktop"/.test(hooks) || !/HMD_OLD_EXE "hivemind-desktop\.exe"/.test(hooks) || !/HMD_OLD_RUN_VALUE "HivemindDesktop"/.test(hooks)) old.push(`${HK}: the names of the older app are missing`);
+  if (!/ReadRegStr \$R1 HKCU "\$\{HMD_UNINSTALL_KEY\}\\\$\{HMD_OLD_PRODUCT\}" "InstallLocation"/.test(retire)) old.push(`${HK}: its folder must come from its Uninstall entry`);
+  if (!/KillProcessCurrentUser "\$\{HMD_OLD_EXE\}"/.test(stop) || at("HMD_STOP_OLD_APP $R4") < 0 || at("HMD_STOP_OLD_APP $R4") > at("${If} $R4 = 1") || at("${If} $R4 = 1") > at("WriteRegStr") || at("${If} $R4 = 1") > at("DeleteReg") || at("${If} $R4 = 1") > at("  Delete ")) old.push(`${HK}: the older app must be stopped before anything of it changes`);
+  if (/HMDHANDOFF/.test(retire + post + stop)) old.push(`${HK}: the older start screen must be stopped too (no exception for /HMDHANDOFF)`);
+  const value = /const VALUE_NAME: &str = "([^"]+)";/.exec(lib)?.[1];
+  if (!value || !hooks.includes(`!define HMD_RUN_VALUE "${value}"`) || at('"${HMD_RUN_VALUE}"') < 0 || at('ReadRegStr $R3 HKCU "${HMD_RUN_KEY}" "${HMD_OLD_RUN_VALUE}"') > at("ExecWait")) old.push(`${HK}: Start with Windows must be read before the uninstaller runs and written under the value of the shell`);
+  if (!/\$\{If\} \$R1 != \$INSTDIR\s+\$\{AndIf\} \$\{FileExists\} "\$R1\\uninstall\.exe"\s+ExecWait '"\$R1\\uninstall\.exe" \/S _\?=\$R1' \$R3/.test(retire) || (hooks.match(/\b(?:ExecWait|ExecShell|ExecShellWait|nsExec|ExecDos|Exec)\b/g) || []).length !== 1) old.push(`${HK}: only the older app's own uninstaller may run, silently, and never in the folder of this app`);
+  if (!/\$\{If\} \$\{Silent\}/.test(post) || !/"\/NORUN"/.test(post) || !/RunAsUser "\$INSTDIR\\\$\{MAINBINARYNAME\}\.exe"/.test(post) || post.indexOf("HMD_RETIRE_OLD_APP") > post.indexOf("RunAsUser")) old.push(`${HK}: a silent install that replaced the older app must open the new one`);
+  out.push(verdict("startup_updates:old-app-replaced", old));
 
   const gate = ctx.text("web/reveal_gate.js") || "";
   const rg = [];

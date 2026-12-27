@@ -720,6 +720,180 @@
   FunctionEnd
 !macroend
 
+; ---- v1.0.0: the older product (Hivemind Desktop) makes room for this one (STU-05) ----
+; Runs at the end of Section Install, when this app is completely in place: an install that fails earlier leaves the older
+; app as it was. It works the same for a normal install and for the silent update of Hivemind Desktop 2.12.1, which reaches
+; us in two ways:
+;   /S              from its helper script: the app has quit, and the script then looks for the old exe to start it again
+;   /S /HMDHANDOFF  from its start screen: still running, with its exe renamed to "<exe>.<pid>.old". When we end and it
+;                   finds no exe at the old place, it would put its own one back and go on. So it is stopped here too.
+; Either way nobody is left to open the new app, so a silent install does that itself (not with /NORUN, and not with /R:
+; the template already starts the app for that switch).
+; Only the program goes. The older data folder is never named here: the first start copies and checks it (DAT-13 in
+; docs/DESIGN_RULES.md). The names are defines so that a test can run the real macros on harmless ones.
+!ifndef HMD_OLD_PRODUCT
+  !define HMD_OLD_PRODUCT "Hivemind Desktop"
+  !define HMD_OLD_EXE "hivemind-desktop.exe"
+  !define HMD_OLD_SETUP_KEY "Software\hivemind"
+  !define HMD_OLD_RUN_VALUE "HivemindDesktop"
+  !define HMD_RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
+  !define HMD_UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall"
+  !define HMD_DESKTOP_DIR "$DESKTOP"
+  !define HMD_PROGRAMS_DIR "$SMPROGRAMS"
+!endif
+; The value that "Start with Windows" in Settings reads and writes (VALUE_NAME in src-tauri/src/lib.rs).
+!define HMD_RUN_VALUE "RoyalSwarmDesktop"
+
+; Stops every running copy of the older app of this user (waits up to 5 s). OUT = 1 when none is left. Clobbers $R5, $R6.
+!macro HMD_STOP_OLD_APP OUT
+  StrCpy ${OUT} 0
+  StrCpy $R6 0
+  ${Do}
+    nsis_tauri_utils::FindProcessCurrentUser "${HMD_OLD_EXE}"
+    Pop $R5
+    ${If} $R5 <> 0
+      StrCpy ${OUT} 1
+      ${Break}
+    ${EndIf}
+    ${If} $R6 >= 20
+      ${Break}
+    ${EndIf}
+    nsis_tauri_utils::KillProcessCurrentUser "${HMD_OLD_EXE}"
+    Pop $R5
+    IntOp $R6 $R6 + 1
+    Sleep 250
+  ${Loop}
+!macroend
+
+; FOUND = 1 when an installed older app was there. When it cannot be stopped, it stays exactly as it is.
+; Clobbers $R1 - $R6.
+!macro HMD_RETIRE_OLD_APP FOUND
+  StrCpy ${FOUND} 0
+  ; its folder: the Uninstall entry knows it on any drive, then the folder its setup remembered, then the default one
+  ReadRegStr $R1 HKCU "${HMD_UNINSTALL_KEY}\${HMD_OLD_PRODUCT}" "InstallLocation"
+  ReadRegStr $R2 HKCU "${HMD_UNINSTALL_KEY}\${HMD_OLD_PRODUCT}" "UninstallString"
+  StrCpy $R3 $R1 1
+  ${If} $R3 == '"'
+    StrCpy $R1 $R1 -1 1
+  ${EndIf}
+  ${If} $R1 == ""
+    ReadRegStr $R1 HKCU "${HMD_OLD_SETUP_KEY}\${HMD_OLD_PRODUCT}" ""
+  ${EndIf}
+  ${If} $R1 == ""
+    StrCpy $R1 "$LOCALAPPDATA\${HMD_OLD_PRODUCT}"
+  ${EndIf}
+  ${If} $R2 != ""
+  ${OrIf} ${FileExists} "$R1\${HMD_OLD_EXE}"
+    StrCpy ${FOUND} 1
+  ${EndIf}
+
+  ${If} ${FOUND} = 1
+    !insertmacro HMD_STOP_OLD_APP $R4
+    ${If} $R4 = 1
+      ; Start with Windows: the same choice for the new app
+      ReadRegStr $R3 HKCU "${HMD_RUN_KEY}" "${HMD_OLD_RUN_VALUE}"
+      ${If} $R3 == ""
+        ReadRegStr $R3 HKCU "${HMD_RUN_KEY}" "${HMD_OLD_PRODUCT}"
+      ${EndIf}
+      ${If} $R3 != ""
+        WriteRegStr HKCU "${HMD_RUN_KEY}" "${HMD_RUN_VALUE}" '"$INSTDIR\${MAINBINARYNAME}.exe"'
+      ${EndIf}
+      DeleteRegValue HKCU "${HMD_RUN_KEY}" "${HMD_OLD_RUN_VALUE}"
+      DeleteRegValue HKCU "${HMD_RUN_KEY}" "${HMD_OLD_PRODUCT}"
+
+      ; Its own uninstaller knows every file it brought, on any drive, and leaves the user's data alone. "_?=" keeps it in
+      ; its folder, so this really waits for it. Never when this app went into the very same folder.
+      ${If} $R1 != $INSTDIR
+      ${AndIf} ${FileExists} "$R1\uninstall.exe"
+        ExecWait '"$R1\uninstall.exe" /S _?=$R1' $R3
+        ; the one file an earlier version brought and 2.12.1 no longer knows: it would keep the folder alive
+        Delete "$R1\web\browser_tab_groups.js"
+        RMDir "$R1\web"
+      ${EndIf}
+      ; what it cannot remove: an exe that was renamed aside, itself, and its folder while its server is still closing
+      ClearErrors
+      FindFirst $R2 $R3 "$R1\${HMD_OLD_EXE}.*.old"
+      ${IfNot} ${Errors}
+        ${DoWhile} $R3 != ""
+          Delete "$R1\$R3"
+          FindNext $R2 $R3
+        ${Loop}
+        FindClose $R2
+      ${EndIf}
+      StrCpy $R6 0
+      ${Do}
+        Delete "$R1\${HMD_OLD_EXE}"
+        ${If} $R1 == $INSTDIR
+          ${IfNot} ${FileExists} "$R1\${HMD_OLD_EXE}"
+            ${Break}
+          ${EndIf}
+        ${Else}
+          Delete "$R1\uninstall.exe"
+          RMDir "$R1"
+          ${IfNot} ${FileExists} "$R1\*.*"
+            ${Break}
+          ${EndIf}
+        ${EndIf}
+        IntOp $R6 $R6 + 1
+        ${If} $R6 > 20
+          ${Break}
+        ${EndIf}
+        Sleep 250
+      ${Loop}
+
+      ; shortcuts and registry entries, also when its uninstaller was missing
+      Delete "${HMD_DESKTOP_DIR}\${HMD_OLD_PRODUCT}.lnk"
+      Delete "${HMD_PROGRAMS_DIR}\${HMD_OLD_PRODUCT}.lnk"
+      Delete "${HMD_PROGRAMS_DIR}\${HMD_OLD_PRODUCT}\${HMD_OLD_PRODUCT}.lnk"
+      RMDir "${HMD_PROGRAMS_DIR}\${HMD_OLD_PRODUCT}"
+      DeleteRegKey HKCU "${HMD_UNINSTALL_KEY}\${HMD_OLD_PRODUCT}"
+      DeleteRegKey HKCU "${HMD_OLD_SETUP_KEY}\${HMD_OLD_PRODUCT}"
+      DeleteRegKey /ifempty HKCU "${HMD_OLD_SETUP_KEY}"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+!macro NSIS_HOOK_POSTINSTALL
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  !insertmacro HMD_USER_CONTEXT
+  !insertmacro HMD_RETIRE_OLD_APP $R0
+  !insertmacro HMD_RESTORE_CONTEXT
+  ${If} $R0 = 1
+    StrCpy $R2 0
+    ${If} ${Silent}
+    ${OrIf} $PassiveMode = 1
+      StrCpy $R2 1
+    ${EndIf}
+    ClearErrors
+    ${GetOptions} $CMDLINE "/NORUN" $R1
+    ${IfNot} ${Errors}
+      StrCpy $R2 0
+    ${EndIf}
+    ClearErrors
+    ${GetOptions} $CMDLINE "/R" $R1
+    ${IfNot} ${Errors}
+      StrCpy $R2 0
+    ${EndIf}
+    ${If} $R2 = 1
+      nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+!macroend
+
 ; ---- v1.2.26 audit R4: uninstall while the app is running ----
 ; CheckIfAppIsRunning (Restart Manager, RmForceShutdown) terminates royal-swarm-desktop-studio.exe hard, so the shell never runs its
 ; exit path and its Node backend lives on for up to ~2 s (it watches HIVEMIND_PARENT_PID and then shuts down cleanly).

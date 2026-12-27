@@ -48,7 +48,7 @@ export const guardMeta = {
     "data_safety:bounded-backup-hygiene",
     "data_safety:attachment-gc-safe",
     "data_safety:clean-data-layout",
-    "data_safety:legacy-data-copied-once",
+    "data_safety:legacy-data-copied-once", "data_safety:legacy-cleanup-verified",
   ],
 };
 
@@ -430,7 +430,18 @@ export async function run(ctx) {
   if (liAt < 0 || liAt > ix.indexOf("migrateDataLayout(dataDir") || !/legacyDataDir = null,/.test(ix) || (ix.match(/legacyDataDirOf\(\)/g) || []).length !== 1) li.push("server/index.mjs: the copy must run before migrateDataLayout(), and only the program itself may name the older folder");
   if (!/return dataDirOverride\(env\) \? null : /.test(store) || !/if \(oldData && folderInside\(abs, oldData\)\) return/.test(store)) li.push("server/state_store.mjs: a named data folder must switch the copy off, and the older folder must stay a protected one");
   if (!/if data_dir_override\(\)\.is_some\(\) \{\s*return None;/.test(lib) || !/legacy_import_source\(\)\.is_some\(\) && legacy_app_running\(\)/.test(lib) || !/if legacy_import_source\(\)\.is_some\(\) \{ IMPORT_TIMEOUT \} else \{ HEALTH_TIMEOUT \}/.test(lib)) li.push("src-tauri/src/lib.rs: the shell must follow the same rule, ask to close the older app, and wait for the copy");
+  if (legacySrc.indexOf("PRAGMA integrity_check") < 0 || legacySrc.indexOf("const doubt = proveCopy(") < legacySrc.indexOf("fs.renameSync(db.file")) li.push(`${LI}: the finished copy must be proven`);
   out.push(verdict("data_safety:legacy-data-copied-once", li));
+
+  // DAT-14 (v1.0.0): the older app's folder goes only after that proof, and never its worktrees
+  const lc = []; const LC = "server/legacy_cleanup.mjs"; const tidy = stripJsComments(ctx.text(LC) || "");
+  const atC = (t) => tidy.indexOf(t);
+  if (!/cleanup: doubt \? \{ state: "kept", reason: doubt \} : \{ state: "due", source \}/.test(legacySrc) || !/if \(skipped\.length\) return /.test(legacySrc) || !/return verdict === "ok" \? null :/.test(legacySrc)) lc.push(`${LI}: only a proven copy may allow the cleanup`);
+  if (!/if \(!isLegacyFolder\(dataDir, legacyDir\)\) return/.test(tidy) || !/path\.basename\(old\) === LEGACY_DATA_FOLDER/.test(tidy)) lc.push(`${LC}: only the folder of the older app may be cleaned`);
+  if (atC('if (state !== "due" && state !== "running") return { status: "not_due" };') < 0 || atC('state !== "due"') > atC("fs.rmSync(oldDb") || atC("databaseSignature(legacyDir) !== marker.cleanup.source") < 0 || atC("databaseSignature(legacyDir) !== marker.cleanup.source") > atC("fs.rmSync(oldDb") || atC("fs.renameSync(oldDb, oldDb)") < 0 || atC("fs.renameSync(oldDb, oldDb)") > atC("fs.rmSync(oldDb")) lc.push(`${LC}: the marker, an unchanged database and a closed older app must come before the first delete`);
+  if (!/if \(same\(name, WORKTREES\)\) \{ if \(!\(await dropEmptyWorktrees\(p\)\)\) out\.stays\.push\(name\); \}/.test(tidy) || !/await fs\.promises\.rmdir\(dir\); return true;/.test(tidy) || !/if \(!r\.stays\.length\) await fs\.promises\.rmdir\(legacyDir\);/.test(tidy) || (tidy.match(/\brm(?:Sync)?\(/g) || []).length !== 2) lc.push(`${LC}: worktrees/ and the folder itself may only go with a plain rmdir`);
+  if (ix.indexOf("cleanUpLegacyData({ dataDir, legacyDir: legacyDataDir") < ix.indexOf("server.listen(port, host")) lc.push("server/index.mjs: the cleanup must wait until the server answers");
+  out.push(verdict("data_safety:legacy-cleanup-verified", lc));
 
   // DAT-11 (v2.7.0): the Guided Project Creator writes only new folders and copies only its own images
   const wz = []; const wiz = stripJsComments(ctx.text("server/project_wizard.mjs") || "");

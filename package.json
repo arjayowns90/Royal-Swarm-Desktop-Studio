@@ -29,6 +29,7 @@
     "ui:v125": "node scripts/v125_chat_proof.mjs",
     "ui:v127": "node scripts/v127_rich_display_proof.mjs",
     "docs:screenshots": "node scripts/v12_docs_screenshots.mjs",
+    "release:build": "node scripts/build_release.mjs",
     "predesktop:build": "node scripts/run_guards.mjs",
     "desktop:build": "cargo build --release --manifest-path src-tauri/Cargo.toml"
   }

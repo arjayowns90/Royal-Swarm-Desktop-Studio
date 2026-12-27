@@ -10,7 +10,7 @@ import { blockAfter, matchParen, stripJsComments, verdict } from "./_scan.mjs";
 export const guardMeta = {
   id: "gates",
   mechanism: "Workers",
-  rules: ["gates:run-guards-wired", "gates:release-readme-gallery", "gates:github-page-plain-text"],
+  rules: ["gates:run-guards-wired", "gates:release-readme-gallery", "gates:github-page-plain-text", "gates:release-paths-stripped"],
 };
 
 const RUNNER = "scripts/run_guards.mjs";
@@ -35,6 +35,20 @@ function topLevel(block) {
   return out;
 }
 const importsGate = (src) => /import\s*\{[^}]*\brunGuardsGate\b[^}]*\}\s*from\s*["']\.\/run_guards\.mjs["']/.test(src);
+
+/** WRK-39 (v1.0.0): a release is built by one script that takes the builder's own folders out of the program and checks it. */
+function releasePaths(ctx) {
+  const BR = "scripts/build_release.mjs"; const src = ctx.text(BR) || ""; const bad = [];
+  if (ctx.json("package.json")?.scripts?.["release:build"] !== `node ${BR}`) bad.push("package.json: release:build must run the release script");
+  if (!/npm run release:build/.test(ctx.text("AGENTS.md") || "")) bad.push("AGENTS.md: the release build command is missing");
+  if (!/`--remap-path-prefix=\$\{from\}=\$\{to\}`/.test(src) || !/\[\[home, "home"\], \[env\.CARGO_HOME \|\| [^\]]+, "cargo"\], \[env\.RUSTUP_HOME \|\| [^\]]+, "rustup"\], \[root, "rsds"\]\]/.test(src)) bad.push(`${BR}: home, Cargo, rustup and the repository must all be remapped`);
+  if (!/TAURI_CLI, "build"\], \{ env: releaseEnv\(\) \}/.test(src)) bad.push(`${BR}: the build must run with releaseEnv()`);
+  if (src.lastIndexOf("\n  scan();") < src.indexOf("fs.renameSync(path.join(NSIS_OUT") || !/if \(bad\) throw new Error/.test(src)) bad.push(`${BR}: the finished files must be scanned, and one hit must fail the build`);
+  const cli = (t) => /@tauri-apps\/cli@(\d+\.\d+\.\d+)/.exec(t || "")?.[1];
+  if (!cli(src) || cli(src) !== cli(ctx.text(".github/workflows/release.yml"))) bad.push(`${BR}: must pin the same Tauri CLI as .github/workflows/release.yml (the installer template fits that one)`);
+  if (/[A-Za-z]:[\\/]+(?:Users|GitHub)/i.test(src)) bad.push(`${BR}: contains a path of one PC`);
+  return bad;
+}
 
 export async function run(ctx) {
   const bad = [];
@@ -200,6 +214,7 @@ export async function run(ctx) {
   return [
     verdict("gates:run-guards-wired", bad),
     verdict("gates:release-readme-gallery", gal),
+    verdict("gates:release-paths-stripped", releasePaths(ctx)),
     verdict("gates:github-page-plain-text", plain, `${PLAIN_TEXT_DOCS.length} files without emoji`),
   ];
 }

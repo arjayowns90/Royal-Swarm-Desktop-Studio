@@ -18,24 +18,29 @@ export const PUBLIC_KEY_FINGERPRINT = crypto
 const SHA256_RE = /^[0-9a-f]{64}$/i;
 const normVersion = (v) => String(v ?? "").trim().replace(/^v/i, "");
 
+export const RELEASE_DOMAIN = "royal-swarm-desktop-studio-release-v1";
+/** What the older product signs and expects. Only scripts/sign_release.mjs --legacy-bridge uses it; no update check here does. */
+export const LEGACY_BRIDGE_DOMAIN = "hivemind-desktop-release-v1";
+
 /**
  * Deterministic domain-separated payload signed by Ed25519. The product name is part of it, so a signature of the older
  * product (same key, higher version numbers) can never pass as an update of this one.
  */
-export function canonicalSignPayload({ version, sha256 }) {
+export function canonicalSignPayload({ version, sha256, domain = RELEASE_DOMAIN }) {
   const v = normVersion(version);
   const h = String(sha256 ?? "").trim().toLowerCase();
   if (!v || /[\r\n\0]/.test(v)) throw new Error("invalid release version");
   if (!SHA256_RE.test(h)) throw new Error("invalid SHA-256 digest");
-  return `royal-swarm-desktop-studio-release-v1\nversion=${v}\nsha256=${h}\n`;
+  if (domain !== RELEASE_DOMAIN && domain !== LEGACY_BRIDGE_DOMAIN) throw new Error("unknown signing domain");
+  return `${domain}\nversion=${v}\nsha256=${h}\n`;
 }
 
 /** Sign { version, sha256 } with an Ed25519 private key PEM. Returns { version, sha256, signature }. */
-export function signReleasePayload({ version, sha256 }, privateKeyPem) {
+export function signReleasePayload({ version, sha256, domain = RELEASE_DOMAIN }, privateKeyPem) {
   if (!privateKeyPem) throw new Error("private signing key required");
   const v = normVersion(version);
   const h = String(sha256 ?? "").trim().toLowerCase();
-  const payload = canonicalSignPayload({ version: v, sha256: h });
+  const payload = canonicalSignPayload({ version: v, sha256: h, domain });
   const sig = crypto.sign(null, Buffer.from(payload, "utf8"), privateKeyPem);
   return { version: v, sha256: h, signature: sig.toString("base64") };
 }
@@ -44,7 +49,7 @@ export function signReleasePayload({ version, sha256 }, privateKeyPem) {
  * Verify a release .sig object (or JSON string) against an Ed25519 public key (fail closed).
  * Returns { ok: true, version, sha256 } or throws an Error explaining why verification failed.
  */
-export function verifyReleaseSignature(sigInput, { expectedVersion = null, expectedSha256 = null, publicKey = RELEASE_PUBLIC_KEY_PEM } = {}) {
+export function verifyReleaseSignature(sigInput, { expectedVersion = null, expectedSha256 = null, publicKey = RELEASE_PUBLIC_KEY_PEM, domain = RELEASE_DOMAIN } = {}) {
   if (sigInput == null) throw new Error("the release is missing a cryptographic signature");
   let obj = sigInput;
   if (typeof sigInput === "string" || Buffer.isBuffer(sigInput)) {
@@ -66,7 +71,7 @@ export function verifyReleaseSignature(sigInput, { expectedVersion = null, expec
   if (expectedSha256 != null && sha256 !== String(expectedSha256).trim().toLowerCase()) {
     throw new Error("the release signature checksum does not match the downloaded installer");
   }
-  const payload = canonicalSignPayload({ version, sha256 });
+  const payload = canonicalSignPayload({ version, sha256, domain });
   let valid = false;
   try {
     valid = crypto.verify(null, Buffer.from(payload, "utf8"), publicKey, sigBuf);

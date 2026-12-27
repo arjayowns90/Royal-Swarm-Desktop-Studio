@@ -161,7 +161,7 @@ export function installCandidates({ savedDir = null, dataDir, env = process.env,
     for (const app of ["RoyalSwarmDesktop", "HivemindDesktop"]) if (env.LOCALAPPDATA) add(path.join(env.LOCALAPPDATA, app, "LocalImageGen"), "app folder"); // the second is an install of the older product
   }
   if (dataDir) add(path.join(dataDir, "LocalImageGen"), "data folder");
-  if (allowHostDetect && dataDir) add(path.join(path.dirname(dataDir), "HivemindDesktop", "LocalImageGen"), "data folder of the older app"); // DAT-13 leaves the big model files there
+  if (allowHostDetect && dataDir) add(path.join(path.dirname(dataDir), "HivemindDesktop", "LocalImageGen"), "data folder of the older app"); // DAT-14 moves the big model files over; until then they are still there
   if (allowHostDetect && platform === "win32") {
     const drives = [...new Set([...projectPaths.map((p) => /^([A-Za-z]):[\\/]/.exec(String(p || ""))?.[1]?.toUpperCase()).filter(Boolean), "C"])];
     for (const d of drives) for (const sub of ["ArtificialIntelligence\\LocalImageGen", "LocalImageGen"]) add(`${d}:\\${sub}`, UNCONFIRMED);

@@ -29,6 +29,8 @@ const GB = 1024 ** 3;
 // ============================================================ NSIS installer page
 describe("v1.2.1 installer: NSIS CLI selector page", () => {
   const nsh = read("src-tauri", "nsis", "hooks.nsh");
+  // v1.0.0: the block that replaces the older app is allowed to act (rules STU-03 / STU-05, own tests); the wizard pages are not
+  const wizard = nsh.replace(/!macro (?:HMD_STOP_OLD_APP|HMD_RETIRE_OLD_APP|NSIS_HOOK_POSTINSTALL)\b[\s\S]*?\n!macroend/g, "");
 
   test("tauri.conf.json wires bundle.windows.nsis.installerHooks to ./nsis/hooks.nsh (Tauri 2 schema key)", () => {
     const conf = JSON.parse(read("src-tauri", "tauri.conf.json"));
@@ -59,7 +61,7 @@ describe("v1.2.1 installer: NSIS CLI selector page", () => {
   });
 
   test("detection is read-only: IfFileExists / SearchPath only, zero child processes", () => {
-    assert.doesNotMatch(nsh, /\b(ExecWait|ExecShell|ExecShellWait|nsExec|ExecDos|Exec)\b/);
+    assert.doesNotMatch(wizard, /\b(ExecWait|ExecShell|ExecShellWait|nsExec|ExecDos|Exec)\b/);
     for (const exe of ["agy.exe", "claude.exe", "claude.cmd", "codex.exe", "codex.cmd", "qwen.cmd", "qwen.exe", "copilot.cmd", "copilot.exe", "aider.exe", "opencode.cmd", "opencode.exe", "ollama.exe"]) {
       assert.match(nsh, new RegExp(`HMD_DETECT_PATH \\$HmdDet\\w+ "${exe.replace(".", "\\.")}"`), exe);
     }

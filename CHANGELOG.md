@@ -9,7 +9,9 @@ All notable changes to Royal-Swarm Desktop Studio (RSDS). Build files are on the
 **New name, new license**
 - **Royal-Swarm Desktop Studio (RSDS):** new name, new splash picture with the regal crown and the crimson carpet, and a new home on GitHub.
 - **Free software:** the app is now under the GNU General Public License v3 (GPL-3.0-only).
-- **Your data comes along:** the first start copies chats, settings, keys, attachments, notes, Browser sign-ins and the newest backups from Hivemind Desktop. The old folder is only read and never changed. The copy happens once. Bee worktrees are not copied.
+- **Your data comes along:** the first start copies chats, settings, keys, attachments, notes, Browser sign-ins and the newest backups from Hivemind Desktop. The copy happens once. The old folder is tidied away only after every file is there and the copied database passed its full check. If anything is in doubt, the old folder stays exactly as it was. Bee worktrees are not copied and never deleted.
+- **Replaces Hivemind Desktop by itself:** the setup closes the old app, removes it with its shortcuts, keeps your Start with Windows choice, and opens the new app after a silent update.
+- **Light on the crown:** on the start screen a soft champagne glint wanders over the crown and its rubies. It is off with reduced motion.
 
 **Bees and Queen Bee**
 - **Real activity monitoring:** every 10 minutes the app checks what a bee really did. Work keeps it running for hours, and two empty checks in a row end it with the true reason.

@@ -3,6 +3,10 @@
 // Usage:
 //   node scripts/sign_release.mjs <installer-path> [--version <ver>] [--key <private-pem>]
 //   node scripts/sign_release.mjs --verify <installer-path> [--sig <sig-path>] [--pubkey <public-pem>]
+// v1.0.0 one-time bridge: the same installer, published in the older product's repository, needs the signature that product
+// checks. Copy the finished setup to Hivemind-Desktop-Setup.exe first (its .sig must not replace the one of this product):
+//   node scripts/sign_release.mjs --legacy-bridge <ver> <path to Hivemind-Desktop-Setup.exe>
+//   node scripts/sign_release.mjs --verify --legacy-bridge <ver> <path to Hivemind-Desktop-Setup.exe>
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +14,8 @@ import { fileURLToPath } from "node:url";
 import {
   RELEASE_PUBLIC_KEY_PEM,
   PUBLIC_KEY_FINGERPRINT,
+  RELEASE_DOMAIN,
+  LEGACY_BRIDGE_DOMAIN,
   signReleasePayload,
   verifyReleaseSignature,
   hashFileSha256Sync,
@@ -17,10 +23,11 @@ import {
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
+const BRIDGE_FILE = "Hivemind-Desktop-Setup.exe";
 const DEFAULT_KEY_PATH = path.join(os.homedir(), ".hivemind-signing", "release-ed25519.pem");
 
 function parseArgs(argv) {
-  const opts = { verify: false, file: null, version: null, key: null, sig: null, pubkey: null };
+  const opts = { verify: false, file: null, version: null, key: null, sig: null, pubkey: null, bridge: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--verify" || a === "-v") opts.verify = true;
@@ -28,9 +35,15 @@ function parseArgs(argv) {
     else if (a === "--key") opts.key = argv[++i] || null;
     else if (a === "--sig") opts.sig = argv[++i] || null;
     else if (a === "--pubkey") opts.pubkey = argv[++i] || null;
+    else if (a === "--legacy-bridge") {
+      opts.bridge = argv[++i] || "";
+      if (!/^\d+\.\d+\.\d+$/.test(opts.bridge)) throw new Error("--legacy-bridge needs the version of the bridge release, like 3.0.0");
+    }
     else if (!a.startsWith("-") && !opts.file) opts.file = a;
     else throw new Error(`unknown argument: ${a}`);
   }
+  if (opts.bridge && opts.version && opts.version !== opts.bridge) throw new Error("--version and --legacy-bridge name two different versions");
+  if (opts.bridge && opts.file && path.basename(opts.file) !== BRIDGE_FILE) throw new Error(`--legacy-bridge only signs a copy named ${BRIDGE_FILE}`);
   return opts;
 }
 
@@ -48,7 +61,7 @@ function inferVersion(installerPath) {
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   if (!opts.file) {
-    console.error("Usage:\n  node scripts/sign_release.mjs <installer-path> [--version <ver>] [--key <priv.pem>]\n  node scripts/sign_release.mjs --verify <installer-path> [--sig <file.sig>] [--pubkey <pub.pem>]");
+    console.error("Usage:\n  node scripts/sign_release.mjs <installer-path> [--version <ver>] [--key <priv.pem>]\n  node scripts/sign_release.mjs --verify <installer-path> [--sig <file.sig>] [--pubkey <pub.pem>]\n  node scripts/sign_release.mjs [--verify] --legacy-bridge <ver> <path to Hivemind-Desktop-Setup.exe>");
     process.exit(2);
   }
   const target = path.resolve(opts.file);
@@ -56,6 +69,7 @@ function main() {
     console.error(`Error: installer not found: ${target}`);
     process.exit(1);
   }
+  const domain = opts.bridge ? LEGACY_BRIDGE_DOMAIN : RELEASE_DOMAIN;
   const sigPath = opts.sig ? path.resolve(opts.sig) : `${target}.sig`;
   const actualSha256 = hashFileSha256Sync(target);
 
@@ -67,9 +81,10 @@ function main() {
     const pubKey = opts.pubkey ? fs.readFileSync(path.resolve(opts.pubkey), "utf8") : RELEASE_PUBLIC_KEY_PEM;
     const raw = fs.readFileSync(sigPath, "utf8");
     const res = verifyReleaseSignature(raw, {
-      expectedVersion: opts.version || null,
+      expectedVersion: opts.bridge || opts.version || null,
       expectedSha256: actualSha256,
       publicKey: pubKey,
+      domain,
     });
     console.log(`VERIFIED OK: ${path.basename(target)} v${res.version} sha256=${res.sha256}`);
     return;
@@ -80,11 +95,12 @@ function main() {
     console.error(`Error: private signing key not found at ${keyPath}`);
     process.exit(1);
   }
-  const version = opts.version || inferVersion(target);
+  const version = opts.bridge || opts.version || inferVersion(target);
   const privPem = fs.readFileSync(keyPath, "utf8");
-  const signed = signReleasePayload({ version, sha256: actualSha256 }, privPem);
+  const signed = signReleasePayload({ version, sha256: actualSha256, domain }, privPem);
   fs.writeFileSync(sigPath, `${JSON.stringify(signed, null, 2)}\n`, "utf8");
   console.log(`SIGNED OK: ${path.basename(target)} -> ${path.basename(sigPath)}`);
+  console.log(`  signed as:   ${domain}`);
   console.log(`  version:     ${signed.version}`);
   console.log(`  sha256:      ${signed.sha256}`);
   console.log(`  fingerprint: ${PUBLIC_KEY_FINGERPRINT}`);

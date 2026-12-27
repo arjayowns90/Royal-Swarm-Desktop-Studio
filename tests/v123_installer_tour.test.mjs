@@ -31,6 +31,10 @@ const winPath = (...parts) => parts.join(BS);
 const GB = 1024 ** 3;
 
 const nsh = read("src-tauri", "nsis", "hooks.nsh");
+
+// v1.0.0: the block that replaces the older app is allowed to act (rules STU-03 / STU-05, own tests); the wizard pages are not
+
+const wizard = nsh.replace(/!macro (?:HMD_STOP_OLD_APP|HMD_RETIRE_OLD_APP|NSIS_HOOK_POSTINSTALL)\b[\s\S]*?\n!macroend/g, "");
 const fnBody = (name) => { const m = new RegExp(`Function ${name}\\n([\\s\\S]*?)\\n\\s*FunctionEnd`).exec(nsh); assert.ok(m, `Function ${name}`); return m[1]; };
 const macroBody = (name) => { const m = new RegExp(`!macro ${name}\\b([\\s\\S]*?)\\n!macroend`).exec(nsh); assert.ok(m, `!macro ${name}`); return m[1]; };
 
@@ -104,7 +108,7 @@ describe("v1.2.3 installer: NSIS 'Import Chats from Other CLIs' page", () => {
       assert.ok(create.includes(`!insertmacro HMD_DETECT_DIR $HmdImpDet${v} "${dir}"`), `detects ${dir}`);
       assert.ok(create.includes(`$HmdImpDet${v} "${dir}"`), `row pre-filled with ${dir}`);
     }
-    assert.doesNotMatch(nsh, /\b(ExecWait|ExecShell|ExecShellWait|nsExec|ExecDos|Exec)\b/);
+    assert.doesNotMatch(wizard, /\b(ExecWait|ExecShell|ExecShellWait|nsExec|ExecDos|Exec)\b/);
   });
 
   test("each CLI row: checkbox (pre-checked when found) + editable path + Browse... + 'Failed to locate your files'", () => {
@@ -245,8 +249,8 @@ describe("v1.2.3 installer: read-only Windows Registry + MSIX + AppData CLI dete
   });
 
   test("hard safety: registry is only read (no WriteReg / DeleteReg), zero child processes, zero RMDir /r, pure ASCII", () => {
-    assert.doesNotMatch(nsh, /\b(WriteReg\w*|DeleteReg\w*)\b/);
-    assert.doesNotMatch(nsh, /\b(ExecWait|ExecShell|ExecShellWait|nsExec|ExecDos|Exec)\b/);
+    assert.doesNotMatch(wizard, /\b(WriteReg\w*|DeleteReg\w*)\b/);
+    assert.doesNotMatch(wizard, /\b(ExecWait|ExecShell|ExecShellWait|nsExec|ExecDos|Exec)\b/);
     assert.doesNotMatch(nsh, /\bRMDir\s+(?:\/REBOOTOK\s+)?\/r\b/i);
     assert.ok(/^[\x09\x0a\x0d\x20-\x7e]*$/.test(nsh), "ASCII only");
     assert.doesNotMatch(nsh, /[A-Za-z]:[\\/]/);

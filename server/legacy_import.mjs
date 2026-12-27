@@ -1,7 +1,9 @@
 // v1.0.0 (DAT-13): the first start after the rebrand. Copies the data of the older product (%APPDATA%\HivemindDesktop) into
 // this app's own folder (%APPDATA%\RoyalSwarmDesktop), once, before anything opens a file there.
 //
-// The old folder is only ever READ: nothing in it is moved, renamed, changed or deleted, so it stays a complete way back.
+// This file only ever READS the old folder: nothing in it is moved, renamed, changed or deleted here. When the copy is done
+// it is checked once more as a whole (proveCopy()). Only the result of that check, written into IMPORT_MARKER, allows
+// server/legacy_cleanup.mjs to tidy the old folder away afterwards.
 // Copied: the database, context/, attachments/, cache/, plugins, the signed-in Browser profile, settings, keys, sign-ins and
 // the newest backups. Left out: worktrees/ (12 GB and more of project copies), downloads, logs and caches that rebuild.
 //
@@ -22,7 +24,7 @@ export const IMPORT_STAGE = "legacy-import.tmp";
 export const NEWEST_BACKUPS = 3;
 const STATE_FILE = "state.json";
 const DB_SIDECARS = Object.freeze(["-wal", "-journal"]); // -shm is rebuilt by SQLite itself
-/** Top-level folders that stay behind. LocalImageGen (AI models, many GB) is still found at its old place. */
+/** Top-level folders that stay behind. LocalImageGen (AI models, many GB) is moved later by the cleanup and is found at its old place until then. */
 export const SKIPPED_FOLDERS = Object.freeze(["worktrees", "updates", "hygiene-trash", "webview2-splash", "browser-profile", "LocalImageGen", BACKUPS_DIR]);
 const SKIPPED_FILES_RE = /\.log$|\.tmp$|\.tmp-[\w-]+$|\.lock$|-mixer\.ico$|^hivemind-mcp-none\.json$/i;
 /** Parts of the Browser profile that Chromium rebuilds. Cookies, sign-ins and site data are not among them. */
@@ -77,6 +79,11 @@ async function plan(legacyDir) {
     for (const s of ["", "-wal", "-journal"]) if (names.includes(n + s)) await add(path.join(BACKUPS_DIR, n + s), false);
   }
   return { files, skipped };
+}
+
+/** What the old database looks like from outside. It changes as soon as the older app writes to it again. */
+export function databaseSignature(legacyDir) {
+  return ["", ...DB_SIDECARS].map((s) => { const st = statOf(path.join(legacyDir, DB_FILENAME + s)); return st?.size ? `${st.size}:${st.mtimeMs}` : "-"; }).join("|");
 }
 
 /** One file, complete or not there at all. A file that is already in the new folder is never replaced. */
@@ -140,6 +147,31 @@ async function stageDatabase(legacyDir, stage) {
   throw new Error(`its database could not be copied (${problem?.message || problem})`);
 }
 
+/** Every page and every index entry of the copy that is now in use. "ok", or what SQLite found. */
+function fullCheck(file) {
+  try {
+    const db = new DatabaseSync(file);
+    try { return db.prepare("PRAGMA integrity_check(3)").all().map((r) => Object.values(r)[0]).join("; "); } finally { db.close(); }
+  } catch (e) { return String(e?.message || e); }
+}
+
+/**
+ * Is everything of the old folder really here? null, or the first reason why not. Then the old folder has to stay.
+ * `fresh` = the files this run copied (same size as the original); a file that was here before only has to have content.
+ */
+function proveCopy({ dataDir, files, fresh, skipped, db }) {
+  if (skipped.length) return `${skipped.length} files could not be copied (${skipped.slice(0, 3).map((s) => `${s.name}: ${s.error}`).join("; ")})`;
+  if (!db) return "it has no database";
+  if (db.from !== "database") return `the database came from its ${db.from}`;
+  for (const f of files) {
+    const here = statOf(path.join(dataDir, f.rel));
+    const size = statOf(f.from)?.size;
+    if (!here?.isFile() || size === undefined || (fresh.has(f.rel) ? here.size !== size : size > 0 && here.size === 0)) return `${f.rel} is not the same in the new folder`;
+  }
+  const verdict = fullCheck(path.join(dataDir, DB_FILENAME));
+  return verdict === "ok" ? null : `the integrity check of the copied database failed (${verdict})`;
+}
+
 /** The installer of a new product cannot know about the old settings: tell its preset to keep them. */
 function keepRouting(dataDir) {
   const file = path.join(dataDir, INSTALLER_PRESET_FILE);
@@ -167,12 +199,12 @@ export async function importLegacyData({ dataDir, legacyDir, log = null, now = D
     if (free < need) throw new Error(`the drive needs ${Math.ceil(need / 1024 ** 2)} MB of free space, and ${Math.floor(free / 1024 ** 2)} MB are free`);
     say(`copying ${files.length} files (${Math.round((need - SPACE_RESERVE) / 1024 ** 2)} MB) from the older app; its folder is not changed`);
 
-    let copied = 0;
+    const fresh = new Set();
     let bytes = 0;
     const last = files.filter((f) => f.rel === STATE_FILE); // like the database: only when the rest is there
     const queue = files.filter((f) => f.rel !== STATE_FILE);
     const copy = async (f) => {
-      try { if (await copyWhole(f.from, path.join(dataDir, f.rel))) { copied++; bytes += f.size; } } catch (e) {
+      try { if (await copyWhole(f.from, path.join(dataDir, f.rel))) { fresh.add(f.rel); bytes += f.size; } } catch (e) {
         if (f.must || e?.code === "ENOSPC") throw new Error(`${f.rel} could not be copied (${e?.code || e?.message})`);
         skipped.push({ name: f.rel, error: e?.code || "unreadable" });
       }
@@ -182,14 +214,17 @@ export async function importLegacyData({ dataDir, legacyDir, log = null, now = D
     const failed = workers.find((w) => w.status === "rejected");
     if (failed) throw failed.reason;
     const db = await stageDatabase(legacyDir, stage);
+    const source = databaseSignature(legacyDir);
     for (const f of last) await copy(f);
-    keepRouting(dataDir);
     if (db) { bytes += statOf(db.file)?.size ?? 0; fs.renameSync(db.file, path.join(dataDir, DB_FILENAME)); }
+    const doubt = proveCopy({ dataDir, files, fresh, skipped, db });
+    keepRouting(dataDir);
 
-    const report = { version: 1, from: path.basename(legacyDir), at: new Date(now()).toISOString(), files: copied + (db ? 1 : 0), bytes, database: db?.from ?? "none", skippedFolders: SKIPPED_FOLDERS.filter((n) => n !== BACKUPS_DIR), skipped: skipped.slice(0, 200) };
+    const report = { version: 1, from: path.basename(legacyDir), at: new Date(now()).toISOString(), files: fresh.size + (db ? 1 : 0), bytes, database: db?.from ?? "none", skippedFolders: SKIPPED_FOLDERS.filter((n) => n !== BACKUPS_DIR), skipped: skipped.slice(0, 200), cleanup: doubt ? { state: "kept", reason: doubt } : { state: "due", source } };
     fs.writeFileSync(path.join(dataDir, IMPORT_MARKER), `${JSON.stringify(report, null, 2)}\n`, "utf8");
     fs.rmSync(stage, { recursive: true, force: true, maxRetries: 3 });
     say(`done: ${report.files} files in ${Math.round((now() - startedAt) / 100) / 10} s${db && db.from !== "database" ? `; the database came from its ${db.from}` : ""}${skipped.length ? `; ${skipped.length} left out (${skipped.slice(0, 3).map((s) => `${s.name}: ${s.error}`).join("; ")})` : ""}`);
+    if (doubt) say(`WARNING: the older app's folder stays exactly as it is: ${doubt}`);
     return { status: "imported", ...report, skipped };
   } catch (e) {
     throw new Error(`The data of Hivemind Desktop could not be copied: ${e?.message || e}. Nothing was changed there. Close Hivemind Desktop if it is still running, then start this app again.`);
