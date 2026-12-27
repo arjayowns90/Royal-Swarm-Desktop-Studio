@@ -204,7 +204,7 @@ describe("v1.2.21 static wiring", () => {
     assert.match(rm, /needsApiKey\.length === 1 \? "needs" : "need"/);
     assert.match(rm, /`\+\$\{notInstalled\.length\} not installed · \$\{keyTxt\}`/);
     assert.match(rm, /`Needs API key: \$\{names\(needsApiKey\)\}`/); assert.match(rm, /`Not installed: \$\{names\(notInstalled\)\}`/);
-    assert.match(rm, /<div class="models-hidden muted" data-tip="\$\{esc\(tip\)\}">\$\{esc\(txt\)\}<\/div>/);
+    assert.match(rm, /<div class="models-hidden muted" data-tip="\$\{esc\(tip\)\}"><span class="models-hidden-txt">\$\{esc\(txt\)\}<\/span><\/div>/);
     assert.match(app, /const isShownProvider = \(p\) => \(p\.available \|\| usageOf\(p\)\.weeklyPct != null\) && !p\.needsApiKey( && !p\.needsSignIn)?;/);
   });
   test("version synced everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {

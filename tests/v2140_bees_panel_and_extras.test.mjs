@@ -215,3 +215,30 @@ describe("4) readers wait for readers", { concurrency: 4 }, () => {
     assert.ok(!h.runs().includes("B")); assert.match(h.bee("B").error, /Bee A did not finish cleanly, so the report this bee waits for is missing/);
   });
 });
+
+describe("Heading pills on a background picture", () => {
+  const css = fs.readFileSync(new URL("../web/styles.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const split = (sel) => sel.trim().split(/,(?![^(]*\))/).map((s) => s.trim());
+  const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sels: split(m[1]), body: m[2] }));
+  const HEADS = [".dh > span:first-child", ".dh > .muted", ".u-key", ".models-sec-head > span", ".models-hidden-txt", ".bz-sec-h", ".bz-empty"];
+  test("every small heading shares one pill that hugs its text", () => {
+    const pill = rules.find((r) => HEADS.every((h) => r.sels.includes(h)));
+    assert.ok(pill, "one shared rule covers all headings");
+    assert.match(pill.body, /width: fit-content/); assert.match(pill.body, /max-width: 100%/); assert.match(pill.body, /border-radius: 999px/); assert.match(pill.body, /color: var\(--text-2\)/);
+    const solid = pill.body.match(/background: color-mix\(in srgb, var\(--panel\) (\d+)%, transparent\)/); assert.ok(solid && Number(solid[1]) >= 90, "nearly solid background");
+    assert.doesNotMatch(pill.body, /backdrop-filter|will-change|animation|filter:/);
+  });
+  test("Finished Bees is a solid sticky pill, never a full-width bar", () => {
+    const own = rules.filter((r) => r.sels.some((s) => /\.bz-sec-(toggle|h)$/.test(s)));
+    for (const r of own) assert.doesNotMatch(r.body, /(^|[^-])width: 100%|background: (none|var\(--bg\))|flex: 1|align-self: stretch/, r.sels.join(", "));
+    const sticky = own.find((r) => /position: sticky/.test(r.body)); assert.ok(sticky); assert.match(sticky.body, /background: var\(--panel\)/);
+    assert.ok(rules.some((r) => r.sels.includes(".bz-sec-toggle:focus-visible") && /outline: 2px solid/.test(r.body)), "visible keyboard focus");
+    assert.match(panel([fin("f1", "t1")]).finished, /<button[^>]*class="bz-sec-h bz-sec-toggle"/);
+  });
+  test("the Imported Chats divider wears the same pill, and nothing else in the sidebar does", () => {
+    const LBL = "#threadList li.sidebar-divider .sd-lbl"; const pill = rules.find((r) => HEADS.every((h) => r.sels.includes(h))); assert.ok(pill.sels.includes(LBL)); assert.deepEqual(pill.sels.filter((x) => x.startsWith("#threadList")), [LBL]);
+    for (const r of rules.filter((x) => x.sels.includes("#threadList li.sidebar-divider"))) assert.doesNotMatch(r.body, /opacity: \.\d|backdrop-filter|animation/, "the pill is as solid as the others");
+    assert.ok(rules.some((r) => r.sels.includes("#threadList li.sidebar-divider::after") && /flex: 1 1 auto/.test(r.body)), "the line fills what the pill leaves");
+  });
+  test("the divider line of a model group starts after its pill", () => assert.ok(rules.some((r) => r.sels.includes(".models-sec-head::before") && /display: none/.test(r.body))));
+});

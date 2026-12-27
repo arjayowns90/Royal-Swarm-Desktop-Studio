@@ -6989,7 +6989,7 @@ function renderModels() {
     const txt = notInstalled.length && needsApiKey.length ? `+${notInstalled.length} not installed · ${keyTxt}` : needsApiKey.length ? `+${keyTxt}` : `+${notInstalled.length} not installed`;
     const names = (l) => l.filter(Boolean).map((p) => longName(p.id)).join(", ");
     const tip = [needsApiKey.length ? `Needs API key: ${names(needsApiKey)}` : "", notInstalled.length ? `Not installed: ${names(notInstalled)}` : ""].filter(Boolean).join(" · ");
-    if (!signBtn) html += `<div class="models-hidden muted" data-tip="${esc(tip)}">${esc(txt)}</div>`;
+    if (!signBtn) html += `<div class="models-hidden muted" data-tip="${esc(tip)}"><span class="models-hidden-txt">${esc(txt)}</span></div>`;
     else html += `<div class="models-hidden muted">${signBtn}<span class="models-hidden-txt" data-tip="${esc(tip)}">${esc(txt)}</span></div>`;
   }
   setHtml($("#models"), html);

@@ -412,7 +412,8 @@ describe("v1.2.22 real headless Chrome: Sign-In prompt bar + Model Controls foot
     const r = await page.evaluate(`(() => { const b = document.querySelector("#models .models-signin-btn"); return { qwen: document.querySelectorAll('#models .mcard[data-id="qwen"]').length,
       text: b?.textContent, cli: b?.dataset.openSignin, tag: b?.tagName, type: b?.type, bg: b ? getComputedStyle(b).backgroundColor : null, cursor: b ? getComputedStyle(b).cursor : null }; })()`);
     assert.equal(r.qwen, 0); assert.equal(r.text, "Sign in: Qwen Code"); assert.equal(r.cli, "qwen"); assert.equal(r.tag, "BUTTON"); assert.equal(r.type, "button");
-    assert.equal(r.cursor, "pointer"); assert.match(r.bg, /rgba\(245, 158, 11/);
+    assert.equal(r.cursor, "pointer"); // solid (no alpha), so a background picture never shows through the text, and still amber
+    const c = r.bg.match(/^color\(srgb ([\d.]+) ([\d.]+) ([\d.]+)\)$/)?.slice(1).map(Number); assert.ok(c, `solid: ${r.bg}`); assert.ok(c[0] > c[1] && c[1] > c[2], `amber: ${r.bg}`);
   });
   test("mute hides qwen from #setupBar (falls back to the dismissed installer bar = hidden) and saves mutedSignInClis", async () => {
     await page.evaluate(`document.querySelector('${BAR} [data-mute-signin="qwen"]').click(); true`);
