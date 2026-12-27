@@ -1088,6 +1088,18 @@ native check, input. Nothing may skip a part of that path.
 - Rule: `open_url` takes only `https://` links with a public DNS name: no other scheme, login, own port, IP address, local or internal name. "open" or "go to" with an address (`linkRequest()`) is an `open_url` step at once, and an address `validateOpenUrl()` refuses ends there with the reason, whatever else the sentence asks for: the AI is never asked about it. `resolveOpenUrl()` looks the name up right before opening and refuses one that points into this PC or network. That covers the address that is opened. Where the site forwards the browser afterwards is up to the user's browser, so every link is approved alone. `issue()` is the only place that opens a link, and only the checked one. Royal-Sky adds `/api/royal-sky/*` to the existing `127.0.0.1` server behind its launch token; a change needs the token in the `X-Hivemind-Token` header. No Royal-Sky file, on either side, listens on a port, connects anywhere or starts a program.
 - Safe-Wrapper: `validateOpenUrl()` + `resolveOpenUrl()` in `server/royal_sky_safety.mjs` + `createRoyalSkyRoutes()` in `server/royal_sky_routes.mjs`
 
+## Mechanism: Artwork Effects
+
+Pictures such as the hive on the start-up splash are flat, but people read them as things with an inside and a front.
+
+### ART-01: Effects that come from inside an artwork are composited behind its front layers
+- Applies-To: web/splash.js, web/splash.html, web/assets/splash_hive_*.png, scripts/make_splash_masks.py
+- Guard: artwork:inside-light-behind-front
+- Rule: Light, bolts and glows that belong inside a picture are never painted on top of it. They are painted on an offscreen layer, cut to the picture's real openings, and whatever stands in front (the crown) is cut out last, before one finished picture reaches the visible canvas. On a solid face only soft, blurred light may show, never a crisp line. An opening is never one flat colour: `drawWalls()` lays its inner wall in front of the light, last inside `ink`. Sparks start in an opening one after the other and taper to nothing, without a round head or a line of even width. On the splash the only call that touches `#elec-canvas` is the one `el.drawImage(out.canvas, ...)` in `drawElectric()`; the gold light and the `.flashbloom` wash leave the crown out too. While a mask is missing no lightning is drawn and the splash never waits for it. The buffers cover the hive only, are made once per size and reused, and never become a window or a permanent GPU layer (GPU-00). After a change to `splash_hive.png`, run `python scripts/make_splash_masks.py`.
+- Safe-Wrapper: `drawInside()` + `cutTo()` + `cutAway()` in `web/splash.js`
+
+---
+
 ## Mechanism: Data & Isolation
 
 User transcripts, backups, project-scoped drafts, thread sends, and private Browser sessions are protected by explicit

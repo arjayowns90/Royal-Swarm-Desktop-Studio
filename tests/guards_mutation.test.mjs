@@ -43,6 +43,15 @@ describe("permanent guard suite", () => {
   });
 
   const cases = [
+    // ART-01: light from inside a picture stays behind its front parts
+    ["artwork:inside-light-behind-front", (f) => edit(f, "web/splash.js", "    cutTo(ink, openCut);", "")],
+    ["artwork:inside-light-behind-front", (f) => edit(f, "web/splash.js", "cutAway(out, crownCut);", "")],
+    ["artwork:inside-light-behind-front", (f) => edit(f, "web/splash.js", "drawBolt(ink, arc, AL)", "drawBolt(el, arc, AL)")],
+    ["artwork:inside-light-behind-front", (f) => edit(f, "web/splash.js", "if (flashLevel >= 0.02) mirrorInCrown();", "drawSparks();")],
+    ["artwork:inside-light-behind-front", (f) => edit(f, "web/splash.js", "if (lightReady) cutCrownFrom(fx);", "")],
+    ["artwork:inside-light-behind-front", (f) => edit(f, "web/splash.js", "  drawWalls(lx, ly, flashLevel);", "")],
+    ["artwork:inside-light-behind-front", (f) => edit(f, "web/splash.js", "wait += rand(...SPARK_STAGGER);", "")],
+    ["artwork:inside-light-behind-front", (f) => edit(f, "web/splash.html", "mask-composite: exclude;", "")],
     // GPU-13 (v2.12.2): decorations stand still while another window is in front, and no idle layers
     ["gpu_css:quiet-when-unfocused", (f) => edit(f, "web/honeycomb_head.js", "canDraw() && !s.blurred;", "canDraw();")],
     ["gpu_css:quiet-when-unfocused", (f) => edit(f, "web/honeycomb_head.js", "    if (canRun()) drawNow(); // one fresh", "    // one fresh")],

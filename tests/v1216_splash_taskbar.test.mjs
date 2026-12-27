@@ -138,12 +138,12 @@ describe("BUG 1: the splash glow never touches a window border or its own box", 
     assert.match(JS, /const EDGE_PAD = 40;/);
     assert.match(JS, /const edgeSafe = \(x, y, r\) => Math\.max\(0, Math\.min\(r, x - EDGE_PAD, y - EDGE_PAD, W - EDGE_PAD - x, H - EDGE_PAD - y\)\);/);
     for (const re of [/const cr = edgeSafe\(cx, cy, 0\.34 \* hive\.w\);/, /const r = edgeSafe\(hx, hy, \(face === 0 \? 16 : 11\) \* hive\.s\);/,
-      /const R = edgeSafe\(hx, hy, \(78 \+ 40 \* L\) \* hive\.s\);/, /const r = edgeSafe\(hx, hy, \(36 \+ 26 \* L\) \* hive\.s\);/]) assert.match(JS, re);
+      /glow\(ink, \.\.\.toScreen\(HOLES\[i\]\[0\], HOLES\[i\]\[1\]\), \(58 \+ 30 \* L\) \* hive\.s,/, /const safe = edgeSafe\(x, y, r\);/]) assert.match(JS, re);
     // at the real 1240 x 860 size the guard never even has to shrink anything
     const W = SPLASH.width, H = SPLASH.height, hx0 = W / 2 - HERO_W / 2, hy0 = H / 2 - HERO_UP, s = HERO_W / 998;
     const gap = (x, y, r) => Math.min(x - r, y - r, W - x - r, H - y - r);
     const circles = [[hx0 + TOWER[0] * HERO_W, hy0 + TOWER[1] * HERO_H, 0.34 * HERO_W],
-      ...HOLES.map(([x, y]) => [hx0 + x * HERO_W, hy0 + y * HERO_H, (78 + 40) * s]),
+      ...HOLES.map(([x, y]) => [hx0 + x * HERO_W, hy0 + y * HERO_H, (58 + 30) * s]),
       ...SEAMS.map(([x, y]) => [hx0 + x * HERO_W, hy0 + y * HERO_H, 0.14 * HERO_W])];
     for (const [x, y, r] of circles) assert.ok(gap(x, y, r) >= 40, `glow at ${x.toFixed(0)},${y.toFixed(0)} r ${r.toFixed(0)}: ${gap(x, y, r).toFixed(0)} px from the edge`);
   });

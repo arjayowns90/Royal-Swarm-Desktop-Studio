@@ -13,11 +13,12 @@
     #hive          - the alpha-cut hero plate (assets/splash_hive.png);
     .seams         - screen-blended breathing pulse over the glowing seams;
     .elecaura      - v1.2.18: royal-blue / indigo inner-hive aura BEHIND the plate, pulsing with every burst (--flash);
-    .flashbloom    - brief electric blue-white core wash over the hive on every internal burst (--flash from
-                     splash.js; v1.2.18: normal alpha blending, never screen, so it stays blue over the gold);
+    .flashbloom    - faint electric blue-white wash over the hive on every internal burst (--flash from splash.js;
+                     normal alpha blending, never screen, so it stays blue over the gold; the crown is masked out);
     #fx-canvas     - screen-blended WARM light only: golden hive core glow, seam bloom, hole embers;
-    #elec-canvas   - v1.2.18: normal source-over compositing: royal-blue Tesla lightning arcs + cable snaps, hole flares,
-                     sparks and the 9 \___/ seam crackle pockets (screen would sum blue + hive gold to pure white);
+    #elec-canvas   - normal source-over compositing: one finished picture per frame of the lightning inside the hive, cut
+                     to the holes and gaps of the plate, with its leaking light, sparks and cable snaps, crown taken out
+                     (ART-01; screen would sum blue + hive gold to pure white);
     #bee-canvas    - normal compositing: shimmering golden floor-tile reflection, animated dripping honey + ripple
                      rings, fast pixel bees with subtle trails.
   splash.js drives everything (plus the layered Doppler multi-bee Web Audio soundscape) and keeps the Tauri IPC
@@ -58,7 +59,10 @@
      82 %, so there are no hard edges. transition: none so it snaps on and off in the same frame as every stroke. */
   .flashbloom { position: absolute; left: 13%; top: -2%; width: 74%; height: 64%; pointer-events: none;
     background: radial-gradient(closest-side, rgba(219,234,254,.56), rgba(96,165,250,.46) 30%, rgba(37,99,235,.24) 54%, rgba(79,70,229,.08) 70%, rgba(79,70,229,0) 82%);
-    opacity: calc(var(--flash) * .9); transition: none; }
+    /* ART-01: the crown stands in front of this wash. The crown picture is laid over the hero box, not over this one. */
+    mask: linear-gradient(#000 0 0), url(assets/splash_hive_crown.png) 50% -5.5556% / 135.1351% 156.25% no-repeat; mask-composite: exclude;
+    visibility: hidden; opacity: calc(var(--flash) * .1); transition: none; }
+  #stage.lit .flashbloom { visibility: visible; } /* only once the masks are there */
   /* v1.2.18: electric blue-white ionized aura surging around the whole tower behind the hive, inside the .glow box,
      closest-side, alpha 0 by 80 %. */
   .elecaura { position: absolute; left: 10%; top: -6%; width: 80%; height: 74%; pointer-events: none;
