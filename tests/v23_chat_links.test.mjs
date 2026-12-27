@@ -11,6 +11,10 @@ import {
 } from "../web/link_click.js";
 import { StateStore } from "../server/state_store.mjs";
 import { parseByteRange, mediaTypeFor } from "../server/local_open.mjs";
+import { extractLinks, renderInline, renderMarkdown } from "../web/render_utils.js";
+import { markdownToSpeech } from "../web/audio_focus.js";
+import { plainSnippet } from "../web/turn_scrubber.js";
+import { plainSpeech } from "../server/voice.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -121,4 +125,22 @@ describe("v2.3 Chat Links wiring", () => {
     const blk = idx.slice(idx.indexOf('p === "/api/file/media"'), idx.indexOf("// ---- v1.2.7 inline visualizations"));
     for (const s of ["containReadable(abs)", "mediaTypeFor(real)", "parseByteRange(req.headers.range, st.size)", "\"x-content-type-options\": \"nosniff\"", "206", "416"]) assert.ok(blk.includes(s), s);
   });
+});
+
+describe("v1.1.1 labelled links to local files whose path holds spaces", () => {
+  const DIR = "C:\\Demo Projects\\Demo (v2)\\shots\\"; const seen = (html) => html.replace(/<[^>]+>/g, "").replace(/&#39;/g, "'");
+  const LINE = `Pictures: [last vs now](${DIR}round1 vs round2.png) · [original](${DIR}a.png) · ([notes](file:///C:/My%20Docs/n.md)). See [log](C:/My Docs/run (1).log).`;
+  test("several links on one line show only their labels and keep the whole path", () => {
+    assert.equal(seen(renderInline(LINE)), "Pictures: last vs now · original · (notes). See log.");
+    assert.deepEqual(extractLinks(LINE), [{ kind: "image", target: `${DIR}round1 vs round2.png` }, { kind: "image", target: `${DIR}a.png` }, { kind: "file", target: "C:/My Docs/n.md" }, { kind: "file", target: "C:/My Docs/run (1).log" }]);
+    for (const md of [`- ${LINE}`, `| a |\n|---|\n| ${LINE} |`, `> ${LINE}`]) assert.ok(seen(renderMarkdown(md)).includes("last vs now · original · (notes)"), md.slice(0, 3));
+    assert.deepEqual(extractLinks("[a](file:///C:/My Docs/b c.png)"), [{ kind: "image", target: "C:/My Docs/b c.png" }]); assert.deepEqual(extractLinks("[a](<C:\\My Docs\\b.png>)"), [{ kind: "image", target: "C:\\My Docs\\b.png" }]);
+  });
+  test("web links, code, quoted paths and plain words stay as they were, and nothing gets in unescaped", () => {
+    assert.deepEqual(extractLinks("[a](https://example.com/x_(y)) and [b](not a path) and [c](javascript:alert 1)"), [{ kind: "web", target: "https://example.com/x_(y)" }]);
+    assert.equal(renderInline("`[a](C:\\x y\\b.png)`"), "<code>[a](C:\\x y\\b.png)</code>"); assert.deepEqual(extractLinks('"C:\\My Docs\\b.png"'), [{ kind: "image", target: "C:\\My Docs\\b.png" }]);
+    assert.doesNotMatch(renderInline('[<img src=x>](C:\\a b\\c&d.png)'), /<img/); assert.deepEqual(extractLinks("[a](C:\\open path [b](C:\\My Docs\\b.png)").at(-1), { kind: "image", target: "C:\\My Docs\\b.png" }, "an open bracket never eats the next link");
+  });
+  test("read aloud, voice and the turn preview say the label, also with (brackets) in a folder name", () => { for (const f of [markdownToSpeech, plainSnippet, plainSpeech]) { const out = f(LINE); assert.match(out, /last vs now · original · \(notes\)\. See log\./, f.name); assert.doesNotMatch(out, /shots|\.png|Docs/, f.name); } assert.equal(markdownToSpeech(`![pic](data:image/png;base64,${"A".repeat(5000)})`), "pic"); });
+  test("a long hostile line stays fast (processor time, so a busy PC does not count)", () => { for (const bad of ["[a](C:/x y ".repeat(9000), `[a](C:/${"(a b".repeat(30000)}`, `[a](C:/${"(a b) ".repeat(20000)}`, "[a](C:/ x] [".repeat(9000), `[a](file:///${"a ".repeat(50000)}`]) for (const f of [renderInline, markdownToSpeech, plainSnippet, plainSpeech]) { const t = process.cpuUsage(); f(bad); const ms = process.cpuUsage(t).user / 1000; assert.ok(ms < 1000, `${f.name}: ${Math.round(ms)} ms for ${bad.slice(0, 14)}`); } });
 });

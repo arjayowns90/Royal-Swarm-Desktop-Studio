@@ -20,9 +20,10 @@ export function markdownToSpeech(text) {
   // Replace fenced code blocks (including an unterminated trailing fence) with a brief natural pause cue
   s = s.replace(/```[^\n]*\n[\s\S]*?(?:```|$)/g, "\nCode block omitted.\n");
   // Inline images ![alt](url) -> alt (or omit if empty)
-  s = s.replace(/!\[([^\]]*)\]\([^)]+\)/g, (_, alt) => (alt.trim() ? alt.trim() : ""));
+  // v1.1.1: the target may hold (parens) and spaces, e.g. C:\Work (new)\a b.png
+  s = s.replace(/!\[([^\]]{0,300})\](?:\((?:[^()\n]|\([^()\n]{0,300}\)){1,2048}\)|\([^)]{1,2048}\)|\(data:[^)\s]*\))/g, (_, alt) => (alt.trim() ? alt.trim() : ""));
   // Markdown links [label](url) -> label (skip raw URLs as label)
-  s = s.replace(/\[([^\]]+)\]\([^)]+\)/g, (_, label) => (/^https?:\/\//i.test(label.trim()) ? "" : label));
+  s = s.replace(/\[([^\]]{1,300})\](?:\((?:[^()\n]|\([^()\n]{0,300}\)){1,2048}\)|\([^)]{1,2048}\)|\(data:[^)\s]*\))/g, (_, label) => (/^https?:\/\//i.test(label.trim()) ? "" : label));
   // Bare URLs & file:/// links
   s = s.replace(/\b(?:https?|file):\/\/\S+/gi, "");
   // Inline code backticks -> keep inner words

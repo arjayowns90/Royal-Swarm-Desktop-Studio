@@ -64,8 +64,8 @@ export function plainSpeech(md, { maxLines = 8, maxChars = 900 } = {}) {
   const text = String(md || "")
     .replace(/```[\s\S]*?```/g, " (code omitted) ")
     .replace(/`([^`]*)`/g, "$1")
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/!\[[^\]]{0,300}\](?:\((?:[^()\n]|\([^()\n]{0,300}\)){0,2048}\)|\([^)]{0,2048}\)|\(data:[^)\s]*\))/g, "") // v1.1.1: the target may hold (parens), e.g. C:\Work (new)\a.png
+    .replace(/\[([^\]]{1,300})\](?:\((?:[^()\n]|\([^()\n]{0,300}\)){0,2048}\)|\([^)]{0,2048}\)|\(data:[^)\s]*\))/g, "$1")
     .replace(/\*\*([^*]+)\*\*/g, "$1").replace(/(^|\s)\*([^*\n]+)\*/g, "$1$2").replace(/__([^_]+)__/g, "$1");
   const lines = text.split(/\r?\n/).map((l) => l.replace(/^\s*#{1,6}\s+/, "").replace(/^\s*(?:[-*•+]|\d+[.)])\s+/, "").trim()).filter(Boolean);
   let out = lines.slice(0, maxLines).map((l) => (/[.!?:]$/.test(l) ? l : `${l}.`)).join("\n");

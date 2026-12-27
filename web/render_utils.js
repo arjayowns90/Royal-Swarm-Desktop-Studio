@@ -162,8 +162,8 @@ export function linkHtml(link, labelHtml) {
   return `<a class="lnk lnk-${k}" role="link" tabindex="0" data-link-kind="${k}" data-href="${esc(link.target)}" data-tip="${esc(`${LINK_TIP[k]} · ${link.target}`)}">${labelHtml}</a>`;
 }
 
-// code span | [label](<target>) | [label](target, one level of (parens)) | bare http(s) / file:/// URL | Windows path | relative path with a folder + extension
-const INLINE_TOKEN_RE = /`([^`\n]+)`|\[([^\]\n]{1,300})\]\(<([^>\n]{1,2048})>\)|\[([^\]\n]{1,300})\]\(((?:[^()\s]|\([^()\s]*\)){1,2048})\)|((?:https?:\/\/|file:\/\/\/)[^\s<>"'`]+)|"(?![a-z]:[^"\n]*[,;] )([a-z]:[\\/][^"\n<>|*?`]{0,1024})"|((?<![\w/\\])[a-z]:[\\/](?:[^\s<>"'`|*?]|(?<=\w)'(?=\w))*)|((?<![\w/\\:.@-])(?:\.{1,2}[\\/])?(?:[\w@.-]+[\\/])+[\w@.-]+\.(?=[A-Za-z0-9]{0,7}[A-Za-z])[A-Za-z0-9]{1,8}(?::\d+(?::\d+)?)?(?![\w/\\]))/gi;
+// code span | [label](<target>) | [label](target, one level of (parens)) | v1.1.1: [label](absolute local path or file:/// with spaces, one level of (parens); it never runs into the next link) | bare http(s) / file:/// URL | Windows path | relative path with a folder + extension
+const INLINE_TOKEN_RE = /`([^`\n]+)`|\[([^\]\n]{1,300})\]\(<([^>\n]{1,2048})>\)|\[([^\]\n]{1,300})\]\(((?:[^()\s]|\([^()\s]*\)){1,2048})\)|\[([^\]\n]{1,300})\]\(((?:file:\/\/\/|[a-z]:[\\/])(?:[^()\]\n<>"`|*?]|\](?!\()|\([^()\n<>"`|*?]{0,300}\)){1,2048})\)|((?:https?:\/\/|file:\/\/\/)[^\s<>"'`]+)|"(?![a-z]:[^"\n]*[,;] )([a-z]:[\\/][^"\n<>|*?`]{0,1024})"|((?<![\w/\\])[a-z]:[\\/](?:[^\s<>"'`|*?]|(?<=\w)'(?=\w))*)|((?<![\w/\\:.@-])(?:\.{1,2}[\\/])?(?:[\w@.-]+[\\/])+[\w@.-]+\.(?=[A-Za-z0-9]{0,7}[A-Za-z])[A-Za-z0-9]{1,8}(?::\d+(?::\d+)?)?(?![\w/\\]))/gi;
 
 /**
  * Inline markdown for ONE raw (unescaped) line: `code`, **bold**, *italic* and clickable links. Tokens are cut out of
@@ -174,13 +174,13 @@ export function renderInline(raw) {
   const src = String(raw ?? "").replace(/[\0\uE000\uE001]/g, "");
   const parts = [];
   const hold = (html) => `\uE000${parts.push(html) - 1}\uE001`;
-  const text = src.replace(INLINE_TOKEN_RE, (all, code, mdLabelA, mdTargetA, mdLabelB, mdTargetB, url, qwin, win, rel) => {
+  const text = src.replace(INLINE_TOKEN_RE, (all, code, mdLabelA, mdTargetA, mdLabelB, mdTargetB, mdLabelC, mdTargetC, url, qwin, win, rel) => {
     if (code !== undefined) {
       const link = looksLikeLinkTarget(code) ? classifyLink(code) : null;
       return hold(link ? `<code>${linkHtml(link, esc(code))}</code>` : `<code>${esc(code)}</code>`);
     }
-    if (mdLabelA !== undefined || mdLabelB !== undefined) {
-      const label = mdLabelA ?? mdLabelB; const target = mdTargetA ?? mdTargetB;
+    if (mdLabelA !== undefined || mdLabelB !== undefined || mdLabelC !== undefined) {
+      const label = mdLabelA ?? mdLabelB ?? mdLabelC; const target = mdTargetA ?? mdTargetB ?? mdTargetC;
       const link = classifyLink(target);
       const labelHtml = esc(label).replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
       return link ? hold(linkHtml(link, labelHtml)) : all;

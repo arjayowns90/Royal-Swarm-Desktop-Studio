@@ -21,7 +21,8 @@ const REPLY_ROLES = new Set(["queen", "assistant", "worker"]);
 export function plainSnippet(text, max = 400) {
   let s = String(text ?? "");
   s = s.replace(/```[^\n]*\n[\s\S]*?(```|$)/g, " ").replace(/~~~[^\n]*\n[\s\S]*?(~~~|$)/g, " ");
-  s = s.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+  // v1.1.1: the target may hold (parens) and spaces, e.g. C:\Work (new)\a b.png
+  s = s.replace(/!\[([^\]]{0,300})\](?:\((?:[^()\n]|\([^()\n]{0,300}\)){0,2048}\)|\([^)]{0,2048}\)|\(data:[^)\s]*\))/g, "$1").replace(/\[([^\]]{1,300})\](?:\((?:[^()\n]|\([^()\n]{0,300}\)){0,2048}\)|\([^)]{0,2048}\)|\(data:[^)\s]*\))/g, "$1");
   s = s.replace(/<[^>]+>/g, " ").replace(/`([^`]*)`/g, "$1");
   s = s.replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+(\[[ xX]\]\s+)?|\d+[.)]\s+)/gm, "");
   s = s.replace(/(\*\*|__)(.+?)\1/g, "$2").replace(/(^|[^\w*])[*_]([^*_\n]+)[*_](?=[^\w*]|$)/g, "$1$2").replace(/~~(.+?)~~/g, "$1");
