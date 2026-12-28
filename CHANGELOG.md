@@ -2,6 +2,15 @@
 
 All notable changes to Royal-Swarm Desktop Studio (RSDS). Build files are on the GitHub releases page.
 
+## v1.1.5
+
+**Queen handoff continuity, Copilot sign-in accuracy & Hive View footer fixes**
+
+- **Resumed Queen sessions always see handoffs and system notices:** a new handoff message since Queen Bee's last reply now starts a fresh Queen session so the full handoff is read instead of resuming stale session memory; normal system notices since her last turn are carried into resumed deltas within the 1,200-byte cap; and historical failed-login Studio cards are clearly marked as historical when that CLI is already signed back in (while preserving real project API error text).
+- **Accurate GitHub Copilot sign-in detection:** stops marking Copilot signed in from comment-only `.copilot/config.json` stubs or plain `gh` CLI `hosts.yml` logins; checks non-secret login metadata (`logged_in_users` / `loggedInUsers`, `last_logged_in_user` / `lastLoggedInUser`), Copilot hosts/apps files, and token variables while masking all values before decoding.
+- **Tighter login-failure filtering:** prevents false sign-outs from quoted README/test prose, multiline MCP 401 errors, and another CLI's named login messages.
+- **Hive View footer counts paused and failed rooms separately:** stops folding paused and failed departments into `idle`, naming each non-zero state cleanly while keeping filter chips unchanged.
+
 ## v1.1.4
 
 **Login health, automatic mid-job failover, true read-only audits & honest UI**

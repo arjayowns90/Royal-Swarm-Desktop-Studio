@@ -699,10 +699,14 @@ export function hasCliSignIn(cli, { env = process.env, home = os.homedir(), plat
       const settingsFile = inHome(".qwen", "settings.json");
       return anyFile(settingsFile) && qwenAuthTypeSelected(settingsFile, readSettings);
     }
-    case "copilot":
+    case "copilot": {
+      // TEL-03: gh has a separate login. Copilot creates its settings stub before sign-in.
+      const config = inHome(".copilot", "config.json");
       return anyEnv("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
-        || anyFile(inHome(".copilot", "config.json"), inHome(".config", "github-copilot", "hosts.json"), inHome(".config", "github-copilot", "apps.json"), inHome(".config", "gh", "hosts.yml"))
-        || (platform === "win32" && anyFile(inEnvDir("APPDATA", "GitHub CLI", "hosts.yml"), inEnvDir("APPDATA", "GitHub Copilot", "hosts.json"), inEnvDir("LOCALAPPDATA", "github-copilot", "hosts.json")));
+        || anyFile(inHome(".config", "github-copilot", "hosts.json"), inHome(".config", "github-copilot", "apps.json"))
+        || (platform === "win32" && anyFile(inEnvDir("APPDATA", "GitHub Copilot", "hosts.json"), inEnvDir("LOCALAPPDATA", "github-copilot", "hosts.json")))
+        || (anyFile(config) && copilotLoginSelected(config, readSettings));
+    }
     case "claude":
       if (anyEnv("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")) return true;
       if (telemetry?.claude?.fiveHPct != null || telemetry?.claude?.weeklyPct != null) return true;
@@ -737,12 +741,12 @@ export function looksLikeAuthError(text) {
  * v1.2.22: an installed login CLI (SIGNIN_CLIS) that is not signed in - or hit an auth error at runtime
  * (`authFailedClis`) - gets `signedIn: false, needsSignIn: true, available: false` (installed + binPath kept).
  */
-export function buildProviders({ clis = {}, local = {}, localModel = "", env = process.env, platform = process.platform, home = os.homedir(), hasStoredKey = false, exists = isFile, telemetry = null, authFailedClis = null } = {}) {
+export function buildProviders({ clis = {}, local = {}, localModel = "", env = process.env, platform = process.platform, home = os.homedir(), hasStoredKey = false, exists = isFile, telemetry = null, authFailedClis = null, readSettings = null } = {}) {
   const providers = {};
   const failedSet = authFailedClis instanceof Set ? authFailedClis : new Set(Array.isArray(authFailedClis) ? authFailedClis : []);
   const signInMemo = new Map();
   const signedInFor = (cli) => {
-    if (!signInMemo.has(cli)) signInMemo.set(cli, !failedSet.has(cli) && hasCliSignIn(cli, { env, home, platform, telemetry, exists }));
+    if (!signInMemo.has(cli)) signInMemo.set(cli, !failedSet.has(cli) && hasCliSignIn(cli, { env, home, platform, telemetry, exists, readSettings }));
     return signInMemo.get(cli);
   };
   const choose = (l) => pickLocalModel(l?.models || [], { preferred: localModel, sizes: l?.modelSizes || {} });
@@ -901,7 +905,37 @@ export function canonicalDirectModel(dm, catalog) {
   return { providerId: hit.providerId, model: hit.model, label: hit.label, effort };
 }
 
-// v2.3 kept below buildProviders on purpose: the presence-only BYOK / sign-in probes above never read or parse a file.
+// TEL-03. Parse only the shape of the settings. Skip JSONC comments and mask strings before
+// decoding, including names, URLs and any credentials stored alongside the login records.
+function copilotLoginSelected(file, reader) {
+  const limit = 256 * 1024;
+  try {
+    if (!reader && (process.env.NODE_TEST_CONTEXT || fs.statSync(file).size > limit)) return false;
+    const raw = reader ? reader(file) : fs.readFileSync(file, "utf8");
+    if (typeof raw !== "string" || Buffer.byteLength(raw) > limit) return false;
+    // Sticky matching rejects invalid syntax. Only the two metadata keys survive a string scan.
+    const tokens = /"(?:[^\x00-\x1f"\\]|\\(?:["\\/bfnrt]|u[\da-fA-F]{4}))*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[ \r\n\t{}[\],:]+/y;
+    const input = raw.replace(/^\uFEFF/, "");
+    let shape = "";
+    while (tokens.lastIndex < input.length) {
+      const start = tokens.lastIndex;
+      if (!tokens.test(input)) return false;
+      if (input[start] === "/") shape += " ";
+      else if (input[start] === '"') {
+        if (input.startsWith('"logged_in_users"', start) || input.startsWith('"loggedInUsers"', start)) shape += '"logged_in_users"';
+        else if (input.startsWith('"last_logged_in_user"', start) || input.startsWith('"lastLoggedInUser"', start)) shape += '"last_logged_in_user"';
+        else shape += '""';
+      } else if (/[-\d]/.test(input[start])) shape += "0";
+      else shape += input.slice(start, tokens.lastIndex);
+    }
+    const data = JSON.parse(shape.replace(/([}\]"0el])\s*,(?=\s*[}\]])/g, "$1"));
+    const record = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+    if (!record(data)) return false;
+    return (Array.isArray(data.logged_in_users) && data.logged_in_users.some(record))
+      || (record(data.last_logged_in_user) && Object.keys(data.last_logged_in_user).length > 0);
+  } catch { return false; }
+}
+
 /**
  * v2.3: does Qwen Code's own ~/.qwen/settings.json select an auth type? Qwen writes settings.json on first run even
  * before any sign-in, so its bare existence proves nothing ("No auth type is selected"). PRIVACY: this is a settings

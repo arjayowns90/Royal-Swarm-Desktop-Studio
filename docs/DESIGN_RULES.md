@@ -716,7 +716,7 @@ stream sentence by sentence and must never clip, truncate or stall (AUD-06, AUD-
 ### BEE-02: "Active" means somebody is working there
 - Applies-To: web/bees_panel.js, web/studio_hive_view.js, web/app.js, server/studio.mjs
 - Guard: bees:busy-is-not-blocked
-- Rule: Every "N active" counter, the footer of the Hive View included, counts departments that plan, work, review or climb, or that have a working bee (`isDeptBusy()`). A blocked, failed or paused one is named on its own. `isDeptActive()` (busy or blocked) is for everything that is not such a counter: the order of the rows, a lit room, and the All / Active / Idle filter of the Hive View, so a blocked department is never found under Idle. An open department row says what is true (Blocked, Last job failed, Paused, Finished); "Working…" is only for a busy one. When older bees are only counted, the Finished Bees title gives both numbers and the note about it stands right under the filter field.
+- Rule: Every "N active" counter, the footer of the Hive View included, counts departments that plan, work, review or climb, or that have a working bee (`isDeptBusy()`). The Hive View footer counts each department once. Of the remaining departments it shows separate non-zero counts for blocked, paused and failed, and counts only the rest as idle. `isDeptActive()` (busy or blocked) is for everything that is not such a counter: the order of the rows, a lit room, and the All / Active / Idle filter of the Hive View, so a blocked department is never found under Idle. An open department row says what is true (Blocked, Last job failed, Paused, Finished); "Working…" is only for a busy one. When older bees are only counted, the Finished Bees title gives both numbers and the note about it stands right under the filter field.
 - Safe-Wrapper: `isDeptBusy()` + `busyDepts()` in `web/bees_panel.js`
 
 ### BEE-01: The Bees panel has four bands, and nothing important hides in a folded one
@@ -1012,6 +1012,12 @@ there sends work to an empty subscription or blocks a full one.
 - Rule: `inspectClaudeLogin()` reads only the sign-in file of the CLI itself (`CLAUDE_CONFIG_DIR`, else `~/.claude`; the Keychain on macOS), never a Claude-Data profile, and never the real user's file under the test runner. Only four facts leave it: is there an access token, is there a refresh token, did the login end, when does it end. A login is over when Claude Code wrote that down or both tokens are empty; a missing or unreadable file proves nothing. Under the test runner every path is resolved first, so no link, `CLAUDE_CONFIG_DIR` or Claude-Data profile leads to a real login. Tokens in the environment, API keys, cloud logins and pooled accounts are exempt, in both directions: that file neither signs them out nor takes their failure back. `signedOutClis()` joins this with the CLIs that failed at runtime: every scan goes through `scanClis()` with a frozen list of its own, a scan during which it changed is repeated, an older scan never replaces a newer one, and every read puts today's list on top. Neither a closed sign-in window nor a recheck clears a login that is still over; a newer good file does. Model Controls name lost seats in a flat red strip with one Sign in button, and show the end date amber from 7 days and red from 48 hours.
 - Safe-Wrapper: `createSignInState()` in `server/signin_state.mjs`
 
+### TEL-03: Copilot needs its own sign-in evidence
+- Applies-To: server/discovery.mjs
+- Guard: telemetry:copilot-login
+- Rule: A GitHub CLI hosts file or an installed Copilot settings stub proves nothing. Accept the supported token environment variables, Copilot's own hosts or apps files, or a top-level login record in bounded JSON or JSONC settings. Mask string values before parsing and return only a boolean. Tests inject settings and never read the user's config. Runtime sign-out still wins.
+- Safe-Wrapper: `hasCliSignIn()` and `copilotLoginSelected()` in `server/discovery.mjs`
+
 ## Mechanism: App Actions
 
 Queen Bee knows this app's own settings and can suggest a change. A suggestion is a card; the change is the user's click.
@@ -1289,6 +1295,12 @@ wrappers so async waits, exits, retries, or fallback paths never lose or leak da
 - Guard: bees:rotation-recap
 - Rule: The chat's own history does not hold what only the old session knew. From `HANDOFF_ASK_SHARE` (75%) of the ceiling on, a resumed Queen run is asked for a hidden `<!--hmd-handoff: ...-->` note (`HANDOFF_PROMPT_HINT`). Only a note that was asked for, from a run that was not stopped, is kept: `cleanHandoff()` takes out secrets, comment marks, the end line of the Fresh Start note and lines only the server may write, makes control markers harmless and caps it at 2,000 bytes, and `queenActivityMeta()` puts it on the reply as `meta.rotationHandoff`. The note is never shown: `extractNextSuggestion()` cuts it from the reply without touching a section behind it, the stream filter shows nothing from its start on, and the saved steps of the run are cleaned too. `rotationRecapLines()` builds the recap for a fresh prompt alone, before the history, so the byte cap and the meter (`recapText`) count it: the newest note, the newest 20 files the Queen read (never a transcript) and her bees with the end of their reports. Every such line is quoted with `> `. At most `ROTATION_RECAP_MAX_BYTES` (4,096): the oldest bees go first, then the oldest files. It covers only the session that ended with the newest `meta.sessionRotated` reply. A newer Fresh Start replaces it, and it is gone after 24 messages of the user and the Queen. `sessionLost` forces it when the CLI could not resume a session or the session was ended for its pictures. `context_meter.mjs` never imports `rotation_recap.mjs`.
 - Safe-Wrapper: `rotationRecapLines()` + `cleanHandoff()` in `server/rotation_recap.mjs`
+
+### CTX-10: Queen sees thread handoffs and new notices
+- Applies-To: server/orchestrator.mjs
+- Guard: bees:queen-updates
+- Rule: A system handoff marked by `meta.handoff === true` or a leading `**Handoff` after the last Queen reply rules out both warm tier preference and session reuse. Fresh history keeps the handoff even if newer messages fill the budget. Resumed chat and review prompts include recent system notices within the 1,200-byte base limit. On cards and in system history, label old Studio login failures as historical only when the named CLI is available and signed in. If no CLI is named, the body after `Studio job failed:` must start with a CLI login answer (`LOGIN_ANSWER_RE`) and all installed login CLIs must be ready. Keep project API errors unchanged. Preserve the saved record.
+- Safe-Wrapper: `handoffSinceQueen()`, `queenUpdateLines()` and `studioFailureForQueen()` in `server/orchestrator.mjs`
 
 ### CTX-01: Sends and dictation pin their owning thread before awaiting
 - Applies-To: web/app.js, web/voice.js, web/capability_picker.js

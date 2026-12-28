@@ -5,7 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { blockAfter, matchParen, stripJsComments, verdict } from "./_scan.mjs";
 
-export const guardMeta = { id: "telemetry", mechanism: "Telemetry", rules: ["telemetry:live-quota-authority", "telemetry:login-health"] };
+export const guardMeta = { id: "telemetry", mechanism: "Telemetry", rules: ["telemetry:live-quota-authority", "telemetry:login-health", "telemetry:copilot-login"] };
 
 const TEL = "server/telemetry.mjs"; const CODEX = "server/codex_oauth_usage.mjs"; const CLAUDE = "server/claude_oauth_usage.mjs"; const CHART = "web/usage_chart.js";
 const fn = (src, name) => {
@@ -98,7 +98,22 @@ export async function run(ctx) {
     for (const r of pick(w(27, t - H, "claude-cli", { resetsAt: t + H }), gone)) need(r?.pct === 27, `${TEL}: a weekly-only Claude file must not hide a 5h window that still runs`);
     for (const r of pick(w(86, t - 9 * H, "claude-cli", { resetsAt: t - H }), gone)) need(r?.pct == null, `${TEL}: a weekly-only Claude file must clear a 5h value whose window is over`);
   } catch (e) { problems.push(`self-test failed: ${e?.message || e}`); }
-  return [verdict("telemetry:live-quota-authority", problems), await loginHealth(ctx, src, claude)];
+  return [verdict("telemetry:live-quota-authority", problems), await loginHealth(ctx, src, claude), await copilotLogin(src, mod)];
+}
+
+// TEL-03
+async function copilotLogin(src, mod) {
+  const file = "server/discovery.mjs"; const code = src(file); const bad = [];
+  const login = fn(code, "hasCliSignIn"); const settings = fn(code, "copilotLoginSelected");
+  if (/hosts\.yml|GitHub CLI/.test(login) || !login.includes("anyFile(config) && copilotLoginSelected(config, readSettings)")) bad.push("Require Copilot login metadata, never gh or a settings stub");
+  if (!settings.includes("process.env.NODE_TEST_CONTEXT ||") || !settings.includes("JSON.parse(shape.") || /console\.|JSON\.parse\(raw/.test(settings)) bad.push("Use only masked Copilot settings and no disk reader during tests");
+  if (!settings.includes("data.logged_in_users.some(record)") || !settings.includes("record(data.last_logged_in_user)")) bad.push("Only top-level Copilot login records count");
+  try {
+    const { hasCliSignIn } = await mod(file);
+    const signed = (text) => hasCliSignIn("copilot", { home: "fixture", env: {}, exists: (p) => path.basename(p) === "config.json", readSettings: () => text });
+    if (signed("// stub") || signed("{}") || !signed('{"logged_in_users":[{"host":"test"}]}') || !signed('/* settings */ {"last_logged_in_user":{"host":"test"}}')) bad.push("Distinguish installed Copilot from signed-in Copilot");
+  } catch { bad.push("Copilot login check failed"); }
+  return verdict("telemetry:copilot-login", bad);
 }
 
 /** TEL-02 (v1.1.4): one list of signed-out CLIs, made from facts that hold no secret. */

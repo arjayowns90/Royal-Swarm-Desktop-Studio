@@ -43,6 +43,23 @@ describe("permanent guard suite", () => {
   });
 
   const cases = [
+    // CTX-10 and TEL-03
+    ["bees:queen-updates", (f) => edit(f, "server/orchestrator.mjs", "continuity && !handoff &&", "continuity &&")],
+    ["bees:queen-updates", (f) => edit(f, "server/orchestrator.mjs", "if (old) this.forgetSession(threadId, runner, old);", "")],
+    ["bees:queen-updates", (f) => edit(f, "server/orchestrator.mjs", "if (!resuming && !this.handoffSinceQueen(threadId))", "if (!resuming)")],
+    ["bees:queen-updates", (f) => edit(f, "server/orchestrator.mjs", "cp.ok && threadId && !handoff", "cp.ok && threadId")],
+    ["bees:queen-updates", (f) => edit(f, "server/orchestrator.mjs", "m.meta?.handoff === true", "false")],
+    ["bees:queen-updates", (f) => edit(f, "server/orchestrator.mjs", "pending < messages.length - packed.included", "false")],
+    ["bees:queen-updates", (f) => edit(f, "server/orchestrator.mjs", "let messages = this.store.getMessages(threadId);", "let messages = resuming ? [] : this.store.getMessages(threadId);")],
+    ["bees:queen-updates", (f) => edit(f, "server/orchestrator.mjs", "1200 - Buffer.byteLength(", "4000 - Buffer.byteLength(")],
+    ["bees:queen-updates", (f) => edit(f, "server/orchestrator.mjs", "studioFailureForQueen(q, routerState)", "q")],
+    ["bees:queen-updates", (f) => edit(f, "server/orchestrator.mjs", "studioFailureForQueen(m.text, routerState)", "m.text")],
+    ["bees:queen-updates", (f) => edit(f, "server/orchestrator.mjs", 'if (!named.length && !LOGIN_ANSWER_RE.test(text.replace(/^\\s*Studio job failed:\\s*/i, ""))) return text;', "")],
+    ["telemetry:copilot-login", (f) => edit(f, "server/discovery.mjs", "anyFile(config) && copilotLoginSelected(config, readSettings)", "anyFile(config)")],
+    ["telemetry:copilot-login", (f) => edit(f, "server/discovery.mjs", "anyFile(config) &&", 'anyFile(inHome(".config", "gh", "hosts.yml")) || anyFile(config) &&')],
+    ["telemetry:copilot-login", (f) => edit(f, "server/discovery.mjs", "process.env.NODE_TEST_CONTEXT || fs.statSync(file)", "fs.statSync(file)")],
+    ["telemetry:copilot-login", (f) => edit(f, "server/discovery.mjs", "JSON.parse(shape.replace", "JSON.parse(raw.replace")],
+    ["telemetry:copilot-login", (f) => edit(f, "server/discovery.mjs", "data.logged_in_users.some(record)", "true")],
     // CTX-07 (v1.1.1): a full Queen session is not resumed again
     ["bees:queen-session-ceiling", (f) => edit(f, "server/orchestrator.mjs", "this.store.clearCliSessions(threadId);", "void 0;")],
     ["bees:queen-session-ceiling", (f) => edit(f, "server/index.mjs", "store.updateMessageMeta(th.id, last.id, { sessionRotated: { tokens: 0, ceiling: 0, reason: \"manual\" } });", "void 0;")],
@@ -1338,6 +1355,9 @@ describe("permanent guard suite", () => {
     ["menus_overlays:one-model-order", (f) => edit(f, "web/model_drag.js", "list.filter(isVisibleModel)", "list.filter((p) => p && p.available)")],
     ["menus_overlays:one-model-order", (f) => edit(f, "web/app.js", "else if (notInstalled.length + needsApiKey.length > 0)", "else if (needsSignIn.length + notInstalled.length + needsApiKey.length > 0)")],
     ["bees:busy-is-not-blocked", (f) => edit(f, "web/studio_hive_view.js", "all.filter(isDeptBusy).length", "all.filter(isDeptActive).length")],
+    ["bees:busy-is-not-blocked", (f) => edit(f, "web/studio_hive_view.js", "all.length - act - blocked - paused - failed", "all.length - act - blocked")],
+    ["bees:busy-is-not-blocked", (f) => edit(f, "web/studio_hive_view.js", "${paused} paused", "${paused} idle")],
+    ["bees:busy-is-not-blocked", (f) => edit(f, "web/studio_hive_view.js", "${failed} failed", "${failed} idle")],
     ["studio:full-reports", (f) => edit(f, "server/studio.mjs", "const read = resuming === true && seat ?", "const read = seat ?")],
     ["studio:full-reports", (f) => edit(f, "server/studio_reports.mjs", "if (!rootIs(true)) return null;", "")],
     ["studio:full-reports", (f) => edit(f, "server/studio.mjs", "x.meta?.jobId === task.jobId && x.meta?.workerId === task.workerId", "x.meta?.workerId === task.workerId")],

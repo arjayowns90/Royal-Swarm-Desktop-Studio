@@ -149,14 +149,21 @@ const LOGIN_ASK_MS = 10 * 60_000;
 const LOGIN_ANSWER_RE = /^\W*(?:(?:api )?error\W+)?(?:failed to authenticate(?!\s+(?:is|was|means|appears|shows)\b)|(?:401\b|invalid api key)[^\n]{0,300}?\brun \/login\b|not logged in|not authenticated|authentication required|log ?in required|no auth type (?:is )?selected|(?:this |your )?login reached its time limit|(?:your |the )?(?:oauth |access |session |auth )?token has expired|(?:please )?run\s+[`"']?(?:agy|claude|codex|copilot|qwen)\s+(?:auth\s+)?login\b)/i;
 const LOGIN_ANSWER_MAX = 600;
 /** The same words about somebody else's login say nothing about the CLI's. */
-const OTHER_LOGIN_RE = /\b(?:git ?hub|git ?lab|bitbucket|npm|docker|registry|ssh|database)\b|\bgh\s+auth\b|\br?mcp(?:\b|_)/i;
-const LOGIN_CMD_RE = /\b(agy|claude|codex|copilot|qwen)\s+(?:auth\s+)?login\b/gi;
-/** Does this text name the login command of other CLIs, and not the one of `cli`? */
-const foreignLogin = (text, cli) => { const named = [...text.matchAll(LOGIN_CMD_RE)].map((m) => m[1].toLowerCase()); return Boolean(cli) && named.length > 0 && !named.includes(cli); };
+const OTHER_LOGIN_RE = /\b(?:git ?hub|git ?lab|bitbucket|npm|docker|registry|ssh|database)\b|\bgh\s+auth\b/i;
+const MCP_RE = /\br?mcp(?:\b|_)/i;
+const mcpHeading = (line) => MCP_RE.test(line) && /(?::|failed to connect)\s*$/i.test(line);
+const LOGIN_CLI_RE = /\b(agy|claude|codex|copilot|qwen)\s+(?:(?:auth\s+)?login\b|cli\s*:)/gi;
+/** Does the command or CLI label name only other CLIs? */
+const foreignLogin = (text, cli) => { const named = [...text.matchAll(LOGIN_CLI_RE)].map((m) => m[1].toLowerCase()); return Boolean(cli) && named.length > 0 && !named.includes(cli); };
 /** Is this about a login that is not the CLI's own? Copilot really signs in through GitHub, so there GitHub's words count. */
-const otherLogin = (text, cli) => foreignLogin(text, cli) || OTHER_LOGIN_RE.test(cli === "copilot" ? text.replace(/\bgit ?hub\b|\bgh\b/gi, "") : text);
-/** One line without the phrases it only quotes ('the page says "Not logged in"'). A command to run and a value after a colon (JSON) stay. */
-const unquoted = (line) => line.replace(/([\w,)]\s+|^\s*)["'\x60“‘]([^"'\x60“”‘’]{1,200})["'\x60”’]/g, (all, before, inner, at) => (/\blogin$/i.test(inner) || (!before.trim() && !line.slice(at + all.length).trim()) ? all : before));
+const otherLogin = (text, cli) => foreignLogin(text, cli) || OTHER_LOGIN_RE.test(cli === "copilot" ? text.replace(/\bgit ?hub\b|\bgh\b/gi, "") : text) || MCP_RE.test(text);
+/** Keep standalone errors, JSON values and commands after "run". Discard quotes used as examples in prose. */
+const unquoted = (line) => line.replace(/([\w,)]\s+|\w:\s*|^\s*)["'\x60“‘]([^"'\x60“”‘’\r\n]{1,200})["'\x60”’]/g, (all, before, inner, at) => {
+  const prefix = line.slice(0, at + before.length).trim();
+  const command = /\brun$/i.test(prefix) && /\blogin$/i.test(inner);
+  const diagnostic = /^(?:(?:api )?error|\w+ cli):$/i.test(prefix);
+  return command || diagnostic || (!prefix && !line.slice(at + all.length).trim()) ? all : before;
+});
 /** A CLI without a sign-in window here (it runs on a key of its own) is tried again after this long, or with the user's next message. */
 const KEY_LOGIN_RETRY_MS = 10 * 60_000;
 
@@ -169,9 +176,14 @@ const KEY_LOGIN_RETRY_MS = 10 * 60_000;
 export function isAuthFailure(res) {
   if (!res || res.ok || res.stopped || res.userStopped || res.timedOut) return false;
   const said = saidError(res);
-  // Line by line: a tool's own 401 (gh, npm, git, an MCP server) in the output is not the CLI's login.
-  const own = `${foreignLogin(said, res.cli) ? "" : said}\n${res.stderr || ""}`.split(/\r?\n/).filter((l) => !otherLogin(l, res.cli)).map(unquoted).join("\n");
-  if (looksLikeAuthError(own)) return true;
+  // An MCP heading introduces the next line in its own stream. Keep unrelated CLI errors on other lines.
+  const loginLines = (output) => output.split(/\r?\n/)
+    .filter((_, i, lines) => !i || !mcpHeading(lines[i - 1]))
+    .filter((l) => !otherLogin(l, res.cli)).map(unquoted).join("\n");
+  // The error and the last stream event are separate reports. A heading in one cannot label the other.
+  const reports = res.error && res.steps?.length ? [String(res.error), saidError({ steps: res.steps })] : [said];
+  if (reports.some((report) => !foreignLogin(report, res.cli) && looksLikeAuthError(loginLines(report)))) return true;
+  if (looksLikeAuthError(loginLines(String(res.stderr || "")))) return true;
   if (said.trim() || res.blocked || res.stalled) return false;
   const text = String(res.text || "").trim();
   return text.length > 0 && text.length <= LOGIN_ANSWER_MAX && LOGIN_ANSWER_RE.test(unquoted(text)) && !otherLogin(text, res.cli);
@@ -790,6 +802,69 @@ function liveUsageLine(routerState, telemetry, max = 8) {
 /** v2.4.1 (WRK-17): the newest chat turns a fresh Queen prompt always keeps whole (static sections trim first). */
 export const RECENT_TURNS_KEPT = 6;
 
+const isHandoff = (m) => m?.role === "system" && (m.meta?.handoff === true || /^\*\*Handoff/.test(m.text));
+function pendingHandoffIndex(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === "queen") break;
+    if (isHandoff(messages[i])) return i;
+  }
+  return -1;
+}
+
+// CTX-10. Studio writes failed jobs as system notices. The same words can survive on an
+// unanswered card. Change only the prompt, leaving the saved failure and the user's card intact.
+function studioFailureForQueen(text, routerState) {
+  if (typeof text !== "string" || !/^\s*Studio job failed:/i.test(text) || !looksLikeAuthError(text)) return text;
+  const named = [...text.matchAll(LOGIN_CLI_RE)].map((m) => m[1].toLowerCase());
+  if (!named.length && LOGIN_ANSWER_RE.test(text.replace(/^\s*Studio job failed:\s*/i, "")))
+    named.push(...(text.toLowerCase().match(/\b(?:agy|claude|codex|copilot|qwen)\b/g) || []));
+  if (!named.length && !LOGIN_ANSWER_RE.test(text.replace(/^\s*Studio job failed:\s*/i, ""))) return text;
+  if (otherLogin(text, named[0])) return text;
+  const seats = Object.entries(routerState?.providers || {}).map(([id, p]) => ({ ...p, cli: p?.cli || id }))
+    .filter((p) => SIGNIN_CLIS.includes(p.cli) && p.installed !== false);
+  const clis = [...new Set(named.length ? named : seats.map((p) => p.cli))];
+  const ready = (p) => p.available === true && p.signedIn !== false && !p.needsSignIn && !p.signedOut && p.enabled !== false;
+  if (!clis.length || !clis.every((cli) => seats.some((p) => p.cli === cli && ready(p)))) return text;
+  const names = clis.map((cli) => cli[0].toUpperCase() + cli.slice(1)).join(", ");
+  return `Studio job failed (historical failure — ${names} ${clis.length === 1 ? "is" : "are"} currently signed in and available)`;
+}
+
+function queenNotices(messages, routerState) {
+  const notices = [];
+  for (let i = messages.length - 1; i >= 0 && notices.length < 6; i--) {
+    const m = messages[i];
+    if (m?.role === "queen") break;
+    if (m?.role !== "system" || isHandoff(m) || !m.text) continue;
+    const line = neutralizeControlMarkers(oneLine(studioFailureForQueen(m.text, routerState), 512)).toWellFormed();
+    if (line) notices.push(line);
+  }
+  return notices;
+}
+
+// Share the base delta budget. Keep the newest notices first when space is tight, then
+// present them in chat order. Cards, worker activity and changed rules have separate limits.
+function queenUpdateLines(notices, usage, fixed) {
+  const title = "Updates since your last turn";
+  const room = 1200 - Buffer.byteLength([...fixed, title, "", ""].join("\n"));
+  // Reserve up to 112 bytes for notices. Leave out whole usage entries, never half a percentage.
+  const reserve = Math.min(112, Buffer.byteLength(notices.map((s) => "> " + s).join("\n")));
+  let live = usage;
+  while (Buffer.byteLength(live) + reserve > room) {
+    const last = live.lastIndexOf(" · ");
+    if (last < 0) { live = "Live usage: …"; break; }
+    live = live.slice(0, last) + " …";
+  }
+  let left = room - Buffer.byteLength(live);
+  const updates = [];
+  for (const notice of notices) {
+    if (left < 12) break;
+    const line = "> " + clipUtf8(notice, left - 5);
+    updates.unshift(line);
+    left -= Buffer.byteLength(line) + 1;
+  }
+  return [live, title, ...updates];
+}
+
 /**
  * Build the Queen Bee's live context frame.
  * v1.2.15: a RESUMED native session (resuming: true) already holds the full frame from its first turn, so it only gets a
@@ -799,7 +874,7 @@ export const RECENT_TURNS_KEPT = 6;
  */
 export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = Infinity, historyLimitTokens = AUTO_COMPACT_DEFAULT, tailTokens = 0, maxPromptBytes = Infinity, tailBytes = 0, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, rulesChanged = true, skillsChanged = true, activeWorkers = null, autoDelegateReads = true, scoutLabel = null, liveBees = null, latestCheckpointId = null, unmergedWorktrees = null, threadId = undefined, now = Date.now(), appIndex = "", openQuestions = [], sessionLost = false } = {}) {
   const lines = [];
-  const openCards = openQuestionsLine(openQuestions);
+  const openCards = openQuestionsLine(openQuestions, routerState);
   const ext = Array.isArray(extensions) ? extensions : (extensions?.summary || []);
   const rulesText = typeof rules?.text === "string" ? rules.text.trim() : "";
   // v1.3.29 thread isolation: when the thread is known, the Board keeps ONLY bees / board entries tagged with it
@@ -820,24 +895,30 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     const active = scopeId !== undefined && Array.isArray(liveBees) ? beeList.filter((b) => b.status === "working").length
       : (Number.isFinite(activeWorkers) ? activeWorkers : (board?.active?.length || 0));
     lines.push("# Royal-Swarm Desktop Studio — Queen Bee context (resumed session · live delta)");
-    lines.push(`Protocol: ${protocol} · active workers: ${active}${project ? ` · project: ${oneLine(project.name, 60)}` : " · no project"}`);
-    lines.push(liveUsageLine(routerState, telemetry));
+    const notices = queenNotices(messages, routerState);
+    const name = oneLine(project?.name, 60).toWellFormed();
+    lines.push(`Protocol: ${protocol} · active workers: ${active}${project ? ` · project: ${notices.length ? clipUtf8(name, 60) : name}` : " · no project"}`);
+    const intro = notices.length ? "Continue this thread's native CLI session." : "This turn continues your own native CLI session for this thread: earlier turns, delegation and user rules are in your history.";
+    const session = ["", "## Session", `${intro} Same structured format. Warm, direct teammate voice; answer questions first. REPLY_TO_USER stays short plain-English bullets plus the delivery items that apply (URL, filepath, .png/.jpg proof, test tally, UNVERIFIED — needs <step>, next step); no padding or essays. End finished work with a next-step question.`];
+    const usage = liveUsageLine(routerState, telemetry);
+    const liveAt = lines.length;
+    if (autoDelegateReads !== false)
+      lines.push(SCOUT_REMINDER); // v1.2.30: compact (the full SCOUT FIRST rule is in the session already)
+    lines.push(BROWSER_REMINDER); // v2.5.3 (BRW-10): resumed Queen always remembers the built-in signed-in Browser
+    lines.splice(liveAt, 0, ...(notices.length ? queenUpdateLines(notices, usage, [...lines, ...session]) : [usage]));
     if (beeSummary) lines.push(beeSummary);
     if (beeActivity.length) lines.push(...beeActivity);
     if (latestCheckpointId) lines.push(`Latest undo checkpoint: ${latestCheckpointId}`);
     if (Array.isArray(unmergedWorktrees) && unmergedWorktrees.length) {
       lines.push(`Unmerged worktrees (NOT in main folder yet): ${unmergedWorktrees.slice(0, 8).map((w) => (typeof w === "string" ? w : `${w.branch}${w.name ? ` (${w.name})` : ""}`)).join(", ")}`);
     }
-    if (autoDelegateReads !== false)
-      lines.push(SCOUT_REMINDER); // v1.2.30: compact (the full SCOUT FIRST rule is in the session already)
-    lines.push(BROWSER_REMINDER); // v2.5.3 (BRW-10): resumed Queen always remembers the built-in signed-in Browser
     if (openCards) lines.push(openCards);
     if (appIndex) lines.push("", appIndex); // v2.10.0 (ACT-04): only when this session has not seen it yet
     if (rulesText && rulesChanged) lines.push("", "## User rules (updated - follow strictly, they override Royal-Swarm defaults)", rulesText);
     if (ext.length && skillsChanged) lines.push("", "## Skills & rules (updated)", ...ext);
     if (skill?.body)
       lines.push("", `## Active skill: /${skill.slug} (${skill.source})`, "Follow these skill instructions for this request:", "", skill.body);
-    lines.push("", "## Session", "This turn continues your own native CLI session for this thread: earlier turns, delegation and user rules are in your history. Same structured format. Warm, direct teammate voice; answer questions first. REPLY_TO_USER stays short plain-English bullets plus the delivery items that apply (URL, filepath, .png/.jpg proof, test tally, UNVERIFIED — needs <step>, next step); no padding or essays. End finished work with a next-step question.");
+    lines.push(...session);
     return lines.join("\n");
   }
   lines.push("# Royal-Swarm Desktop Studio — Queen Bee context");
@@ -913,7 +994,13 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
     const frame = SYSTEM_TOOLS_TOKENS + estimateTokens(lines.join("\n")) + Math.max(0, Number(tailTokens) || 0);
     const frameBytes = Buffer.byteLength(lines.join("\n"), "utf8") + Math.max(0, Number(tailBytes) || 0) + 2048;
     const maxBytes = Number.isFinite(maxPromptBytes) ? Math.max(0, maxPromptBytes - frameBytes) : Infinity;
-    const packed = packHistory(hist, { budgetTokens: historyBudgetTokens(historyLimitTokens, frame), maxBytes, render: queenHistoryLine });
+    const render = (m) => queenHistoryLine(m?.role === "system" ? { ...m, text: studioFailureForQueen(m.text, routerState) } : m);
+    const packed = packHistory(hist, { budgetTokens: historyBudgetTokens(historyLimitTokens, frame), maxBytes, render });
+    // A long intervening message can push the handoff out of the contiguous tail.
+    // Use part of the 2 KiB frame reserve for it, only when the packer left it out.
+    const pending = pendingHandoffIndex(messages);
+    if (pending >= historyStart(messages) && pending < messages.length - packed.included)
+      lines.push("## Handoff", clipMiddleBytes(render(messages[pending]), 1536));
     if (packed.lines.length) {
       lines.push("", "## Recent thread history");
       if (packed.trimmed)
@@ -1132,8 +1219,8 @@ const clipUtf8 = (s, max) => {
   return out;
 };
 /** v2.10.3 (WRK-27): the prompt line about cards the user has not answered yet ("" without any). Without it Queen Bee asked them again. */
-function openQuestionsLine(questions) {
-  const list = (Array.isArray(questions) ? questions : []).map((q) => clipUtf8(neutralizeControlMarkers(oneLine(q, 220)), 120)).filter(Boolean);
+function openQuestionsLine(questions, routerState) {
+  const list = (Array.isArray(questions) ? questions : []).map((q) => clipUtf8(neutralizeControlMarkers(oneLine(studioFailureForQueen(q, routerState), 220)), 120)).filter(Boolean);
   if (!list.length) return "";
   const more = list.length - OPEN_QUESTIONS_SHOWN;
   return `Open question cards (on the user's screen, not answered yet, shown one at a time): ${list.slice(0, OPEN_QUESTIONS_SHOWN).map((q) => `"${q}"`).join(" | ")}${more > 0 ? ` (+${more} more)` : ""}. They wait above the chat box: never ask them again, also not reworded.`;
@@ -2938,13 +3025,14 @@ export class Orchestrator {
     // v1.2.32 Fast Coordinator vs Deep Queen: a "fast" turn runs on the coordinator slot (read-only, its own model /
     // effort); when that seat is unusable (SAVE / missing / capped) the turn quietly escalates to Deep Queen.
     let tierInfo = tier && typeof tier === "object" ? { ...tier } : null;
+    const handoff = Boolean(threadId) && this.handoffSinceQueen(threadId);
     let pick = null;
     let runModel = null;
     if (tierInfo?.tier === "fast" && !manualProvider) {
       const cp = pickCoordinator(st, this.coordinatorSlot());
       // v2.4.1 (WRK-17): never cold-switch a thread off its warm resumed Deep Queen session onto a Fast Coordinator
       // that would have to re-digest the whole chat; stay warm unless the coordinator is already warm here.
-      if (cp.ok && threadId && typeof this.store.cliSessionFor === "function") {
+      if (cp.ok && threadId && !handoff && typeof this.store.cliSessionFor === "function") {
         const deepPick = pickForTask("queen", st, { queenSlot: this.queenSlot() });
         if (deepPick.ok) {
           tierInfo = preferWarmQueenTier(tierInfo, {
@@ -2984,10 +3072,15 @@ export class Orchestrator {
       : `Deep Queen · ${this.deepQueenLabel(pick.providerId, shownEffort, shownModel)}`;
     const runner = pick.provider?.runner;
     const continuity = Boolean(threadId) && CLI_SESSION_RUNNERS.includes(runner) && typeof this.store.cliSessionFor === "function";
+    // Some fresh runs return no id. Never let a later turn revive the session from before the handoff.
+    if (handoff && continuity) {
+      const old = this.store.cliSessionFor(threadId, runner);
+      if (old) this.forgetSession(threadId, runner, old);
+    }
     // v1.2.6: Direct model turns since the Queen's last reply are not in her native session: start fresh with the
     // pasted recent history (handoff) instead of resuming, so switching back to 👑 Queen Bee keeps the full context.
     // v1.2.32: same when the last Queen reply came from another seat (a Fast Coordinator on a different CLI).
-    let stored = continuity && !this.directTurnsSinceQueen(threadId) && !this.queenSeatChanged(threadId, pick.providerId) ? this.store.cliSessionFor(threadId, runner) : null;
+    let stored = continuity && !handoff && !this.directTurnsSinceQueen(threadId) && !this.queenSeatChanged(threadId, pick.providerId) ? this.store.cliSessionFor(threadId, runner) : null;
     // v2.5.0 warm session model pinning: a resumed native session keeps the model it STARTED with, so a background
     // model catalog refresh (e.g. Opus 5.5 -> 5.6 auto-promotion) never swaps the model under a warm session; the new
     // default applies as soon as a fresh session begins (new thread, resume fallback, seat change).
@@ -5805,7 +5898,7 @@ export class Orchestrator {
       const appIndex = app && (!resuming || !sameSession || sent.app !== app.hash) ? app.index : "";
       // v1.2.15: a fresh review session never sees this batch's own worker messages in the history (the capped digest
       // carries them)
-      let messages = resuming ? [] : this.store.getMessages(threadId);
+      let messages = this.store.getMessages(threadId);
       if (excludeIds?.size) messages = messages.filter((m) => !excludeIds.has(m?.id));
       const latestCp = [...(this.store.getThread(threadId)?.checkpoints || [])].reverse().find((c) => c && !c.revertedAt)?.checkpointId || null;
       let unmergedWorktrees = null;
@@ -6109,7 +6202,7 @@ export class Orchestrator {
         let telemetry = null;
         try { telemetry = await this.getTelemetry(); } catch { telemetry = null; }
         const head = buildQueenContext({
-          protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, thread, threadId, resuming, messages: resuming ? [] : this.store.getMessages(threadId), board: null,
+          protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, thread, threadId, resuming, messages: this.store.getMessages(threadId), board: null,
           historyLimitTokens: this.historyLimit(threadId, runHint), tailTokens: estimateTokens(tail), maxPromptBytes: cliPromptMaxBytes(runHint), tailBytes: Buffer.byteLength(tail, "utf8"),
           rulesChanged: false, skillsChanged: false, activeWorkers: 0, liveBees: [], openQuestions: this.openQuestions(threadId).map((q) => q.question), sessionLost,
         });
@@ -6302,6 +6395,10 @@ export class Orchestrator {
   }
 
   // ==== Direct chat — the pinned model answers itself, without the Queen ====
+
+  handoffSinceQueen(threadId) {
+    return pendingHandoffIndex(this.store.getMessages?.(threadId) || []) >= 0;
+  }
 
   /** Did a Direct model reply land after the Queen's last reply in this thread? (Then her native session is stale.) */
   directTurnsSinceQueen(threadId) {
@@ -6726,11 +6823,32 @@ export class Orchestrator {
     this.store.addMessage(threadId, { role: "system", text: `Queen Bee wanted more work from your departments${names ? ` (${names})` : ""}, but it was not started: the review of plain bees cannot start a Studio job. Send her a message such as "go ahead with that" and she can hand it to them.`, meta: { studio: true, deptDropped: true } });
   }
 
+  // An approved plan can carry a saved string instead of the live chat context builder.
+  // Refresh it after a handoff and use the same live delta for both kinds of review.
+  reviewContextBuilder(threadId, project, context, excludeIds) {
+    if (typeof context === "function") return (opts) => context({ ...opts, excludeIds });
+    return async ({ resuming, runHint, sessionLost }) => {
+      if (!resuming && !this.handoffSinceQueen(threadId)) return String(context || "");
+      let telemetry = null;
+      try { telemetry = await this.getTelemetry(); } catch { telemetry = null; }
+      let rules = null;
+      if (!resuming) {
+        try { rules = await this.getRules?.({ project }); } catch { rules = null; }
+      }
+      return buildQueenContext({
+        protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, threadId, resuming, rules, sessionLost,
+        messages: this.store.getMessages(threadId).filter((m) => !excludeIds.has(m.id)), activeWorkers: this.activeWorkerCount(threadId),
+        historyLimitTokens: this.historyLimit(threadId, runHint), maxPromptBytes: cliPromptMaxBytes(runHint), tailBytes: REVIEW_TOTAL_CHARS + 4096,
+        liveBees: this.liveBeesSnapshot({ threadId }), openQuestions: this.openQuestions(threadId).map((q) => q.question),
+      });
+    };
+  }
+
   async failureReview({ threadId, project, result, userText, context, turn, pending }) {
     const msgId = this.postWorkerResult(threadId, result);
     this.emit("orchestrator", { threadId, phase: "review", failureReview: true, workerId: result.workerId });
     const excludeIds = new Set(msgId ? [msgId] : []);
-    const ctxBuild = typeof context === "function" ? ({ resuming, runHint, sessionLost }) => context({ resuming, runHint, sessionLost, excludeIds }) : async () => String(context || "");
+    const ctxBuild = this.reviewContextBuilder(threadId, project, context, excludeIds);
     const tier = chooseQueenTier({ kind: "failure_review", text: userText, enabled: this.fastCoordinatorOn() });
     const rv = await this.runQueen({ threadId, turn, project, tier, buildPrompt: async ({ resuming, runHint, sessionLost }) => this.reviewPrompt({ context: await ctxBuild({ resuming, runHint, sessionLost }), userText, results: [result], failurePending: pending, maxBytes: this.queenPromptBytes(runHint) }) });
     if (turn?.stopped || (rv.stopped && !rv.text)) return;
@@ -6830,12 +6948,7 @@ export class Orchestrator {
     }
     this.emit("orchestrator", { threadId, phase: "review" });
     // v1.2.15: the review resumes the Queen's session with the compact delta header (never the full ~15 KB frame again)
-    const ctxBuild = typeof context === "function" ? ({ resuming, runHint, sessionLost }) => context({ resuming, runHint, sessionLost, excludeIds: batchIds }) : async ({ resuming }) => {
-      if (!resuming) return String(context || "");
-      let telemetry = null;
-      try { telemetry = await this.getTelemetry(); } catch { telemetry = null; }
-      return buildQueenContext({ protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, threadId, resuming: true, rulesChanged: false, skillsChanged: false, activeWorkers: this.activeWorkerCount(threadId), liveBees: this.liveBeesSnapshot({ threadId }), openQuestions: this.openQuestions(threadId).map((q) => q.question) });
-    };
+    const ctxBuild = this.reviewContextBuilder(threadId, project, context, batchIds);
     // v1.2.24 / v1.3.0: if workers were blocked solely because non-SAVE providers hit quota/rate-limits, persist this
     // thread (with its blocked taskTypes) so scheduleResetWake() can automatically resume it even across restarts.
     const quotaBlocked = results.filter((r) => r.blocked && /\b(?:quota|cap|98%|85%|rate[- ]?limit|exhausted|maxed|no eligible|all .* save)\b/i.test(String(r.reason || "")));

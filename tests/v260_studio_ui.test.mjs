@@ -115,6 +115,13 @@ describe("Hive View: macro", () => {
     assert.equal(deptStatus(dept(1, { activeWorkerCount: 1, status: "working" })).label, "Working · 1 bee");
   });
 
+  test("the Hive View footer counts each room once even when filtered", () => {
+    const departments = [dept(0, { status: "paused", activeWorkerCount: 1 }), dept(1, { status: "failed" }), dept(2, { status: "blocked" }), dept(3)];
+    const html = macroHtml({ departments, filter: "active" });
+    assert.deepEqual(filterRooms(departments, { filter: "active" }).map((d) => d.id), ["d0", "d2"]);
+    assert.match(html, /4 Departments \(1 active · 1 blocked · 1 failed · 1 idle\)/);
+  });
+
   test("All / Active / Idle filters and search", () => {
     const list = depts(30);
     assert.equal(filterRooms(list, { filter: "active" }).length, 2); assert.equal(filterRooms(list, { filter: "idle" }).length, 28); assert.equal(filterRooms(list, { query: "dept 29" }).length, 1);

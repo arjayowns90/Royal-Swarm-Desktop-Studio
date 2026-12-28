@@ -137,6 +137,30 @@ describe("3) what never counts as signed out, and what a failover never does", (
       { stderr: "ERROR rmcp::transport::worker: 401 Unauthorized" }, { stderr: "mcp_server linear: authentication required" }]) { assert.equal(isAuthFailure({ ok: false, cli: "codex", ...r }), false, JSON.stringify(r)); assert.notEqual(classifyWorkerFailure({ ok: false, cli: "codex", ...r }), "auth"); }
     assert.equal(isAuthFailure({ ok: false, cli: "claude", text: LOGIN_ERROR }), true); assert.equal(isAuthFailure({ ok: false, cli: "copilot", stderr: "mcp server github: 401 Unauthorized" }), false);
   });
+  for (const [why, cli, message] of [
+    ["quoted login advice", "claude", '"Run claude auth login" is the advice in the README.'],
+    ["quoted test expectation", "claude", 'The test expected: "Not logged in" but got nothing.'],
+    ["MCP status on the next line", "claude", "MCP server failed to connect:\nHTTP 401 Unauthorized"],
+    ["MCP connection failure without a colon", "agy", "MCP server failed to connect\n401 Unauthorized"],
+    ["MCP login on the next line", "codex", "MCP server failed to connect:\r\n  Authentication required"],
+    ["Codex error in Claude output", "claude", "Codex CLI: Not logged in"],
+    ["Claude error in Codex output", "codex", "Claude CLI: Not logged in"],
+  ]) test(`isAuthFailure ignores ${why}`, () => {
+    for (const output of [{ text: message }, { error: message }, { stderr: message }, { steps: [{ type: "error", text: message }] }]) {
+      const run = { ok: false, cli, ...output };
+      assert.equal(isAuthFailure(run), false, JSON.stringify(output));
+      assert.equal(classifyWorkerFailure(run), "error");
+    }
+  });
+  test("isAuthFailure still counts the CLI's own login beside unrelated errors", () => {
+    for (const error of ["MCP server failed to connect:", "Claude CLI: Not logged in"]) {
+      const steps = [{ type: "error", text: "Your access token has expired." }];
+      assert.equal(isAuthFailure({ ok: false, cli: "codex", error, steps }), true, error);
+    }
+    for (const stderr of ["Claude CLI: Not logged in", 'Claude CLI: "Not logged in"', 'Run "claude auth login"', "MCP server failed to connect:\nHTTP 401 Unauthorized\nNot logged in. Run claude auth login"]) {
+      assert.equal(isAuthFailure({ ok: false, cli: "claude", stderr }), true, stderr);
+    }
+  });
   test("a Codex run that writes about Claude's login leaves Codex signed in", async () => {
     const h = await makeHive({ run: script() }); const seat = (id) => ({ id, cli: id, label: id });
     assert.equal(h.orch.noteAuthFailure(seat("codex"), { ok: false, text: "Run claude auth login to reconnect Claude. I checked the files first." }), false); assert.equal(h.orch.authOut.size, 0);

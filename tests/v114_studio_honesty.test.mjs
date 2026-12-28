@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { cleanPermissionRequests, parseQueenOutput, partitionPermissionRequests, promisesFolderCard, QUEEN_FORMAT } from "../server/orchestrator.mjs";
+import { buildQueenContext, cleanPermissionRequests, parseQueenOutput, partitionPermissionRequests, promisesFolderCard, QUEEN_FORMAT } from "../server/orchestrator.mjs";
 import { buildClaudeArgs } from "../server/runners.mjs";
 import { studioChecklist } from "../server/step_checklist.mjs";
 import { REVIEW_REPORT_CHARS, REVIEW_REPORT_CHARS_INLINE, clipReport, createReportFiles, reportRules, reviewList, shareBudget } from "../server/studio_reports.mjs";
@@ -21,6 +21,126 @@ after(async () => { await closeAll(); fs.rmSync(root, { recursive: true, force: 
 const texts = (h) => h.messages().map((m) => m.text).join("\n");
 const dept = (name = "UI", o = {}) => ({ dept: name, brief: `Audit ${name}`, readOnly: true, ...o });
 const audit = (n, o = {}) => T(n, { taskType: "audit", ...o });
+
+describe("v1.1.5 Queen handoff and notices", () => {
+  const system = (text, meta = {}) => ({ role: "system", text, meta });
+  const warm = async ({ secondId = true } = {}) => {
+    const resumed = [];
+    const h = await makeHive({
+      run: (_, o) => ({ text: "REPLY_TO_USER:\nOK.", sessionId: !secondId && resumed.length === 2 ? null : o.resume || "11111111-1111-4111-8111-" + String(resumed.length).padStart(12, "0") }),
+      orchOptions: { emit: (type, e) => { if (type === "orchestrator" && e.phase === "queen") resumed.push(e.resumed); } },
+    });
+    h.store.addMessage(h.tid, system("Old notice", { handoff: true }));
+    h.store.updateSettings({ fastCoordinatorEnabled: false });
+    await h.orch.handleMessage(h.tid, "go");
+    assert.ok(h.store.cliSessionFor(h.tid, "claude"));
+    return { h, resumed };
+  };
+  for (const notice of [system("Release live and Claude signed back in", { handoff: true }), system("**Handoff** Release live")]) {
+    test("fresh history once after " + notice.text, async () => {
+      const { h, resumed } = await warm();
+      h.store.addMessage(h.tid, notice);
+      h.store.addMessage(h.tid, system("Another notice"));
+      await h.orch.handleMessage(h.tid, "go");
+      const next = h.of("queen")[1].o;
+      assert.equal(next.resume, undefined);
+      assert.equal(h.messages().findLast((m) => m.role === "queen").meta.cliSession.resumed, false);
+      assert.ok(next.prompt.split("## Recent thread history")[1]?.includes(notice.text));
+      await h.orch.handleMessage(h.tid, "go");
+      assert.deepEqual(resumed, [false, false, true]);
+      assert.equal(h.of("queen")[2].o.resume, "11111111-1111-4111-8111-000000000002");
+      assert.doesNotMatch(h.of("queen")[2].o.prompt, /Release live/);
+    });
+  }
+  test("a fresh run without a replacement session cannot revive the pre-handoff session", async () => {
+    const { h, resumed } = await warm({ secondId: false });
+    h.store.addMessage(h.tid, system("New release", { handoff: true }));
+    await h.orch.handleMessage(h.tid, "go");
+    await h.orch.handleMessage(h.tid, "go");
+    assert.deepEqual(resumed, [false, false, false]);
+  });
+  test("a handoff cancels the warm Deep Queen preference for a fast turn", async () => {
+    const { h } = await warm();
+    h.orch.coordinatorSlot = () => ({ providerId: "codex", model: "", effort: "medium" });
+    const fast = () => h.orch.runQueen({ threadId: h.tid, project: { path: h.dir }, prompt: "go", tier: { tier: "fast" } });
+    assert.equal((await fast()).queenTier, "deep");
+    h.store.addMessage(h.tid, system("Change of plan", { handoff: true }));
+    const q = await fast();
+    assert.equal(q.queenTier, "fast");
+    assert.equal(q.providerId, "codex");
+    assert.equal(q.session.resumed, false);
+  });
+  test("Studio and saved-plan reviews pick up notices after the chat turn", async () => {
+    const { h } = await warm();
+    const project = { path: h.dir };
+    h.store.addMessage(h.tid, system("Studio switched protocol"));
+    await h.orch.runStudioReview({ threadId: h.tid, project, tail: "## Studio job finished" });
+    assert.match(h.of("queen_review")[0].o.prompt, /Updates since your last turn[^]*Studio switched protocol/);
+    h.store.addMessage(h.tid, system("New handoff during approval", { handoff: true }));
+    const results = [{ workerId: "worker_test", item: { task: "Look around", taskType: "audit" }, ok: true, text: "Checked." }];
+    await h.orch.finish(h.tid, project, results, "go", "Old saved context");
+    const review = h.of("queen").at(-1).o.prompt;
+    assert.match(review, /Recent thread history[^]*New handoff during approval/);
+    assert.doesNotMatch(review, /Old saved context/);
+  });
+  test("resumed Queen sees just new notices in a bounded delta", async () => {
+    const { h, resumed } = await warm();
+    h.store.addMessage(h.tid, system("Switched protocol"));
+    h.store.addMessage(h.tid, system("Claude signed back in"));
+    await h.orch.handleMessage(h.tid, "go");
+    const { prompt } = h.of("queen")[1].o;
+    assert.deepEqual(resumed, [false, true]);
+    assert.match(prompt, /Updates since your last turn[^]*Switched protocol[^]*Claude signed back in/);
+    assert.ok(Buffer.byteLength(prompt.split("\n\nStudio routing")[0]) <= 1200);
+    assert.doesNotMatch(prompt, /Old notice|Recent thread history/);
+    const messages = [...Array.from({ length: 50 }, () => system("界".repeat(1000))), system("Newest notice")];
+    const delta = buildQueenContext({ protocol: "normal", resuming: true, messages });
+    assert.match(delta, /Newest notice/);
+    assert.ok(delta.isWellFormed() && Buffer.byteLength(delta) <= 1200);
+    const busy = buildQueenContext({ protocol: "full_tilt", project: { name: "界".repeat(80) }, resuming: true, messages,
+      routerState: { providers: Object.fromEntries(Array.from({ length: 8 }, (_, i) => ["provider" + i, { prio: "normal" }])) } });
+    assert.match(busy, /Newest notice/);
+    assert.ok(busy.isWellFormed() && Buffer.byteLength(busy) <= 1200);
+  });
+  test("the handoff survives when a newer message fills the packed history", () => {
+    const messages = [system("Pinned release note", { handoff: true }), ...Array.from({ length: 3 }, () => ({ role: "user", text: "x".repeat(100000) }))];
+    const text = buildQueenContext({ protocol: "normal", messages, maxPromptBytes: 20000 });
+    assert.match(text, /Pinned release note/);
+  });
+  test("Studio keeps project API errors unchanged when Claude and Codex are signed in", () => {
+    const failures = [
+      "Studio job failed: Blocked: the staging API returns 401 Unauthorized, authentication required. No files were changed.",
+      "Studio job failed: Blocked: the Codex bee got 401 Unauthorized from the staging API. No files were changed.",
+    ];
+    const ready = { available: true, signedIn: true };
+    const routerState = { providers: { claude: ready, codex: ready } };
+    for (const failure of failures) for (const resuming of [true, false]) for (const data of [{ openQuestions: [failure] }, { messages: [system(failure)] }]) {
+      const text = buildQueenContext({ protocol: "normal", routerState, resuming, ...data });
+      assert.ok(text.includes(failure), text);
+      assert.doesNotMatch(text, /historical failure/);
+    }
+  });
+  test("old Studio login errors reflect the named CLI in cards, updates and packed history", () => {
+    const failure = "Studio job failed: Failed to authenticate. Run claude auth login";
+    const available = { cli: "claude", available: true, signedIn: true };
+    const context = (claude, extra) => buildQueenContext({ protocol: "normal", routerState: { providers: { claude, codex: { cli: "codex", available: false } } }, ...extra });
+    for (const resuming of [true, false]) for (const data of [{ openQuestions: [failure] }, { messages: [system(failure, { studioJobId: "job_old" })] }]) {
+      const extra = { resuming, ...data };
+      const text = context(available, extra);
+      assert.match(text, /historical failure — Claude is currently signed in and available/i);
+      assert.doesNotMatch(text, /Run claude auth login/);
+      for (const off of [{ available: false }, { needsSignIn: true }, { signedIn: false }, { signedOut: true }]) {
+        const current = context({ ...available, ...off }, extra);
+        assert.doesNotMatch(current, /historical failure/);
+        assert.match(current, /Failed to authenticate/);
+      }
+    }
+    const unknown = "Studio job failed: Authentication required";
+    assert.doesNotMatch(context(available, { openQuestions: [unknown] }), /historical failure/);
+    assert.match(buildQueenContext({ routerState: { providers: { claude: available } }, openQuestions: [unknown] }), /historical failure/);
+    assert.doesNotMatch(context(available, { openQuestions: ["Studio job failed: Build error", "Run claude auth login?"] }), /historical failure/);
+  });
+});
 
 // ------------------------------------------------------------------ 5) read-only jobs
 /** Everything Git and the disk know about a project: a read-only job must leave all of it as it was. */
@@ -232,8 +352,13 @@ describe("6) counts say who is really working", () => {
     assert.deepEqual(busyDepts(all).map((x) => x.id), ["a", "f", "g"]); assert.equal(isDeptBusy(all[1]), false); assert.equal(isDeptActive(all[1]), true); assert.ok(activeDepts(all).some((x) => x.id === "b")); assert.match(studioHeadHtml({ departments: all }), /Studio · 3 active · 1 blocked · 1 failed · 1 paused</);
     assert.match(beesHtml([], { now: 1, studio: { enabled: true, departments: [all[1]] } }), /<b>0<\/b> Active/);
   });
+  test("the Hive View footer names paused and failed rooms separately", () => {
+    const footer = macroHtml({ departments: [d("p", "paused"), d("f", "failed")] }).split("<footer")[1];
+    assert.doesNotMatch(footer, /2 idle/);
+    assert.match(footer, /2 Departments \(0 active · 1 paused · 1 failed · 0 idle\)/);
+  });
   test("the Hive View footer counts busy rooms, names blocked ones, and the Idle filter never holds one", () => {
-    assert.match(macroHtml({ departments: all }), /8 Departments \(3 active · 1 blocked · 4 idle\)/); assert.match(macroHtml({ departments: [all[0], all[7]] }), /2 Departments \(1 active · 1 idle\)/);
+    assert.match(macroHtml({ departments: all }), /8 Departments \(3 active · 1 blocked · 1 paused · 1 failed · 2 idle\)/); assert.match(macroHtml({ departments: [all[0], all[7]] }), /2 Departments \(1 active · 1 idle\)/);
     const more = [...all, d("i", "idle")]; assert.match(studioBarHtml({ sub: "hive", enabled: true, departments: more }), /Active \(4\)[^]*Idle \(5\)/); assert.doesNotMatch(macroHtml({ departments: more, filter: "idle" }), /data-room="b"/); assert.match(macroHtml({ departments: more, filter: "active" }), /data-room="b"/);
   });
   test("an open department says what is true", () => {

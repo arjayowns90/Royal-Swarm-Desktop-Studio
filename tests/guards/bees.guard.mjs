@@ -7,7 +7,7 @@ import { stripJsComments, verdict } from "./_scan.mjs";
 export const guardMeta = {
   id: "bees",
   mechanism: "Workers",
-  rules: ["bees:grouped-panel", "bees:queen-picture-limit", "bees:reader-reports", "bees:codex-web-switch", "bees:queen-session-ceiling", "bees:queen-read-limits", "bees:rotation-recap", "bees:busy-is-not-blocked"],
+  rules: ["bees:grouped-panel", "bees:queen-picture-limit", "bees:reader-reports", "bees:codex-web-switch", "bees:queen-session-ceiling", "bees:queen-read-limits", "bees:rotation-recap", "bees:queen-updates", "bees:busy-is-not-blocked"],
 };
 
 const ORCH = "server/orchestrator.mjs"; const PICS = "server/queen_pictures.mjs"; const WAVE = "server/wave_planner.mjs"; const RUN = "server/runners.mjs";
@@ -148,6 +148,27 @@ export async function run(ctx) {
   });
   out.push(verdict("bees:rotation-recap", ho));
 
+  // CTX-10
+  const updates = []; const notice = check(updates);
+  const runQueen = between(orch, "async runQueenUnlocked(opts)", "let pinnedModel");
+  notice(runQueen.includes("const handoff = Boolean(threadId) && this.handoffSinceQueen(threadId)") && runQueen.includes("cp.ok && threadId && !handoff") && runQueen.includes("let stored = continuity && !handoff"), "A handoff must bypass warm routing and session reuse");
+  notice(runQueen.includes("if (old) this.forgetSession(threadId, runner, old)") && (orch.match(/this\.reviewContextBuilder\(threadId, project, context,/g) || []).length === 2 && orch.includes("if (!resuming && !this.handoffSinceQueen(threadId))"), "No stale session or saved review context after a handoff");
+  notice(orch.includes("m.meta?.handoff === true") && orch.includes("/^\\*\\*Handoff/") && frame.includes("pending < messages.length - packed.included"), "Keep marked and text handoffs even outside the packed tail");
+  notice(orch.includes("let messages = this.store.getMessages(threadId);") && (orch.match(/messages: this\.store\.getMessages\(threadId\)/g) || []).length >= 2 && frame.includes("queenUpdateLines(notices, usage,") && orch.includes("1200 - Buffer.byteLength("), "Resumed chat and both reviews must carry bounded notices");
+  notice(orch.includes("studioFailureForQueen(q, routerState)") && (orch.match(/studioFailureForQueen\(m\.text, routerState\)/g) || []).length === 2 && orch.includes("!p.needsSignIn && !p.signedOut") && orch.includes("!looksLikeAuthError(text)"), "Check current login health on cards, updates and fresh history");
+  notice(between(orch, "function studioFailureForQueen(", "\n}").includes('if (!named.length && !LOGIN_ANSWER_RE.test(text.replace(/^\\s*Studio job failed:\\s*/i, ""))) return text;'), "Keep project errors unless the unnamed failure starts with a CLI login answer");
+  await selfTest(updates, ORCH, ({ buildQueenContext }) => {
+    const messages = [{ role: "system", text: "older" }, { role: "queen" }, { role: "system", text: "newer " + "界".repeat(800) }];
+    const delta = buildQueenContext({ resuming: true, messages });
+    notice(delta.includes("newer") && !delta.includes("older") && Buffer.byteLength(delta) <= 1200 && delta.isWellFormed(), "Only new notices fit the base delta");
+    for (const available of [true, false]) {
+      const routerState = { providers: { claude: { cli: "claude", available } } };
+      const prompt = buildQueenContext({ resuming: true, routerState, openQuestions: ["Studio job failed: Run claude auth login"] });
+      notice(prompt.includes("historical failure") === available, "A login card must reflect the named CLI's current state");
+    }
+  });
+  out.push(verdict("bees:queen-updates", updates));
+
   // WRK-36
   const rr = []; const rep = check(rr); const wave = code[WAVE];
   rep(/if \(circle\.has\(p\)\) \{[^]*?refusedReason:[^]*?\} else planned\[p\] = \{ \.\.\.planned\[p\], reportsFrom: targets \};/.test(wave), `${WAVE}: a circle must be refused, everything else gets its reports`);
@@ -183,6 +204,15 @@ export async function run(ctx) {
   busy(/const DEPT_BUSY = new Set\(\["planning", "working", "reviewing", "climb"\]\);/.test(panel) && /studioActive: hs \? busyDepts\(/.test(panel), `${PANEL}: only a department somebody works in counts as active`);
   const hive = ctx.text("web/studio_hive_view.js") || "";
   busy(/const act = all\.filter\(isDeptBusy\)\.length;/.test(hive) && /const act = list\.filter\(isDeptActive\)\.length;/.test(hive) && /filter === "idle" \? !isDeptActive\(d\)/.test(hive), "web/studio_hive_view.js: the footer counts busy rooms, and the filter never puts a blocked one under Idle");
+  busy(hive.includes("const idle = all.length - act - blocked - paused - failed;"), "web/studio_hive_view.js: blocked, paused and failed rooms must stay out of the idle count");
+  for (const status of ["blocked", "paused", "failed"]) {
+    const label = "${" + status + "} " + status;
+    busy(hive.includes(`${status} = count("${status}")`) && hive.includes(label), `web/studio_hive_view.js: name ${status} rooms when present`);
+  }
+  await selfTest(bc, "web/studio_hive_view.js", ({ macroHtml }) => {
+    const departments = ["paused", "failed"].map((status) => ({ id: status, name: status, status }));
+    busy(macroHtml({ departments }).includes("2 Departments (0 active · 1 paused · 1 failed · 0 idle)"), "web/studio_hive_view.js: paused and failed rooms need separate footer counts");
+  });
   busy(/busyDepts\(c\.departments\)\.length\} active/.test(code[APP]), `${APP}: the sidebar counts the same way`);
   busy(/if \(PAUSED_JOB\.includes\(job\.status\) && lead && OPEN_TASK\.includes\(lead\.status\)\) return "paused";/.test(ctx.text("server/studio.mjs") || ""), "server/studio.mjs: a department of a paused job says paused");
   await selfTest(bc, PANEL, (P) => {

@@ -1,5 +1,5 @@
 // v1.2.22 Proactive Sign-In Prompts for any installed CLI waiting on login.
-//  - pure: hasCliSignIn (env / file presence / telemetry only - never content), looksLikeAuthError, buildProviders flags;
+//  - pure: hasCliSignIn (presence, settings metadata and telemetry only), looksLikeAuthError, buildProviders flags;
 //  - pure: splitModelGroups (needsSignIn group), capability pickers, pickForTask, slash availability skip needsSignIn;
 //  - server: settings.mutedSignInClis, POST /api/setup/recheck, runtime auth failures, terminal exit re-check;
 //  - real headless Chrome: "Sign in needed" bar (even after the installer bar was dismissed), mute, footer button opens
@@ -55,14 +55,62 @@ describe("v1.2.22 unit: hasCliSignIn", () => {
     assert.equal(hasCliSignIn("qwen", { env: {}, home: HOME, exists: only(settings), readSettings: () => "{\"selectedAuthType\":\"qwen-oauth\"}" }), true, "settings.json with an auth type");
     assert.equal(hasCliSignIn("qwen", { env: { GH_TOKEN: "x" }, home: HOME, exists: only(path.join(HOME, ".codex", "auth.json")) }), false, "other CLIs' signals do not count");
   });
-  test("copilot: COPILOT_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN or its config / gh hosts files", () => {
+  test("copilot: all three token variables and Copilot's own hosts/apps files still count", () => {
     for (const k of ["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"]) assert.equal(hasCliSignIn("copilot", { env: { [k]: "x" }, home: HOME, exists: NONE }), true, k);
-    for (const f of [path.join(HOME, ".copilot", "config.json"), path.join(HOME, ".config", "github-copilot", "hosts.json"), path.join(HOME, ".config", "github-copilot", "apps.json"), path.join(HOME, ".config", "gh", "hosts.yml")]) {
+    for (const f of [path.join(HOME, ".config", "github-copilot", "hosts.json"), path.join(HOME, ".config", "github-copilot", "apps.json")]) {
       assert.equal(hasCliSignIn("copilot", { env: {}, home: HOME, platform: "linux", exists: only(f) }), true, f);
     }
   });
-  test("copilot on Windows: APPDATA 'GitHub CLI/hosts.yml', APPDATA 'GitHub Copilot/hosts.json', LOCALAPPDATA 'github-copilot/hosts.json'", () => {
-    const files = [path.join(WIN_ENV.APPDATA, "GitHub CLI", "hosts.yml"), path.join(WIN_ENV.APPDATA, "GitHub Copilot", "hosts.json"), path.join(WIN_ENV.LOCALAPPDATA, "github-copilot", "hosts.json")];
+  test("copilot: a plain GitHub CLI login belongs to gh alone", () => {
+    for (const f of [path.join(HOME, ".config", "gh", "hosts.yml"), path.join(WIN_ENV.APPDATA, "GitHub CLI", "hosts.yml")]) {
+      assert.equal(hasCliSignIn("copilot", { env: WIN_ENV, home: HOME, platform: "win32", exists: only(f) }), false, f);
+    }
+  });
+  const config = path.join(HOME, ".copilot", "config.json");
+  const copilot = (raw) => ({ env: {}, home: HOME, exists: only(config), readSettings: (file) => file === config ? raw : null });
+  test("copilot: install stub stays out of active Model Controls", () => {
+    const opts = copilot("// User settings belong in settings.json.");
+    assert.equal(hasCliSignIn("copilot", opts), false);
+    const { copilot: seat } = buildProviders({ ...opts, clis: CLIS(["copilot"]) });
+    assert.deepEqual([seat.needsSignIn, seat.available, seat.signedIn], [true, false, false]);
+    const groups = splitModelGroups([seat]);
+    assert.deepEqual(groups.needsSignIn, [seat]);
+    assert.deepEqual([...groups.quota, ...groups.unmetered], []);
+  });
+  test("copilot: require a top-level login record, even in JSONC", () => {
+    for (const raw of ["", "{}", "/* stub */", '{"logged_in_users":[]}', '{"last_logged_in_user":{}}', '{"last_logged_in_user":false}',
+      '{"logged_in_users":[null]}', '{"nested":{"logged_in_users":[{}]}}', '// "logged_in_users":[{}]\n{}',
+      '{"text":"\\"logged_in_users\\":[{}]"}', '{"logged_in_users":[{}]} broken', '{"logged_in_users":[{}]}' + " ".repeat(262144)]) {
+      assert.equal(hasCliSignIn("copilot", copilot(raw)), false);
+    }
+    assert.equal(hasCliSignIn("copilot", { ...copilot(""), readSettings: () => { throw new Error("denied"); } }), false);
+    assert.equal(hasCliSignIn("copilot", { ...copilot(""), readSettings: null }), false, "no disk fallback during tests");
+    for (const raw of ['{"logged_in_users":[{"host":"https://example.invalid"}]}',
+      '\uFEFF// settings\n{ /* login */ "last_logged_in_user": {"host":"https://example.invalid"}, }']) {
+      assert.equal(hasCliSignIn("copilot", copilot(raw)), true);
+      const opts = { ...copilot(raw), clis: CLIS(["copilot"]) };
+      assert.equal(buildProviders(opts).copilot.available, true);
+      assert.equal(buildProviders({ ...opts, authFailedClis: ["copilot"] }).copilot.needsSignIn, true);
+    }
+  });
+  test("copilot: loggedInUsers needs a login record", () => {
+    assert.equal(hasCliSignIn("copilot", copilot('{"loggedInUsers":[]}')), false);
+    assert.equal(hasCliSignIn("copilot", copilot('{"loggedInUsers":[{"login":"a"}]}')), true);
+  });
+  test("copilot: lastLoggedInUser needs a nonempty login record", () => {
+    assert.equal(hasCliSignIn("copilot", copilot('{"lastLoggedInUser":{}}')), false);
+    assert.equal(hasCliSignIn("copilot", copilot('{"lastLoggedInUser":{"login":"a"}}')), true);
+  });
+  test("copilot: the JSON decoder gets only the shape, with no account or credential values", (t) => {
+    const parse = JSON.parse;
+    const decoded = [];
+    t.mock.method(JSON, "parse", (text) => { decoded.push(text); return parse(text); });
+    const raw = '{"logged_in_users":[{"login":"sample-account","id":123456}],"token":"sample-credential"}';
+    assert.equal(hasCliSignIn("copilot", copilot(raw)), true);
+    assert.deepEqual(decoded, ['{"logged_in_users":[{"":"","":0}],"":""}']);
+  });
+  test("copilot on Windows: APPDATA 'GitHub Copilot/hosts.json', LOCALAPPDATA 'github-copilot/hosts.json'", () => {
+    const files = [path.join(WIN_ENV.APPDATA, "GitHub Copilot", "hosts.json"), path.join(WIN_ENV.LOCALAPPDATA, "github-copilot", "hosts.json")];
     for (const f of files) {
       assert.equal(hasCliSignIn("copilot", { env: WIN_ENV, home: HOME, platform: "win32", exists: only(f) }), true, f);
       assert.equal(hasCliSignIn("copilot", { env: WIN_ENV, home: HOME, platform: "linux", exists: only(f) }), false, `${f} only counts on Windows`);
@@ -100,7 +148,8 @@ describe("v1.2.22 unit: hasCliSignIn", () => {
     const seen = [];
     const r = hasCliSignIn("copilot", { env: WIN_ENV, home: HOME, platform: "win32", exists: (f) => { seen.push(f); return false; } });
     assert.equal(r, false); assert.equal(typeof r, "boolean");
-    assert.equal(seen.length, 7, "4 home paths + 3 Windows paths, existence checks only");
+    assert.equal(seen.length, 5, "3 home paths + 2 Windows paths, existence checks only");
+    assert.ok(seen.every((file) => !file.endsWith("hosts.yml")));
     assert.equal(hasCliSignIn("claude", { env: {}, home: HOME, platform: "win32", exists: () => { throw new Error("EACCES"); } }), false);
     assert.equal(hasCliSignIn("qwen", { env: {}, home: HOME, exists: () => "truthy-but-not-true" }), false, "only a strict true from exists() counts");
     for (const cli of SIGNIN_CLIS) assert.equal(typeof hasCliSignIn(cli, { env: { ...SIGNED, OPENAI_API_KEY: "sk-secret" }, home: HOME, exists: NONE }), "boolean", cli);
@@ -168,7 +217,7 @@ describe("v1.2.22 unit: buildProviders sign-in flags", () => {
     for (const p of Object.values(d.providers)) { assert.equal(typeof p.needsSignIn, "boolean"); assert.equal(typeof p.signedIn, "boolean"); }
     assert.match(read("server", "discovery.mjs"), /const providers = buildProviders\(\{ clis, local, localModel, env, platform, home, hasStoredKey: hasStoredKey === true, exists, telemetry, authFailedClis \}\);/);
     assert.match(read("server", "discovery.mjs"), /const signedIn = |signedIn = signedInFor\(cat\.cli\);/);
-    assert.match(read("server", "discovery.mjs"), /!failedSet\.has\(cli\) && hasCliSignIn\(cli, \{ env, home, platform, telemetry, exists \}\)/);
+    assert.match(read("server", "discovery.mjs"), /!failedSet\.has\(cli\) && hasCliSignIn\(cli, \{ env, home, platform, telemetry, exists, readSettings \}\)/);
   });
 });
 

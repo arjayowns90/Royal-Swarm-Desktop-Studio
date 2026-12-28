@@ -135,8 +135,12 @@ export function macroHtml({ departments = [], job = null, queen = {}, filter = "
   const all = bySort(departments);
   const shown = filterRooms(all, { filter, query });
   const g = hiveGeometry(all.length);
-  // v1.1.4 (BEE-02): like every other counter. A blocked room is neither active nor idle, so it is named on its own.
-  const act = all.filter(isDeptBusy).length; const stuck = all.filter((d) => isDeptActive(d) && !isDeptBusy(d)).length;
+  // BEE-02: count each room once. A working bee takes priority over the room's status.
+  const act = all.filter(isDeptBusy).length;
+  const count = (status) => all.filter((d) => d.status === status && !isDeptBusy(d)).length;
+  const blocked = count("blocked"), paused = count("paused"), failed = count("failed");
+  const idle = all.length - act - blocked - paused - failed;
+  const summary = [`${act} active`, blocked && `${blocked} blocked`, paused && `${paused} paused`, failed && `${failed} failed`, `${idle} idle`].filter(Boolean).join(" · ");
   const left = (w) => ((g.width - w) / 2).toFixed(1);
   const seal = job?.waxSeal || { status: "idle" };
   const phase = jobPhase(job);
@@ -147,7 +151,7 @@ export function macroHtml({ departments = [], job = null, queen = {}, filter = "
     + `<div class="hs-queen${queen.working ? " on" : ""}" style="left:${left(236)}px;top:${g.cap + 42}px;--bc:${esc(queen.color || "var(--accent)")}" data-queen-chamber><b>👑 Queen's Chamber</b><span>${esc(queen.label || "Queen Bee")} · ${queen.working ? "Reviewing" : "Standby"}</span></div>`
     + `<div class="hs-grid" data-hive-grid data-cols="${g.cols}" style="left:${left(g.gridW)}px;top:${g.gridTop}px;width:${g.gridW}px;min-height:${g.gridH}px;grid-template-columns:${all.length && shown.length ? `repeat(${g.cols}, ${g.rw}px)` : "minmax(0, 1fr)"};grid-auto-rows:${all.length && shown.length ? `${g.rh}px` : "auto"};gap:${g.gap}px">${rooms}</div>`
     + `<button type="button" class="hs-seal hs-seal-${esc(seal.status || "idle")}" style="left:${left(236)}px;top:${g.sealTop}px" data-wax-seal${phase === "none" || phase === "closed" || job?.readOnlyJob || seal.status === "running" ? " disabled" : ""} data-tip="${phase === "none" || phase === "closed" ? "Runs build, tests and guards once a Studio job has work to certify" : "Run build, tests and guards on this job's work"}"><b>🍯 Wax Seal</b><span>${esc(waxSealText(seal))}</span></button>`
-    + `</div></div><footer class="hs-foot"><span>${plural(all.length, "Department")} (${act} active · ${stuck ? `${stuck} blocked · ` : ""}${all.length - act - stuck} idle)${all.length ? " · Click any room to enter" : ""}</span><span class="hs-bar-sp"></span>${run}${job?.id ? `<span>${launchesText(job)} launches used</span>` : ""}<span class="hs-zoom" role="group" aria-label="Zoom"><span data-hs-zoom-label>Zoom ${int(zoomPct)}%</span><button type="button" data-hs-zoom="-" aria-label="Zoom out">−</button><button type="button" data-hs-zoom="+" aria-label="Zoom in">+</button><button type="button" data-hs-zoom="fit">Fit</button></span></footer></div>`;
+    + `</div></div><footer class="hs-foot"><span>${plural(all.length, "Department")} (${summary})${all.length ? " · Click any room to enter" : ""}</span><span class="hs-bar-sp"></span>${run}${job?.id ? `<span>${launchesText(job)} launches used</span>` : ""}<span class="hs-zoom" role="group" aria-label="Zoom"><span data-hs-zoom-label>Zoom ${int(zoomPct)}%</span><button type="button" data-hs-zoom="-" aria-label="Zoom out">−</button><button type="button" data-hs-zoom="+" aria-label="Zoom in">+</button><button type="button" data-hs-zoom="fit">Fit</button></span></footer></div>`;
 }
 
 // ==== Inside a room — Lead, bees, waiting tasks and the inspectors ====
