@@ -1,6 +1,7 @@
 """Build the light masks of the start-up splash from web/assets/splash_hive.png (the plate is only read, never written).
 
 Usage:  python scripts/make_splash_masks.py [--check <dir>]     --check also writes overlays on the plate, to judge by eye
+        python scripts/make_splash_masks.py --verify            writes nothing: do the saved masks still fit the plate?
 
 The splash lightning burns INSIDE the hive (docs/DESIGN_RULES.md ART-01), so web/splash.js needs to know where the art is
 open and what stands in front. All three masks have the size of the plate; only their alpha counts (the colour is white):
@@ -135,9 +136,24 @@ def build(plate):
     return {"openings": openings, "crown": crown_soft, "edges": edges}, below
 
 
-def save(name, a):
+def levels(a):
     v = (a.clip(0, 1) * 255).round().astype(np.uint8)
     v[v < 3] = 0
+    return v
+
+
+def verify(masks):
+    ok = True
+    for name, a in masks.items():
+        saved = np.asarray(Image.open(os.path.join(ASSETS, f"splash_hive_{name}.png")).convert("RGBA"))[..., 3]
+        off = int((saved != levels(a)).sum())
+        print(f"splash_hive_{name}.png:", "fits the plate" if not off else f"{off} pixels differ")
+        ok = ok and not off
+    return ok
+
+
+def save(name, a):
+    v = levels(a)
     white = np.where(v[..., None] > 0, 255, 0).astype(np.uint8).repeat(3, axis=2)
     path = os.path.join(ASSETS, f"splash_hive_{name}.png")
     Image.fromarray(np.dstack([white, v]), "RGBA").save(path, optimize=True)
@@ -148,6 +164,8 @@ def main():
     plate = Image.open(os.path.join(ASSETS, "splash_hive.png")).convert("RGBA")
     assert plate.size == (W, H), plate.size
     masks, _ = build(plate)
+    if "--verify" in sys.argv:
+        sys.exit(0 if verify(masks) else "The masks do not fit the plate: run this script without --verify.")
     for name, a in masks.items():
         save(name, a)
     if "--check" in sys.argv:

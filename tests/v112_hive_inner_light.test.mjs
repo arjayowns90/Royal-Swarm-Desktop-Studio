@@ -1,5 +1,5 @@
 // ART-01: the start-up lightning burns INSIDE the hive. It is seen only through the 26 holes and the 8 gaps between the
-// slabs, and the crown always stands in front of it.
+// slabs, and the crown always stands in front of it. Only a few thin bolts jump outside, never across the band of the crown.
 //   node --test tests/v112_hive_inner_light.test.mjs
 // Part 1 reads the three mask pictures. Part 2 runs the real drawing code of web/splash.js on recording canvases that
 // remember what was painted where, and then breaks that code on purpose to prove that every bypass is noticed.
@@ -20,7 +20,8 @@ const between = (s, a, b) => {
   return s.slice(i, j);
 };
 const table = (name) => JSON.parse(new RegExp(`const ${name} = (\\[[\\s\\S]*?\\]);\\n`).exec(JS)[1].replace(/\/\/[^\n]*/g, "").replace(/,\s*\]/g, "]"));
-const HOLES = table("HOLES"), SEAM_HEX = table("SEAM_HEX"), CROWN_WELLS = table("CROWN_WELLS");
+const HOLES = table("HOLES"), SEAM_HEX = table("SEAM_HEX"), CROWN_WELLS = table("CROWN_WELLS"), CROWN_TIPS = table("CROWN_TIPS"), CROWN_LANES = table("CROWN_LANES"), CROWN_BAND = table("CROWN_BAND");
+const inside = ([x, y], poly) => poly.reduce((hit, [ax, ay], i) => { const [bx, by] = poly.at(i - 1); return (ay > y) !== (by > y) && x < ((bx - ax) * (y - ay)) / (by - ay) + ax ? !hit : hit; }, false);
 
 /** Alpha of an 8-bit PNG with an alpha channel (grey + alpha or RGBA, not interlaced), without any dependency. */
 function alphaOf(buf) {
@@ -100,6 +101,23 @@ describe("the masks fit the hive picture", () => {
     for (let y = 0; y < plate.h; y += 2) for (let x = 0; x < plate.w; x += 2) if (crown.at(x, y) > 250) assert.equal(openings.at(x, y), 0, `${x},${y}: no opening on the crown`);
     for (let x = 0; x < 480; x += 10) for (let y = 0; y < plate.h; y += 10) assert.equal(crown.at(x, y), 0, "only the crown is in the crown mask");
   });
+
+  test("every tip a bolt may land on is the top of a point of the crown: metal right below it, air above it", () => {
+    assert.equal(CROWN_TIPS.length, 5);
+    for (const [x, y] of CROWN_TIPS.map(([x, y]) => [x * plate.w, y * plate.h])) {
+      assert.ok(Math.max(...[1, 2, 3, 4].map((d) => crown.at(x, y + d))) >= 200, `metal below ${x.toFixed(0)},${y.toFixed(0)}`);
+      for (const d of [5, 8, 12]) assert.equal(crown.at(x, y - d), 0, `air above ${x.toFixed(0)},${y.toFixed(0)}`);
+    }
+  });
+
+  test("the front clip covers every part of the lower rim where the crown mask lets light through, and all lower rubies", () => {
+    let soft = 0;
+    for (let x = 516; x < 649; x++) {
+      let low = 170; while (low > 90 && crown.at(x, low) < 90) low--; // the lower edge of the crown in this column
+      for (let y = low - 5; y <= low; y++) { if (crown.at(x, y) > 235) continue; soft++; assert.ok(inside([x, y], CROWN_BAND), `${x},${y} is under the clip`); }
+    }
+    assert.ok(soft > 300, `${soft} soft rim pixels`);
+  });
 });
 
 // ---------------------------------------------------------------- the real drawing code on canvases that remember
@@ -127,7 +145,8 @@ function flaws(code, { masksLoad = true, frames = 90, use = null } = {}) {
       },
       stroke() { this.paint("stroke"); }, fill(p) { this.paint("fill", p?.wells); }, fillRect() { this.paint("fillRect"); },
       clearRect() { this.bare = this.onCrown = false; },
-      save() { this.saved.push(this.clipped); }, restore() { this.clipped = this.saved.pop(); }, clip() { this.clipped = 1; },
+      save() { this.saved.push(this.clipped); }, restore() { this.clipped = this.saved.pop(); },
+      clip(p, rule) { this.clipped = 1; if (p?.air && rule !== "evenodd") found.add("the clip around the crown band is inside out"); },
       drawImage(src) {
         const op = this.globalCompositeOperation, from = src.owner;
         if (op === "destination-in") { if (src.mask === "openings" || from?.mask === "openings") this.bare = false; return; }
@@ -166,20 +185,26 @@ function flaws(code, { masksLoad = true, frames = 90, use = null } = {}) {
     ${GEOMETRY}
     ${code}
     layout();
-    if (crownWells) crownWells.wells = true;
-    globalThis.api = { sparks, sparkHole, moveSparks, drawSparks, out, hive, drawLight, updateBursts, fireBurst, bursts, get live() { return flashLevel >= 0.02; }, get ready() { return lightReady; } };`, sb);
+    if (crownWells) { crownWells.wells = frontAir.air = true; for (const d of tipDiscs) d.wells = true; }
+    globalThis.api = { sparks, sparkHole, moveSparks, drawSparks, out, hive, drawLight, updateBursts, fireBurst, bursts, outerBolts, tipHop, CROWN_LANES, get live() { return flashLevel >= 0.02; }, get ready() { return lightReady; } };`, sb);
   if (use) return use(sb.api);
   const buffers = made;
-  let live = 0;
+  let live = 0, struck = 0;
   for (let f = 0; f < frames; f++) {
-    if (f % 12 === 0) { sb.api.bursts.length = 0; sb.api.fireBurst(8); sb.api.bursts[0].cable ??= { j: 0, x: 0.49, y: 0.6 }; } // a low hole, always with a cable snap
+    if (f % 12 === 0) { // by turns a low hole, always with a cable snap, and a hole of each crown lane, always with a strike on the crown
+      const turn = (f / 12) % 3, [, via, tips] = sb.api.CROWN_LANES[turn === 1 ? 0 : 1];
+      sb.api.bursts.length = 0; sb.api.fireBurst([8, 9, 19][turn]);
+      if (turn) sb.api.bursts[0].crown = { j: 0, via, tips }; else sb.api.bursts[0].cable ??= { j: 0, x: 0.49, y: 0.6 };
+    }
     sb.api.updateBursts(1 / 60);
     for (const g of [el, fx]) { g.globalCompositeOperation = "source-over"; g.onCrown = g.bare = false; }
     sb.api.drawLight(f / 60, 0.5, 1 / 60);
     if (fx.onCrown) found.add("gold light on the crown");
+    if (fx.bare) found.add("a crisp bolt added to the gold light, not cut to the openings");
     if (sb.api.live) live++;
+    struck += sb.api.bursts[0]?.tips.length ? 1 : 0;
   }
-  return { found: [...found], shown: seen.shown, live, ready: sb.api.ready, grew: made - buffers, masks: images.map((i) => i.mask) };
+  return { found: [...found], shown: seen.shown, live, struck, ready: sb.api.ready, grew: made - buffers, masks: images.map((i) => i.mask) };
 }
 /** The drawing code with one piece changed; the piece must really be there. */
 const broken = (from, to = "") => { assert.ok(DRAWING.includes(from), `splash.js still has: ${from}`); return DRAWING.replace(from, to); };
@@ -190,6 +215,7 @@ describe("every electric drawing goes through the masks", () => {
     assert.deepEqual(r.found, []);
     assert.deepEqual(r.masks, ["openings", "crown", "edges"]);
     assert.ok(r.live > 30 && r.shown >= r.live, `${r.live} live frames, ${r.shown} pictures`);
+    assert.ok(r.struck > 5, `${r.struck} frames with a bolt on the crown`);
     assert.equal(r.grew, 0, "buffers are made once and reused");
   });
 
@@ -209,7 +235,6 @@ describe("every electric drawing goes through the masks", () => {
   });
 
   test("the blue shine inside the crown stays off its rubies", () => {
-    const inside = ([x, y], poly) => poly.reduce((hit, [ax, ay], i) => { const [bx, by] = poly.at(i - 1); return (ay > y) !== (by > y) && x < ((bx - ax) * (y - ay)) / (by - ay) + ax ? !hit : hit; }, false);
     const rubies = [...between(JS, "const CROWN_SPOTS = [", "];").matchAll(/\[([\d.]+), ([\d.]+), [^\]]*"ruby"[^\]]*\]/g)].map((m) => [m[1] * plate.w, m[2] * plate.h]);
     assert.ok(rubies.length >= 3, `${rubies.length} rubies`);
     for (const r of rubies) for (const poly of CROWN_WELLS) assert.ok(!inside(r, poly), `ruby ${r.map(Math.round)}`);
@@ -221,10 +246,50 @@ describe("every electric drawing goes through the masks", () => {
     ["sparks are painted after the crown was cut out", () => broken("cutAway(out, crownCut);", "cutAway(out, crownCut); drawSparks(); drawCableSnaps();"), /light on the crown/],
     ["a bolt is drawn straight onto the canvas", () => broken("drawBolt(ink, arc, AL)", "drawBolt(el, arc, AL)"), /straight onto/],
     ["a bolt is drawn on top of the slabs", () => broken("drawBolt(ink, arc, AL)", "drawBolt(out, arc, AL)"), /openings/],
-    ["the glow through the honey is a crisp line", () => broken("out.filter = `blur("+"${(9 * hive.s * dpr).toFixed(1)}px)`;"), /openings/],
+    ["the glow through the honey is a crisp line", () => broken("rim.filter = `blur("+"${(9 * hive.s * dpr).toFixed(1)}px)`;"), /openings/],
+    ["the bolts outside are not held off the crown band", () => broken("out.clip(frontAir, \"evenodd\");\n  out.lineJoin", "out.lineJoin"), /openings/],
+    ["the clip around the crown band is inside out", () => broken("out.clip(frontAir, \"evenodd\");\n  out.lineJoin", "out.clip(frontAir);\n  out.lineJoin"), /inside out/],
+    ["a bolt is drawn on the crown after it was cut out", () => broken("mirrorInCrown(); drawTipFlares(); }", "mirrorInCrown(); drawTipFlares(); drawFront(); }"), /light on the crown/],
     ["the cable snap is not held behind the hive", () => broken("out.clip(underHive);"), /openings/],
     ["the gold light lies on the crown", () => broken("if (lightReady) cutCrownFrom(fx);"), /gold light/],
   ]) test(`a bypass is noticed: ${name}`, () => assert.match(flaws(code()).found.join(), flaw));
+});
+
+describe("bolts outside the hive go around the crown, never across it", () => {
+  const TIPS = CROWN_TIPS.map(([x, y]) => [x * plate.w, y * plate.h]);
+  /** Plate pixels of crown metal under a bolt at its full width, farther than 9 px from the tips it may touch. */
+  const onMetal = (arc, tips, hive) => {
+    let n = 0;
+    for (const [pts, half] of [[arc.main, 2.3], ...arc.branches.map((b) => [b, 1.3])]) for (let i = 1; i < pts.length; i++) {
+      const [x0, y0] = pts[i - 1], [x1, y1] = pts[i], l = Math.hypot(x1 - x0, y1 - y0) || 1;
+      for (let d = 0; d <= l; d += 0.5) for (const o of [-half, 0, half]) {
+        const x = (x0 + ((x1 - x0) * d - (y1 - y0) * o) / l - hive.x) / hive.s, y = (y0 + ((y1 - y0) * d + (x1 - x0) * o) / l - hive.y) / hive.s;
+        if (y > 0 && crown.at(x, y) > 128 && tips.every((t) => Math.hypot(TIPS[t][0] - x, TIPS[t][1] - y) > 9)) n++;
+      }
+    }
+    return n;
+  };
+
+  test("500 rolls of every lane hole and every hop: exact ends, no metal but the struck tips, never through the band", () => flaws(DRAWING, { use: (api) => {
+    let hits = 0, rolls = 0;
+    const plateXY = ([x, y]) => [(x - api.hive.x) / api.hive.s, (y - api.hive.y) / api.hive.s];
+    const check = (arc, tips) => {
+      rolls++; hits += onMetal(arc, tips, api.hive) ? 1 : 0;
+      for (const p of [arc.main, ...arc.branches].flat()) assert.ok(!inside(plateXY(p), CROWN_BAND), "off the band");
+      assert.ok(Math.hypot(...plateXY(arc.main.at(-1)).map((v, i) => v - TIPS[tips.at(-1)][i])) < 0.5, "lands exactly on its tip");
+    };
+    for (const [holes, via, tips] of CROWN_LANES) {
+      for (const h of holes) for (let k = 0; k < 500; k++) {
+        const b = { front: [], holes: [h], at: [0], t: 0, wave: [{ end: 1 }, { end: 1 }, { end: 2 }], flips: 0, crown: { j: 0, via, tips } };
+        api.outerBolts(b);
+        assert.equal(b.outer.length, 1); assert.deepEqual([...b.tips], [tips[0]], "the outermost tip first");
+        check(b.outer[0], [tips[0]]);
+      }
+      for (const k of [0, 1]) for (let n = 0; n < 500; n++) check(api.tipHop(tips[k], tips[k + 1]), [tips[k], tips[k + 1]]);
+    }
+    assert.equal(rolls, 5 * 500 + 4 * 500);
+    assert.ok(hits <= rolls / 500, `${hits} of ${rolls} bolts touch metal`); // they would only pass behind it
+  } }));
 });
 
 describe("sparks are embers spat out of the openings, never pins stuck on a slab", () => {

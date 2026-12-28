@@ -818,6 +818,10 @@ describe("v1.2.7 splash: stepped-hex V6-floor hero plate (splash_hive.png)", () 
     for (const [x, y] of [[481, 540], [478, 560], [476, 628]]) { const p = png.px(x, y); assert.equal(p[3], 255); assert.ok(Math.max(p[0], p[1], p[2]) < 90, "dark cable"); }
     const tile = png.px(262, 640); assert.equal(tile[3], 255); assert.ok(tile[0] > 200, "white / warm porcelain tile");
   });
+  test("v1.1.1: the back end of the carpet runs to a point behind the cables, with see-through corners and no gap in it", () => {
+    for (const [x, y] of [[400, 552], [594, 552], [420, 546], [575, 546]]) assert.equal(png.px(x, y)[3], 0, `${x},${y}: the old square corner is gone`);
+    for (const [x, y] of [[450, 548], [540, 545], [514, 546], [469, 548]]) { const p = png.px(x, y); assert.ok(p[3] === 255 && p[0] > p[2] + 20, `${x},${y}: red carpet`); }
+  });
   test("every measured hole, spout, pool and floor-polygon point is normalized and lands on the art", () => {
     const js = read("web", "splash.js");
     assert.match(js, /const IMG_W = 998, IMG_H = 919;/);
@@ -855,7 +859,7 @@ describe("v1.2.7 dynamic splash page (web/splash.html + web/splash.js)", () => {
     for (const re of [/const HONEY_G = \d+;/, /function drawDrop\(/, /phase === "form"/, /phase === "fall"/, /d\.thread/, /ripples\.push\(/, /ctx\.ellipse\(px, py, rr, rr \* 0\.36/, /rgba\(255,255,255,\.92\)/]) assert.match(js, re);
   });
   test("live specular golden floor-tile reflection clipped to the irregular tile floor, breathing with the pulse and flaring with every burst", () => {
-    for (const re of [/function buildFloorMask\(/, /function buildReflection\(/, /function drawFloorReflection\(sec, pulse, flash, liveBursts\)/, /fl\.globalCompositeOperation = "destination-in";\s*fl\.drawImage\(floorMask/, /\(0\.26 \+ 0\.16 \* pulse\) \* \(1 - 0\.75 \* flash\)/, /tile-highlight glints/, /drawFloorReflection\(sec, pulse, flashLevel, bursts\)/]) assert.match(js, re);
+    for (const re of [/function buildFloorMask\(/, /function buildReflection\(/, /function drawFloorReflection\(sec, pulse, flash, liveBursts\)/, /fl\.globalCompositeOperation = "destination-in";\s*fl\.drawImage\(floorMask/, /clamp\(0\.26 \+ 0\.16 \* pulse, 0, 0\.92\)/, /tile-highlight glints/, /drawFloorReflection\(sec, pulse, flashLevel, bursts\)/]) assert.match(js, re);
   });
   test("fast pixel bees on / off every edge with subtle trails + close camera flybys", () => {
     assert.match(js, /this\.dur = clamp\(len \/ \(rand\(180, 360\) \* travelScale\(\)\)/); /* v1.2.17: scaled to the full-monitor splash */ assert.match(js, /class Zoomer/); assert.match(js, /const maxLen = 38 \+ 20 \* b\.depth/);

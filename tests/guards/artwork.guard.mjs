@@ -1,9 +1,10 @@
-// Mechanism: Artwork Effects — light that comes from inside a picture is laid behind its front parts (docs/DESIGN_RULES.md ART-01).
+// Mechanism: Artwork Effects — light that comes from inside a picture is laid behind its front parts (docs/DESIGN_RULES.md ART-01),
+// and a flash only adds light to it (ART-02).
 // Text checks only; what is really painted where is checked in tests/v112_hive_inner_light.test.mjs.
 import { blockAfter, matchParen, stripJsComments, verdict } from "./_scan.mjs";
 
-const RULE = "artwork:inside-light-behind-front";
-export const guardMeta = { id: "artwork", mechanism: "Artwork Effects", rules: [RULE] };
+const RULE = "artwork:inside-light-behind-front"; const ADDS = "artwork:flash-only-adds-light";
+export const guardMeta = { id: "artwork", mechanism: "Artwork Effects", rules: [RULE, ADDS] };
 
 const SPLASH = "web/splash.js"; const PAGE = "web/splash.html";
 /** Every text stands in `src`, in this order. */
@@ -20,16 +21,28 @@ export async function run(ctx) {
   const uses = [...drawing.matchAll(/(?<![\w.$-])el(?![\w-])(?:\.\w+)?/g)].map((m) => m[0]).sort().join(" ");
   need(uses === "el el el.drawImage el.globalCompositeOperation", `${SPLASH}: only one el.drawImage() may reach #elec-canvas; paint into \`ink\` or \`out\` instead (found: ${uses || "nothing"})`);
   const electric = body(js, "function drawElectric(");
-  need(inOrder(electric, "if (!lightReady", "return;", "drawInside(", "cutTo(ink, openCut)", "spillLight(", "lay(out, ink)", "drawCableSnaps()", "drawSparks()", "cutAway(out, crownCut)", "el.drawImage(out.canvas"),
+  need(inOrder(electric, "if (!lightReady", "return;", "drawInside(", "cutTo(ink, openCut)", "spillLight(", "lay(out, ink)", "drawCableSnaps()", "drawFront()", "drawSparks()", "cutAway(out, crownCut)", "el.drawImage(out.canvas"),
     `${SPLASH}: drawElectric() must wait for the masks, cut the inside to the openings, and take the crown out last`);
-  need(/^\s*if \(flashLevel >= 0\.02\) mirrorInCrown\(\);\s*$/.test(electric.slice(electric.indexOf("cutAway(out, crownCut);") + 24, electric.indexOf("el.drawImage("))), `${SPLASH}: nothing but the shine on the crown's inner wall may be painted after the crown was cut out`);
+  need(/^\s*if \(flashLevel >= 0\.02\) \{ mirrorInCrown\(\); drawTipFlares\(\); \}\s*$/.test(electric.slice(electric.indexOf("cutAway(out, crownCut);") + 24, electric.indexOf("el.drawImage("))), `${SPLASH}: nothing but the shine on the crown's inner wall and the glow on its tips may be painted after the crown was cut out`);
+  const front = body(js, "function drawFront("); need(inOrder(front, 'out.clip(frontAir, "evenodd")', "drawBolt(out, ", "out.restore()") && /frontAir = platePath\(\[[^\n]*CROWN_BAND\]\)/.test(js), `${SPLASH}: bolts outside the hive are drawn under the clip that keeps them off the crown band`);
+  const flares = body(js, "function drawTipFlares("); need(flares.includes("out.fill(tipDiscs[i])") && !/\.(?:stroke|arc|fillRect|lineTo)\(|drawBolt|strokePts|glow\(/.test(flares) && (flares.match(/\.fill\(/g) || []).length === 1, `${SPLASH}: on the crown a bolt may only leave a glow inside the fixed tipDiscs, never a line`);
   need(/const cutTo = \(g, mask\) => lay\(g, mask, 1, "destination-in"\);/.test(js) && /const cutAway = \(g, mask\) => lay\(g, mask, 1, "destination-out"\);/.test(js), `${SPLASH}: cutTo() keeps only what the mask covers, cutAway() removes it`);
   const inside = body(js, "function drawInside("); need(inside && !/\b(?:out|fx)\b/.test(inside), `${SPLASH}: drawInside() paints into \`ink\` only`);
+  need(/keepLit\(ink\);\s*drawWalls\(/.test(inside) && body(js, "function drawWalls(").includes('lay(ink, wallCut, 0.94 * flash, "source-atop")'), `${SPLASH}: holes that do not burn keep their gold, and the walls lie on the light only`);
   need(/drawWalls\(lx, ly, flashLevel\);\s*\}?\s*$/.test(inside), `${SPLASH}: the inner walls of the openings are laid in front of the light last, or the holes look like flat stickers`);
   const embers = body(js, "function drawSparks("); need(embers && !/\.(?:arc|stroke)\(/.test(embers) && body(js, "function sparkHole(").includes("wait += rand(...SPARK_STAGGER);"), `${SPLASH}: sparks are tapered slivers that leave one after the other, never pins with a round head`);
   need(body(js, "function drawCableSnaps(").includes("out.clip(underHive)"), `${SPLASH}: the cable snap comes out from under the hive, never over its slabs`);
   need(/!masks\.every\(\(m\) => m\.complete && m\.naturalWidth\)\) return;/.test(body(js, "function sizeLight(")), `${SPLASH}: without all masks there is no lightning, never an unmasked bolt`);
-  need(inOrder(body(js, "function drawLight("), "if (lightReady) cutCrownFrom(fx);", "drawElectric(dt);"), `${SPLASH}: the gold light is cut out of the crown too`);
+  const light = body(js, "function drawLight("); need(inOrder(light, "drawElectric(dt);", "if (lightReady) cutCrownFrom(fx);"), `${SPLASH}: the gold light is cut out of the crown too`);
   need(/\.flashbloom \{[^}]*splash_hive_crown\.png[^}]*mask-composite: exclude;[^}]*\}/.test(page), `${PAGE}: the .flashbloom wash needs the crown mask`);
-  return [verdict(RULE, out)];
+
+  // ART-02: a strike adds light and takes none away.
+  const dim = []; const add = (ok, message) => { if (!ok) dim.push(message); };
+  add(!page.includes("--duck") && !/filter:[^;]*opacity\(/.test(page), `${PAGE}: the warm glow is not dimmed by a flash`);
+  add(!/\bduck\b|\bSLAB_DIM\b|\bbodyCut\b|\bdusk\(|\bnight\(/.test(js), `${SPLASH}: no dimmer, no shadow over the slabs and no dark room in a hole`);
+  for (const f of ["function drawLight(", "function drawFloorReflection(", "function drawCrown("]) add(body(js, f) && !/1 - (?:[\d.]+ \* )?flash/.test(body(js, f)), `${SPLASH}: ${f.slice(9, -1)}() keeps the gold as strong during a flash as before it`);
+  const spill = body(js, "function spillLight("); add(spill && !/\bout\b/.test(spill), `${SPLASH}: spillLight() never lays light over the honey on \`out\`; it is added on #fx-canvas`);
+  const adds = body(js, "function addSpill("); add((adds.match(/lay\(g, (?:mist|rim), SPILL_GAIN, "lighter"\);/g) || []).length === 2 && /if \(!lightReady \|\| flashLevel < 0\.02\) return;/.test(adds), `${SPLASH}: addSpill() only adds ("lighter"), and only while a strike is live`);
+  add(inOrder(light, "drawElectric(dt);", "addSpill(fx);", "if (lightReady) cutCrownFrom(fx);"), `${SPLASH}: the light on the honey is added to #fx-canvas before the crown is cut out of it`);
+  return [verdict(RULE, out), verdict(ADDS, dim)];
 }
