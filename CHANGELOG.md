@@ -2,6 +2,17 @@
 
 All notable changes to Royal-Swarm Desktop Studio (RSDS). Build files are on the GitHub releases page.
 
+## v1.1.6
+
+**Studio job review questions, full Lead reports, shared folder ownership, contract false-alarm fixes, honest Proof Seals & >100 MB Git protection**
+
+- **Queen review choice cards always appear:** Studio job reviews now deliver Queen Bee's clickable choice cards right after the job ends (for ready, read-only, and failed jobs), pause automatic rework whenever Queen is waiting on your answer, and preserve choice cards on early failure reviews.
+- **No more silent 4,000-character Lead report cuts:** raises Lead-to-Queen report summaries to 48,000 characters with explicit cut markers, budgets the complete Queen review prompt (instructions, notes, and department reports) strictly in UTF-8 bytes per runner, reads cross-department shared-request worker replies from the right department chat, lists every failed department on job failure, and persists dropped-work notices across restarts.
+- **Shared folder grants & clearer cross-department requests:** uses one shared folder-grant matcher across Studio and batch audits so folder grants match descendant files while never crossing into another department's owned folders, clarifies that shared file requests execute in the owning department rather than granting verbal write permission, and stops zero-edit routed requests after one launch.
+- **Production Contract false-alarm fixes & narrow exact-file exceptions:** limits generic words like `"FOOD"`, `"ITEM"`, and `"SPRITE"` to non-comment text-drawing lines, skips test files for text-only detectors, compares findings against each job's starting state by line content so pre-existing fallback code never blocks unrelated edits while newly introduced stand-ins and Checkpointed leftovers are always caught, preserves unresolved blocking debts past cap limits, adds nested engine-root HUD folders to new contract proposals, and adds an `"Allow These Exact Files"` button (1-40 exact files only, last button so hotkey `1` never triggers it) that revokes itself automatically if no worker launches.
+- **Honest Proof Seals & incomplete-job Merge safety:** stops stamping `"proven"` on jobs with unfinished, blocked, or failed departments/tasks, shows a red `"Not complete"` chip and warning list on partial job cards, and asks for explicit confirmation before merging incomplete work while leaving waiting pictures and Keep-branch untouched.
+- **Protects Git from files over 100 MiB:** locks non-LFS files over GitHub's 100 MiB limit on the unsaved-files card, keeps 50-100 MiB files out of Select All (and clears automatic ticks if a small file grows over 50 MiB across Check Again), and checks all newly introduced Git objects before worktree integration and merge.
+
 ## v1.1.5
 
 **Queen handoff continuity, Copilot sign-in accuracy & Hive View footer fixes**

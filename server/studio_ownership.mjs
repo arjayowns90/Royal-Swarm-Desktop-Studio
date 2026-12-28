@@ -192,6 +192,29 @@ export function effectiveAuditChanges(changedFiles, deptId, config = {}, opts = 
   return { ok: violations.length === 0, allowed, violations };
 }
 
+// ------------------------------------------------------------------------------------------------ granted shared files
+/**
+ * v1.1.6 (HST-32): the only judge of "may this bee write a file that its department does not own?". violation = one entry of
+ * effectiveAuditChanges(). True only for a file no department owns, or one behind a Queen-only path, that is the granted path or lies
+ * inside the granted folder. A folder grant never opens a folder another department owns inside it, nor one two departments fight over,
+ * and a grant with a wildcard, "..", or the whole project opens nothing.
+ */
+export function coveredByGrant(violation, grants, opts = {}) {
+  if (!violation || violation.deptId || !["shared", "unowned"].includes(violation.reason)) return false;
+  const file = normalizeRel(violation.path);
+  if (!file.ok) return false;
+  const fold = foldOf(opts);
+  return (Array.isArray(grants) ? grants : []).some((g) => { const n = normalizeDeptPath(g); return n.ok && isInside(fold(file.path), fold(n.path)); });
+}
+/** The department folders that lie inside a folder: [{ path, deptIds }]. A bee with a grant for that folder is told to stay out of them. */
+export function ownedInside(folder, config = {}, opts = {}) {
+  const n = normalizeDeptPath(folder);
+  if (!n.ok) return [];
+  const ix = buildIndex(config, opts);
+  const top = ix.fold(n.path);
+  return [...ix.owned].filter(([k]) => k !== top && isInside(k, top)).map(([, e]) => ({ path: e.path, deptIds: [...e.deptIds] }));
+}
+
 // ------------------------------------------------------------------------------------------------ files to leave alone
 const cleanFence = (list, opts) => {
   const fold = foldOf(opts);

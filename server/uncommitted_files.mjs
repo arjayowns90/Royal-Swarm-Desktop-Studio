@@ -16,6 +16,9 @@ export const FILE_CHOICES = Object.freeze(["save", "folder", "without", "cancel"
 export const FILES_CODE = "uncommitted_files";
 /** Files above this size start unticked. */
 export const BIG_FILE_BYTES = 50 * 1024 * 1024;
+/** v1.1.6 (HST-34): GitHub refuses a push with a larger file anywhere in its history, so the app never saves or merges one. Git LFS files are small in Git itself. */
+export const GITHUB_MAX_FILE_BYTES = 100 * 1024 * 1024;
+export const TOO_LARGE_CODE = "file_too_large";
 /** More files than this are not offered for saving: that is a project without a .gitignore, not a few forgotten files. */
 export const MAX_CHECK_FILES = 2000;
 export const FILE_ANSWER_WAIT_MS = 30 * 60_000;
@@ -181,6 +184,45 @@ function blobWithSecret(root, entries) {
   });
 }
 
+// ==== HST-34: files GitHub refuses ====
+/** The answer of "git cat-file --batch-check" as a Map id -> { type, size }. Throws when Git failed, or did not answer for every id. */
+export function readSizes(out, code, want) {
+  if (code !== 0) throw fail("Git stopped with an error while it told the file sizes", 500);
+  const sizes = new Map(String(out).split(/\r?\n/).map((l) => /^([0-9a-f]+) ([a-z]+) (\d+)$/.exec(l)).filter(Boolean).map((m) => [m[1], { type: m[2], size: Number(m[3]) }]));
+  if (!want.every((id) => sizes.has(id))) throw fail("Git did not tell the size of every file", 500);
+  return sizes;
+}
+/** Sizes as Git stores them, asked in one call. ids: object ids. -> Map id -> { type, size }. Throws when Git does not answer for every id. */
+export function objectSizes(root, ids) {
+  const want = [...new Set(ids)];
+  if (!want.length) return Promise.resolve(new Map());
+  return new Promise((resolve, reject) => {
+    const p = spawnHidden("git", ["--no-optional-locks", "cat-file", "--batch-check=%(objectname) %(objecttype) %(objectsize)"], { cwd: root, env: gitEnv(), stdio: ["pipe", "pipe", "ignore"] });
+    let out = ""; let over = false;
+    const done = (error, sizes) => { if (over) return; over = true; clearTimeout(timer); p.kill(); if (error) reject(fail(error, 500)); else resolve(sizes); };
+    const timer = setTimeout(() => done("the file sizes could not be read from Git in time"), ADD_TIMEOUT_MS);
+    p.on("error", () => done("the file sizes could not be read from Git"));
+    p.on("close", (code) => { try { done(null, readSizes(out, code, want)); } catch (e) { done(e.message); } });
+    p.stdin.on("error", () => {});
+    p.stdout.setEncoding("latin1");
+    p.stdout.on("data", (d) => { out += d; });
+    p.stdin.end(`${want.join("\n")}\n`);
+  });
+}
+/** entries: [{ path, blob }] -> [{ path, size }] of the ones GitHub refuses, each path once. */
+export async function tooLargeOf(root, entries) {
+  const sizes = await objectSizes(root, entries.map((e) => e.blob));
+  const found = new Map();
+  for (const e of entries) { const o = sizes.get(e.blob); if (o.type === "blob" && o.size > GITHUB_MAX_FILE_BYTES) found.set(e.path, Math.max(o.size, found.get(e.path) || 0)); }
+  return [...found].map(([path, size]) => ({ path, size }));
+}
+const TOO_LARGE = "Larger than 100 MB. GitHub refuses it, so it is not saved. Use Git LFS for it, or add it to .gitignore.";
+/** Does this path go through Git LFS? Then Git itself holds only a small pointer. */
+async function inLfs(root, file) {
+  const r = await git(["check-attr", "-z", "filter", "--", file], { cwd: root });
+  return r.ok && r.stdout.split("\0")[2] === "lfs";
+}
+
 // ==== The list — what the project folder holds that its last commit does not ====
 /** Parse `git status --porcelain=v2 -z --no-renames`. Ignored files are never asked for, so they can never be offered. */
 export function parseStatus(out) {
@@ -311,10 +353,11 @@ async function describe(root, f, { full = false } = {}) {
   const size = st?.isFile() ? st.size : 0;
   const big = size > BIG_FILE_BYTES;
   let secret = secretName(f.path) || (big && scanned.get(scanKey(path.join(root, f.path), st)) === true); // a big file is read when it is saved; what was found then stays known
+  const tooLarge = !secret && size > GITHUB_MAX_FILE_BYTES && !(await inLfs(root, f.path));
   let unread = false;
-  if (!secret && st?.isFile() && (full || !big)) { try { secret = await holdsSecret(path.join(root, f.path), st); } catch { unread = true; } }
-  const reason = secret ? "This looks like a password or key, so it is never saved to Git." : lockReason({ ...f, folder: st?.isDirectory() && !f.repo && !f.path.endsWith("/") }) || (unread ? "This file cannot be read right now." : null);
-  return { path: f.path, state: f.state, staged: f.staged, size, big, secret, locked: Boolean(reason), reason: reason || (big ? "Larger than 50 MB. GitHub refuses files over 100 MB." : f.staged ? "You already staged this file yourself." : null), ticked: !reason && !big && !f.staged, mtimeMs: st?.mtimeMs ?? null, late: f.late, partial: Boolean(f.partial), conflict: Boolean(f.conflict), repo: Boolean(f.repo) };
+  if (!secret && !tooLarge && st?.isFile() && (full || !big)) { try { secret = await holdsSecret(path.join(root, f.path), st); } catch { unread = true; } }
+  const reason = secret ? "This looks like a password or key, so it is never saved to Git." : lockReason({ ...f, folder: st?.isDirectory() && !f.repo && !f.path.endsWith("/") }) || (tooLarge ? TOO_LARGE : unread ? "This file cannot be read right now." : null);
+  return { path: f.path, state: f.state, staged: f.staged, size, big, secret, locked: Boolean(reason), reason: reason || (big ? (size > GITHUB_MAX_FILE_BYTES ? "Large file, kept in Git LFS. Tick it yourself if you want it saved." : "Larger than 50 MB. GitHub refuses files over 100 MB. Tick it yourself if you want it saved.") : f.staged ? "You already staged this file yourself." : null), ticked: !reason && !big && !f.staged, mtimeMs: st?.mtimeMs ?? null, late: f.late, partial: Boolean(f.partial), conflict: Boolean(f.conflict), repo: Boolean(f.repo) };
 }
 /** What leaves the server: no internal fields. */
 export const checkView = (c) => ({ branch: c.branch, total: c.total, fingerprint: c.fingerprint, saveBlocked: c.saveBlocked, startBlocked: c.startBlocked || null, notice: c.notice || null, files: c.files.map(({ mtimeMs, late, partial, conflict, repo, ...f }) => f) });
@@ -420,6 +463,8 @@ async function saveLocked(projectPath, root, { paths, fingerprint, message, ownF
       if (m[1] === "160000") throw fail(...locked(rec[i + 1], { reason: "This is a Git project of its own." }));
       if (m[3] !== "D") blobs.push({ path: rec[i + 1], blob: m[2] });
     }
+    const [heavy] = await tooLargeOf(root, blobs); // HST-34: what Git holds counts, e.g. when Git LFS is set up for a file but not installed
+    if (heavy) throw fail(...locked(heavy.path, { reason: TOO_LARGE }));
     const leak = await blobWithSecret(root, blobs);
     if (leak) throw fail(...locked(leak, { reason: "This looks like a password or key, so it is never saved to Git." }));
     for (const f of picked) { // and nothing changed on disk since the user looked

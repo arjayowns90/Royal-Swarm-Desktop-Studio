@@ -1,5 +1,5 @@
 // Mechanism: Production Methods — exceptions are mandatory data, only the server grants them, proof comes before scaling, the
-// verdict has one order and a merge is never a proof (docs/DESIGN_RULES.md MTH-01..MTH-08). Structure and pure self-tests only:
+// verdict has one order and a merge is never a proof (docs/DESIGN_RULES.md MTH-01..MTH-09). Structure and pure self-tests only:
 // anything with files, git, a database or fake bees lives in tests/v290_methods_and_gate.test.mjs.
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,7 +9,7 @@ import { blockAfter, matchParen, stripJsComments, verdict } from "./_scan.mjs";
 export const guardMeta = {
   id: "methods",
   mechanism: "Production Methods",
-  rules: ["methods:contract-and-exceptions", "methods:server-only-grants", "methods:rejected-methods-stay-out", "methods:one-admission", "methods:detectors-and-obligations", "methods:current-real-capture", "methods:verdict-order", "methods:merge-is-not-proof"],
+  rules: ["methods:contract-and-exceptions", "methods:server-only-grants", "methods:rejected-methods-stay-out", "methods:one-admission", "methods:detectors-and-obligations", "methods:current-real-capture", "methods:verdict-order", "methods:merge-is-not-proof", "methods:only-new-findings-count"],
 };
 
 const METHODS = "server/methods.mjs"; const GATE = "server/production_gate.mjs"; const CHECKS = "server/method_checks.mjs"; const STUDIO = "server/studio.mjs"; const ORCH = "server/orchestrator.mjs"; const ROUTES = "server/v2_routes.mjs"; const DB = "server/db_store.mjs";
@@ -203,6 +203,32 @@ export async function run(ctx) {
     need(card.includes('"Two focused fixes did not improve this"') && /confirmQualityUnproven: true/.test(card), `${CARD}: honest plateau words, and a confirmed merge`);
     const style = (ctx.text("web/styles.css") || "").split("\n").filter((l) => /\.pv-/.test(l)).join("\n");
     need(style && !/backdrop-filter|will-change|position:\s*fixed/.test(style), "web/styles.css: the proof card makes no extra layers");
+  });
+  // MTH-09 (v1.1.6)
+  await check("methods:only-new-findings-count", async (need) => {
+    const STUCK = "server/stuck_loop.mjs"; const stuck = src(STUCK); const run = fn(checks, "runDetectors"); const debt = fn(gate, "noteDebt"); const allow = fn(gate, "allowDrawnFiles"); const click = fn(studio, "allowFiles");
+    need(before(run, /if \(reads && allowed\?\.has\(key\)\) known = allowed\.get\(key\);/, /else if \(reads && readBefore\)/) && /const fresh = newFindings\(found, known\);/.test(run) && /skipTests && TEST_FILE_RE\.test\(file\)/.test(run), `${CHECKS}: an open debt keeps its own measure, then the file before the job counts, and test files are skipped`);
+    need(/const allowed = old \? old\.allowed : /.test(debt) && /allowed: allowedOf\(projectId, rev\)/.test(fn(gate, "checkFiles")) && /allowed: allowedOf\(projectId, rev\)/.test(fn(gate, "refreshDebt")), `${GATE}: a debt never takes a newer state of the file as old`);
+    need(/ctx\.integration\.baseCommit\}:\$\{file\}/.test(fn(studio, "textsBefore")) && /\{ readBefore: \(rel\) => audit\.before\?\.get\(rel\) \}/.test(fn(studio, "checkMethods")), `${STUDIO}: old means before the job began`);
+    need(/if \(userInitiated !== true\) throw/.test(allow) && /predicateId: "registered_vector_or_hud"/.test(allow) && /for \(const g of made\) revokeGrant\(/.test(allow) && /scope: \{ paths: files \}/.test(allow) && !/\*\*|folder/i.test(allow), `${GATE}: only the user allows drawn files, all or nothing, and only the files themselves`);
+    need(/rev\.revision !== revision/.test(allow) && /if \(!drawnFiles\(projectId, blocks\)\) throw/.test(allow) && /evidence: \{ rules: \[ruleId\] \}/.test(allow) && /blocks\.every\(\(b\) => allowsDrawn\(rules\.get\(b\.ruleId\)\)\)/.test(fn(gate, "drawnFiles")), `${GATE}: the click asks again for the revision and for rules about drawn shapes, and names those rules`);
+    need(/d\.tier !== "block"\)/.test(debt) && !/\.slice\(-MAX_DEBT\)/.test(debt) && /filter\(\(f\) => !unseen\.has\(f\)\)/.test(debt) && /rest\.set\(low\(d\.file\), d\.file\)/.test(debt) && /hit\.tier === "block" \|\| unclear\+\+ < MAX_HITS\) hits\.push\(hit\); else dropped\.add\(file\);/.test(run), `${GATE}, ${CHECKS}: no limit drops a clear finding, and what was not looked at stays open`);
+    need(/blocks: e\.contractFiles, revision: e\.contractRevision,/.test(click) && /catch \(err\) \{\s*const left = gate\(\)\.takeBack\(ids\);[^]*?failed: true[^]*?throw err;/.test(click), `${STUDIO}: a retry that cannot start takes the new exception back, and says so when it could not`);
+    need(/methodStore\.transaction\(\(\) => \{[^]*?allowDrawnFiles\([^]*?saveAllowed\([^]*?\}\);/.test(click) && before(click, /saveAllowed\(job\.id, \[\.\.\.earlier, \{ ids: made/, /tryAgain\(job/), `${STUDIO}: the exception and its note are saved in one step before the retry`);
+    need(/dropIdleGrants\(job\);/.test(fn(studio, "dropReports")) && /!a\.failed && \(job\.spent\.writers \|\| 0\) > a\.writers/.test(fn(studio, "dropIdleGrants")) && before(fn(studio, "dropIdleGrants"), /takeBack\(a\.ids\)/, /saveAllowed\(/) && /if \(!readOnly\) save\(ctx, \{ spent: \{ writers:/.test(studio) && /dropIdleGrants\(j\);/.test(studio), `${STUDIO}: a job that ends before a bee that may write takes the exception back too, and forgets it only when it is gone`);
+    const left = fn(studio, "noteLeftDebt"); need(/noteDebt\(ctx\.projectId, r\.hits, \{ checked: left, jobId: ctx\.id \}\);/.test(left) && /readBefore: \(rel\) => before\.get\(rel\)/.test(left) && /await noteLeftDebt\(ctx\);/.test(fn(studio, "runJob")) && /\["stopped", "failed"\]\.includes\(rows\(\)\?\.getJob\(ctx\.id\)\?\.status\)\) await noteLeftDebt\(ctx\);/.test(fn(studio, "launch")) && /noteLeftDebt\(newContext\(job/.test(fn(studio, "endPaused")), `${STUDIO}: what a failed or stopped Checkpointed bee leaves becomes a debt before the job ends`);
+    need(/copies\.find\(/.test(fn(studio, "textsBefore")) && /listSnapshots\(ctx\.projectId\)\.filter\(\(s\) => s\.jobId === ctx\.id\)\.reverse\(\)/.test(fn(studio, "textsBefore")), `${STUDIO}: Checkpointed compares with the first copy of the job, never with a later one`);
+    need(/entry\?\.contractFiles\?\.length \? \[STUCK_ALLOW\] : \[\]/.test(stuck) && /drawnFiles\(ctx\.projectId, blocks\)/.test(studio), `${STUCK}: the button is only on a card about shapes and labels drawn in code`);
+    const raw = ctx.text(CHECKS) || ""; need(/if \(!files\.length \|\| files\.length > MAX_DRAWN_FILES\) return null;/.test(raw) && raw.includes('g.ruleId === "MTH-05" && !TEXT_DETECTORS.includes(rule?.detector?.id)) return false;') && raw.includes("if (arr(g.evidence?.rules).length && !g.evidence.rules.includes(rule.id)) return false;") && raw.includes("|(?:^|\\/)test_[^/]+"), `${CHECKS}: at most 40 exact files, no picture through MTH-05, only the rules that refused, and test_ files in any folder`);
+    need(/export const stuckActions = \(entry\) => \[\.\.\.STUCK_ACTIONS\./.test(stuck), `${STUCK}: the button that allows files is never the first one`);
+    const C = await load(CHECKS); const S = await load(STUCK);
+    const many = (dir) => Array.from({ length: C.MAX_DRAWN_FILES + 1 }, (_, i) => ({ file: `${dir(i)}/f${i}.gd` }));
+    need(C.MAX_DRAWN_FILES === 40 && C.drawnScope(many(() => "ui/art")) === null && C.drawnScope(many(() => "ui/art").slice(1))?.files.length === 40 && C.drawnScope([{ file: "ui/*.gd" }]) === null, `${CHECKS}: drawnScope() self-test failed`);
+    const waives = (detector, over = {}) => Boolean(C.waiverFor({ contract: {}, rule: { id: "R", detector: { id: detector } }, file: "ui/a.png", grants: [{ predicateId: "registered_vector_or_hud", ruleId: "MTH-05", scope: { paths: ["ui/**"] }, ...over }] }));
+    need(C.TEXT_DETECTORS.every((d) => waives(d)) && !waives("flat_or_tiny_image") && !waives("forbidden_file_kind") && waives("flat_or_tiny_image", { predicateId: "user_approved_greybox" }) && !waives("literal_token_in_globs", { evidence: { rules: ["OTHER"] } }), `${CHECKS}: waiverFor() self-test failed`);
+    const rule = (over) => ({ id: "R", detector: { id: "literal_token_in_globs" }, ...over }); need(!C.allowsDrawn(rule()) && C.allowsDrawn(rule({ id: "NO-PRIMITIVE-ART" })) && C.allowsDrawn(rule({ exceptions: [{ predicateId: "registered_vector_or_hud" }] })) && !C.allowsDrawn(rule({ id: "NO-PRIMITIVE-ART", detector: { id: "flat_or_tiny_image" } })), `${CHECKS}: allowsDrawn() self-test failed`);
+    need(S.stuckActions({ contractFiles: [{ file: "a" }] }).at(-1) === S.STUCK_ALLOW && S.stuckActions({ contractFiles: [{ file: "a" }] })[0] !== S.STUCK_ALLOW && (ctx.text("web/render_utils.js") || "").includes(`"${S.STUCK_ALLOW_LABEL}": "`) && !S.stuckActions({}).includes(S.STUCK_ALLOW) && S.stuckActionOf(S.STUCK_ALLOW_LABEL) === S.STUCK_ALLOW, `${STUCK}: stuckActions() self-test failed`);
+    need(["tests/a.gd", "a.test.js", "test_a.py", "game/test_a.py"].every((f) => C.TEST_FILE_RE.test(f)) && !C.TEST_FILE_RE.test("ui/contest.gd"), `${CHECKS}: TEST_FILE_RE self-test failed`);
   });
   return out;
 }

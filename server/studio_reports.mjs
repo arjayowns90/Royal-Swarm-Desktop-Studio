@@ -44,6 +44,41 @@ export function clipReport(text, max, { file = null } = {}) {
   return { text: `${s.slice(0, head).trimEnd()}${mark(room)}${s.slice(s.length - (room - head)).trimStart()}`, clipped: true };
 }
 
+const bytes = (s) => Buffer.byteLength(s, "utf8");
+const oneLine = (s, max) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1).toWellFormed().replace(/\ufffd$/, "")}…` : t; };
+/** Characters of one note in the review, from the most to the least the notes are cut down to before any of them is left out. */
+const NOTE_CHARS = Object.freeze([700, 400, 200, 120]);
+/**
+ * HST-33: the notes section of Queen Bee's review in at most `room` bytes, the newest notes first in line. Shortened and missing notes are
+ * always told. "" = there are no notes. Only the line that says so is left when there is no room at all.
+ */
+export function fitNotes(notes, { room = Infinity, most = 30 } = {}) {
+  if (!notes.length) return "";
+  const text = (list, chars) => {
+    const gone = notes.length - list.length; const cut = list.some((n) => oneLine(n, chars) !== oneLine(n, NOTE_CHARS[0]));
+    return ["\n## Notes", ...list.map((n) => `- ${oneLine(n, chars)}`), ...(cut ? ["- (long notes are shortened here to fit)"] : []), ...(gone ? [`- (${gone} older notes are not shown)`] : [])].join("\n");
+  };
+  let list = notes.slice(-most);
+  for (const chars of NOTE_CHARS) { const t = text(list, chars); if (bytes(t) <= room) return t; }
+  while (list.length && bytes(text(list, NOTE_CHARS.at(-1))) > room) list = list.slice(1);
+  return text(list, NOTE_CHARS.at(-1));
+}
+/**
+ * HST-33: the department reports of Queen Bee's review in at most `room` bytes. items: [{ head, body, end }]. They share the room, and every
+ * cut carries its mark. Without room for the shortest useful piece only the heads are left, each with a line that says so.
+ */
+export function fitReports(items, { room = Infinity, chars = REVIEW_REPORT_CHARS_INLINE } = {}) {
+  const share = (n) => { const each = shareBudget(items.map((r) => r.body.length), n); return items.map((r, i) => `${r.head}\n${clipReport(r.body, each[i]).text.toWellFormed()}${r.end}`).join("\n\n"); };
+  let n = Math.min(chars, room);
+  let text = share(n);
+  while (bytes(text) > room && n > 200) { n = Math.floor(n * Math.min(0.9, Math.max(0.5, room / bytes(text)))); text = share(n); }
+  if (bytes(text) <= room) return text;
+  const bare = (list) => [...list.map((r) => `${r.head}\n(There was no room for this report. It is in the chat of the department.)${r.end}`), ...(list.length < items.length ? [`(${items.length - list.length} more departments are not shown)`] : [])].join("\n\n");
+  let list = items;
+  while (list.length && bytes(bare(list)) > room) list = list.slice(0, -1);
+  return bare(list);
+}
+
 /**
  * The reports of one review as text. items: [{ taskId, head, body, lines, known }]: head = "[done] <task>", body = the bee's own words,
  * lines = the server's lines under it, known = the Lead already reviewed it in this very session.

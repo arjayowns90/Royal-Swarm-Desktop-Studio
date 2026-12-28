@@ -769,7 +769,7 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
         const i = await input(c === "accept" ? 1024 * 1024 : undefined); // v2.12.2: accept may carry the list of ticked files
         if (c === "stop") return done({ job: await studio.stopJob(b, i.mode ?? "now") });
         if (c === "resume") return done({ job: studio.resumeJob(b, { userInitiated: true }) });
-        if (c === "accept") return done(await studio.acceptJob(b, i.action, { confirmUnverified: i.confirmUnverified === true, confirmQualityUnproven: i.confirmQualityUnproven === true, fileChoice: i.fileChoice || null }));
+        if (c === "accept") return done(await studio.acceptJob(b, i.action, { confirmUnverified: i.confirmUnverified === true, confirmQualityUnproven: i.confirmQualityUnproven === true, confirmIncomplete: i.confirmIncomplete === true, fileChoice: i.fileChoice || null }));
         if (c === "wax-seal") { // the project's tests can take minutes: answer at once, the result arrives as studio_update
           const run = studio.sealJob(b);
           run.catch(() => {});
@@ -845,7 +845,7 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
         pillars: st.contract.pillars.map((p) => ({ id: p.id, title: p.title, visual: p.visual !== false, methodId: p.methodId || null, observables: p.observables, candidates: (p.candidates || []).map((c) => ({ id: c.id, title: c.title || c.id })) })),
       },
       gate: { open: st.open, stale: st.stale, staleReason: st.staleReason, maxPivots: MAX_PIVOTS, maxFocusedFixes: MAX_FOCUSED_FIXES },
-      job: job?.id ? { id: job.id, status: job.status, threadId: job.threadId, isolated: job.workspace !== "in_place_checkpointed" } : null,
+      job: job?.id ? { id: job.id, status: job.status, threadId: job.threadId, isolated: job.workspace !== "in_place_checkpointed", ...(job.incomplete ? { incomplete: job.incomplete } : {}) } : null,
       waxSeal: job?.id ? job.waxSeal : null, proofSeal: job?.proofSeal || null,
       pillars: st.pillars.map((p) => {
         const e = hive?.proofs?.evidenceView(projectId, p.id) || null;

@@ -140,13 +140,39 @@ export function blindReviewHtml(r) {
     + (bin ? `<p class="muted">${bin} binary ${bin === 1 ? "file was" : "files were"} not reviewed.</p>` : "") + `</div>`;
 }
 
+/** v1.1.6 (HST-30): what a finished job left open, in one line. "" = nothing. The server decides what counts (openWork() in server/studio.mjs). */
+export function incompleteText(incomplete) {
+  const depts = arr(incomplete?.depts); const tasks = arr(incomplete?.tasks); const n = Math.max(int(incomplete?.count), depts.length + tasks.length);
+  const shown = [...depts.map((d) => `${d.dept} (${String(d.status || "open").replace(/_/g, " ")})`), ...tasks.map((t) => `"${t.name}" in ${t.dept} (${String(t.status || "open").replace(/_/g, " ")})`)].slice(0, 6);
+  return shown.length ? `${shown.join(", ")}${n > shown.length ? ` and ${n - shown.length} more` : ""}` : "";
+}
+/** What the server may still ask before a merge, because the job or the gate changed since the card was drawn: its code -> the yes that answers it. */
+const MERGE_ASKS = Object.freeze({ seal_unverified: "confirmUnverified", quality_unproven: "confirmQualityUnproven", job_incomplete: "confirmIncomplete" });
+/**
+ * Send Merge or Keep. A question the card did not know yet is asked in the server's own words, once each, and the merge goes on with that yes
+ * instead of ending in an error. -> send(fileChoice) for withFileCheck(); null = the user said no. Shared with pivot_card.js.
+ */
+export function acceptSender({ api, confirmBox, jobId, body }) {
+  const said = { ...body }; // a yes counts for this click only, also when the files are asked about in between
+  return async (fileChoice) => {
+    for (;;) {
+      try { return await api(`/api/v2/studio/jobs/${encodeURIComponent(jobId)}/accept`, { ...said, ...(fileChoice ? { fileChoice } : {}) }); } catch (e) {
+        const flag = said.action === "merge" && Object.hasOwn(MERGE_ASKS, String(e?.data?.code)) ? MERGE_ASKS[e.data.code] : null;
+        if (!flag || said[flag] === true) throw e;
+        if (!(await confirmBox({ title: "Merge anyway?", text: e.message, ok: "Merge", danger: true }))) return null;
+        said[flag] = true;
+      }
+    }
+  };
+}
 /** The job is finished: certify, accept, or ask the council first. */
 export function jobReviewCardHtml({ job, busy = false, error = "", quote = null } = {}) {
   const w = job?.waxSeal || { status: "idle" }; const id = esc(job?.id); const isolated = job?.workspace !== "in_place_checkpointed"; const dis = busy ? " disabled" : "";
   const outside = arr(job?.outsideChanges); const outN = Math.max(int(job?.outsideCount), outside.length); const skipped = arr(w.skipped);
   const proof = w.status === "passed" ? "" : w.status === "unverified" ? `<p class="hs-warn">No project check ran, so nothing proves that this work builds.${skipped.length ? ` Not run: ${esc(skipped.join("; "))}.` : ""} Look at the changes yourself before you accept them.</p>` : `<p class="muted">This work is not certified yet. Run the Wax Seal to build and test it before you accept it.</p>`;
   const stray = outN ? `<div class="hs-warn"><b>${outN} ${outN === 1 ? "file" : "files"} outside the working department's folders also changed during this run</b>, by a bee or by you. Nothing was put back.<div class="hs-chips">${outside.slice(0, 6).map((f) => code(typeof f === "string" ? f : f?.relPath)).join("")}${outN > Math.min(6, outside.length) ? `<span class="muted">+${outN - Math.min(6, outside.length)} more</span>` : ""}</div></div>` : "";
-  return card("review", `<header><b>Studio job finished</b><span class="hs-chip ${w.status === "passed" ? "ok" : w.status === "failed" ? "bad" : w.status === "unverified" ? "warn" : ""}">🍯 Wax Seal: ${esc(waxSealText(w))}</span></header><div class="hs-card-b"><p>${int(job?.pollenTotal) ? `${int(job?.pollenDone)} of ${int(job?.pollenTotal)} tasks done · ` : ""}${int(job?.launchesUsed)}/${int(job?.launchesMax) || 24} AI launches used.</p>${proof}${fencedHtml(job)}${stray}${blindReviewHtml(job?.blindReview)}${quote ? councilStartCardHtml(quote) : ""}${error ? `<div class="hs-err">${esc(error)}</div>` : ""}</div>`
+  const open = incompleteText(job?.incomplete);
+  return card("review", `<header><b>Studio job finished</b>${open ? `<span class="hs-chip bad">Not complete</span>` : ""}<span class="hs-chip ${w.status === "passed" ? "ok" : w.status === "failed" ? "bad" : w.status === "unverified" ? "warn" : ""}">🍯 Wax Seal: ${esc(waxSealText(w))}</span></header><div class="hs-card-b"><p>${int(job?.pollenTotal) ? `${int(job?.pollenDone)} of ${int(job?.pollenTotal)} tasks done · ` : ""}${int(job?.launchesUsed)}/${int(job?.launchesMax) || 24} AI launches used.</p>${open ? `<div class="hs-err"><b>Not finished:</b> ${esc(open)}</div>` : ""}${proof}${fencedHtml(job)}${stray}${blindReviewHtml(job?.blindReview)}${quote ? councilStartCardHtml(quote) : ""}${error ? `<div class="hs-err">${esc(error)}</div>` : ""}</div>`
     + `<footer><button type="button" class="btn sm" data-council-audit="${id}"${dis}>Run Council Audit</button>${isolated ? `<button type="button" class="btn sm" data-council-live="${id}"${dis}>Check and Live Test</button>` : ""}<button type="button" class="btn sm" data-job-seal="${id}"${busy || w.status === "running" ? " disabled" : ""}>Run 🍯 Wax Seal</button>${isolated ? `<button type="button" class="btn sm" data-job-accept="keep" data-job-id="${id}"${dis}>Keep branch</button><button type="button" class="btn sm primary" data-job-accept="merge" data-job-id="${id}"${dis}>Merge</button>` : `<button type="button" class="btn sm primary" data-job-accept="keep" data-job-id="${id}"${dis}>Keep changes</button>`}</footer>`, "Finished job");
 }
 
@@ -290,10 +316,11 @@ export function createStudioCards({ withFileCheck = (call) => call(null), api, t
       const seal = at("[data-job-seal]"); if (seal) { run(`job:${seal.dataset.jobSeal}`, () => api(`/api/v2/studio/jobs/${encodeURIComponent(seal.dataset.jobSeal)}/wax-seal`, {}), "Wax Seal started"); return true; }
       const acc = at("[data-job-accept]");
       if (acc) {
-        const { jobId, jobAccept: action } = acc.dataset; const seal = job?.waxSeal?.status; const passed = seal === "passed"; const unverified = action === "merge" && seal === "unverified"; const unproven = action === "merge" && Boolean(job?.proofSeal) && !["proven", "accepted_unproven"].includes(job.proofSeal.status); // v2.9.0 (MTH-08)
-        const go = () => run(`job:${jobId}`, () => withFileCheck((fileChoice) => api(`/api/v2/studio/jobs/${encodeURIComponent(jobId)}/accept`, { action, ...(unverified ? { confirmUnverified: true } : {}), ...(unproven ? { confirmQualityUnproven: true } : {}), ...(fileChoice ? { fileChoice } : {}) })), action === "merge" ? "Job merged" : "Job kept");
+        const { jobId, jobAccept: action } = acc.dataset; const seal = job?.waxSeal?.status; const passed = seal === "passed"; const unverified = action === "merge" && seal === "unverified"; const unproven = action === "merge" && Boolean(job?.proofSeal) && !["proven", "accepted_unproven"].includes(job.proofSeal.status) && job.proofSeal.incomplete !== true; // v2.9.0 (MTH-08); incomplete = the gate is open, only work is missing
+        const open = action === "merge" ? incompleteText(job?.incomplete) : ""; // v1.1.6 (HST-30)
+        const go = () => run(`job:${jobId}`, () => withFileCheck(acceptSender({ api, confirmBox, jobId, body: { action, ...(unverified ? { confirmUnverified: true } : {}), ...(unproven ? { confirmQualityUnproven: true } : {}), ...(open ? { confirmIncomplete: true } : {}) } })), action === "merge" ? "Job merged" : "Job kept");
         if (action !== "merge" && passed) go();
-        else confirmBox({ title: action === "merge" ? "Merge this job?" : "Keep this work?", text: `${action === "merge" ? "The job's branch is merged into your project branch." : "The changes stay as they are."}${passed ? "" : unverified ? " The Wax Seal is unverified: no project check ran, so nothing has proven that it builds." : " The Wax Seal has not passed, so nothing has proven that it builds."}${unproven ? " The hard parts are not proven yet: only the code is merged, and scaling stays locked." : ""}`, ok: action === "merge" ? "Merge" : "Keep", danger: !passed }).then((ok) => { if (ok) go(); });
+        else confirmBox({ title: action === "merge" ? "Merge this job?" : "Keep this work?", text: `${action === "merge" ? "The job's branch is merged into your project branch." : "The changes stay as they are."}${passed ? "" : unverified ? " The Wax Seal is unverified: no project check ran, so nothing has proven that it builds." : " The Wax Seal has not passed, so nothing has proven that it builds."}${unproven ? " The hard parts are not proven yet: only the code is merged, and scaling stays locked." : ""}${open ? ` This job is not complete, and only the finished part is merged. Still open: ${open}.` : ""}`, ok: action === "merge" ? "Merge" : "Keep", danger: !passed || Boolean(open) }).then((ok) => { if (ok) go(); });
         return true;
       }
       const check = at("[data-council-audit]"); if (check) { askAudit(check.dataset.councilAudit); return true; }

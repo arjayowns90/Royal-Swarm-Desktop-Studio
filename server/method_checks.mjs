@@ -5,17 +5,23 @@
 //  - A clear hit blocks the change. An unclear one is a debt: visible, it keeps the gate closed, and it costs no attempt.
 //  - Finding nothing never means the asset exists: auditObligations() answers that on its own, from the files on disk.
 //  - Only grants the server hands in count. Comments in the code ("METHOD_OK" and the like) are never read as permission.
+// v1.1.6 (MTH-09): the two text detectors look at what a job made, not at what it found. A finding is known by its line, not by its number.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { decodePng, luminance, meanAndDeviation } from "./image_metrics.mjs";
-import { BASELINE_FILE, EXPORT_DIR, EXPORT_FILES, matchesAny, matchesGlob, untouchedExports } from "./methods.mjs";
+import { BASELINE_FILE, EXPORT_DIR, EXPORT_FILES, matchesAny, matchesGlob, untouchedExports, validateGlob } from "./methods.mjs";
 import { SCAN_SKIP_DIRS } from "./studio_ownership.mjs";
 import { arr } from "./shared_utils.mjs";
 
 const MAX_TEXT_BYTES = 1024 * 1024;
 const MAX_IMAGE_BYTES = 64 * 1024 * 1024;
 const MAX_FILES_CHECKED = 4000;
+/** So many unclear findings of one check are listed. A clear one is never left out, and a file whose finding is not listed is named in LIMIT_KEY. */
 const MAX_HITS = 200;
+/** The hit, and the open debt, for files that were not completely looked at: rest = their paths. It stays open until each of them was. */
+export const LIMIT_KEY = "limit|files";
+export const limitHit = (rest) => ({ key: LIMIT_KEY, ruleId: "MTH-05", pillarId: null, detector: "limit", tier: "flag", file: rest[0], line: null, detail: `${rest.length === 1 ? "1 changed file was" : `${rest.length} changed files were`} not completely checked yet`, rest });
 const WALK_MAX_ENTRIES = 40_000;
 const WALK_MAX_BYTES = 96 * 1024 * 1024;
 /** A picture below this size in either direction is suspicious; pixel art starts at 16 x 16. */
@@ -27,10 +33,23 @@ export const IMAGE_EXTENSIONS = Object.freeze([".png", ".jpg", ".jpeg", ".webp",
 export const ASSET_EXTENSIONS = Object.freeze([...IMAGE_EXTENSIONS, ".glb", ".gltf", ".fbx", ".obj", ".blend", ".uasset", ".umap", ".wav", ".ogg", ".mp3", ".flac", ".ttf", ".otf"]);
 /** Files that can use an asset. Import side files (.import, .meta) describe an asset, so they never count as its user. */
 const CONSUMER_EXTENSIONS = new Set([".gd", ".tscn", ".tres", ".gdshader", ".cs", ".unity", ".prefab", ".mat", ".controller", ".cpp", ".cc", ".c", ".h", ".hpp", ".ini", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".html", ".css", ".scss", ".json", ".xml", ".yaml", ".yml", ".toml", ".py", ".rs", ".go", ".lua", ".java", ".kt", ".swift"]);
-/** Words that mark a stand-in. "sure" ones are never written by accident; the others can be ordinary code. */
+/** Test files (v1.1.6: also used by methods_upgrade.mjs). They draw and name things on purpose, and no player ever sees them. */
+export const TEST_FILE_RE = /(?:^|\/)(?:tests?|__tests__|spec)\/|(?:\.|_)(?:test|spec)\.[a-z0-9]+$|(?:^|\/)test_[^/]+\.[a-z0-9]+$/i;
+/** The detectors that read text. Only they know old findings, skip test files, and can be answered with "Allow These Exact Files". */
+export const TEXT_DETECTORS = Object.freeze(["literal_token_in_globs", "placeholder_wording_scan"]);
+/** The rules an upgrade proposes for stand-ins drawn in code (methods_upgrade.mjs). */
+const DRAWN_RULES = new Set(["NO-PRIMITIVE-ART", "NO-PLACEHOLDER-WORDS"]);
+/**
+ * MTH-09: is this a rule about shapes and labels drawn in code? Only then "Allow These Exact Files" can answer it: the rule itself knows the
+ * exception, or it is one of the stand-in rules. A ban of any other word in a contract is none, and no click on that button lifts it.
+ */
+export const allowsDrawn = (rule) => TEXT_DETECTORS.includes(rule?.detector?.id) && (rule.detector.id === "placeholder_wording_scan" || DRAWN_RULES.has(rule.id) || arr(rule.exceptions).some((e) => e.predicateId === "registered_vector_or_hud"));
+/** A call that puts text on the screen. */
+const TEXT_DRAW_RE = /\b(?:draw_string|draw_multiline_string|draw_string_outline|draw_char|fillText|strokeText|drawText|DrawText|DrawString|GUI\.Label)\s*\(/;
+/** Words that mark a stand-in. "sure" ones are never written by accident; the others can be ordinary code. drawn: an ordinary noun, so it only counts where it is drawn as a label. */
 const PLACEHOLDER_WORDS = Object.freeze([
   { word: "TODO_ART", sure: true }, { word: "TEMP_ART", sure: true }, { word: "DUMMY_ART", sure: true }, { word: "PLACEHOLDER_ART", sure: true }, { word: "STAND_IN", sure: true },
-  { word: "\"FOOD\"", sure: true }, { word: "'FOOD'", sure: true }, { word: "\"ITEM\"", sure: false }, { word: "\"SPRITE\"", sure: false }, { word: "PLACEHOLDER", sure: false },
+  { word: "\"FOOD\"", sure: true, drawn: true }, { word: "'FOOD'", sure: true, drawn: true }, { word: "\"ITEM\"", sure: false, drawn: true }, { word: "\"SPRITE\"", sure: false, drawn: true }, { word: "PLACEHOLDER", sure: false },
 ]);
 const SERVER_FILES = new Set([...Object.values(EXPORT_FILES), BASELINE_FILE].map((f) => f.toLowerCase()));
 /** Predicates that can excuse a detector hit. */
@@ -127,18 +146,24 @@ function hasShape(img) {
 
 /** Pictures whose content is looked at; the others (.svg, .psd ...) only have to exist and be used. */
 export const RASTER = new Set([".png", ".jpg", ".jpeg", ".webp"]);
-/** (rel, detector, read) -> [{ sure, line, detail }]. One file at a time; every cost is linear in its size. */
+/** What a finding of a text detector is, wherever it stands: the rule's detail and its line without its spaces. Moving or indenting a line changes nothing. */
+const findingId = (detail, line) => crypto.createHash("sha256").update(`${detail}\n${line.replace(/\s+/g, " ").trim()}`).digest("hex").slice(0, 16);
+/** (rel, detector, read) -> [{ sure, line, detail, id? }]. One file at a time; every cost is linear in its size. */
 const RUN = {
   literal_token_in_globs(rel, d, io) {
     const text = io.text(rel); if (text === null) return [];
     const out = [];
-    text.split(/\r?\n/).forEach((l, i) => { if (commentOnly(l, extOf(rel))) return; for (const t of arr(d.literals)) if (findToken(l, t) >= 0) { out.push({ sure: true, line: i + 1, detail: `uses "${t}"` }); break; } });
+    text.split(/\r?\n/).forEach((l, i) => { if (commentOnly(l, extOf(rel))) return; for (const t of arr(d.literals)) if (findToken(l, t) >= 0) { out.push({ sure: true, line: i + 1, detail: `uses "${t}"`, id: findingId(`uses "${t}"`, l) }); break; } });
     return out;
   },
   placeholder_wording_scan(rel, d, io) {
     const text = io.text(rel); if (text === null) return [];
     const words = [...PLACEHOLDER_WORDS, ...arr(d.literals).map((word) => ({ word, sure: true }))]; const out = [];
-    text.split(/\r?\n/).forEach((l, i) => { const w = words.find((x) => findToken(l, x.word) >= 0); if (w) out.push({ sure: w.sure, line: i + 1, detail: `contains ${w.word}` }); });
+    text.split(/\r?\n/).forEach((l, i) => {
+      const drawn = TEXT_DRAW_RE.test(l) && !commentOnly(l, extOf(rel));
+      const w = words.find((x) => (!x.drawn || drawn) && findToken(l, x.word) >= 0);
+      if (w) out.push({ sure: w.sure, line: i + 1, detail: `contains ${w.word}`, id: findingId(`contains ${w.word}`, l) });
+    });
     return out;
   },
   flat_or_tiny_image(rel, d, io) {
@@ -154,6 +179,8 @@ const RUN = {
 export function waiverFor({ contract, rule, file, grants }) {
   return arr(grants).find((g) => {
     if (!WAIVING.has(g.predicateId) || (g.ruleId !== rule.id && g.ruleId !== "MTH-05")) return false;
+    if (g.predicateId === "registered_vector_or_hud" && g.ruleId === "MTH-05" && !TEXT_DETECTORS.includes(rule?.detector?.id)) return false; // drawn in code: never a flat picture or a forbidden kind of file
+    if (arr(g.evidence?.rules).length && !g.evidence.rules.includes(rule.id)) return false; // allowDrawnFiles(): exactly the rules that refused the file
     const s = g.scope || {};
     if (s.pillarId && rule.pillarId && s.pillarId !== rule.pillarId) return false;
     if (matchesAny(file, s.paths)) return true;
@@ -161,41 +188,77 @@ export function waiverFor({ contract, rule, file, grants }) {
   }) || null;
 }
 
+/** Does this rule look at test files on purpose? Only when one of its own globs names them. */
+const namesTests = (globs) => arr(globs).some((g) => TEST_FILE_RE.test(slash(g).replace(/\*+/g, "x")));
+/**
+ * MTH-09: which findings are new? known: the ids that count as old, each as often as it stands there. Nothing known = everything is new.
+ * A finding without an id (a picture, a forbidden kind of file) is always new.
+ */
+function newFindings(found, known) {
+  const left = new Map();
+  for (const id of arr(known)) left.set(id, (left.get(id) || 0) + 1);
+  return found.filter((f) => { const n = f.id ? left.get(f.id) || 0 : 0; if (n) left.set(f.id, n - 1); return !n; });
+}
+
 /**
  * Run the contract's detectors over changed files. grants: only what production_gate.mjs evaluateGrants() returned.
  * ownFiles: files of docs/production the server already knows as its own. Exports with the server's own bytes never count.
- * -> { hits, blocks, flags, waived } with hit = { key, ruleId, pillarId, detector, tier: "block" | "flag", file, line, detail }
+ * readBefore(rel) (v1.1.6, MTH-09): the text of a file when the job began; null = it did not exist, undefined = not readable. Both make
+ * every finding new. allowed: Map of hit key -> the ids an open debt counts as old; it goes before readBefore, so later work cannot wash a
+ * debt out. null there = nothing is old. Without both, every finding counts, as before.
+ * -> { hits, blocks, flags, waived, inherited, truncated, dropped } (inherited: files whose findings are all old: a note, never a debt.
+ * truncated: a limit was reached, and the hit LIMIT_KEY names every file that is still open. dropped: the ones with an unlisted finding) with hit = { key, ruleId, pillarId, detector, tier: "block" | "flag", file, line, detail }
  */
-export function runDetectors({ contract, root, files, grants = [], ownFiles = [] }) {
+export function runDetectors({ contract, root, files, grants = [], ownFiles = [], readBefore = null, allowed = null }) {
   const io = {
     text: (rel) => readText(root, rel),
     bytes: (rel) => { const f = insideFile(root, rel); if (!f || f.size > MAX_IMAGE_BYTES) return null; try { return fs.readFileSync(f.abs); } catch { return null; } },
   };
-  const hits = []; const waived = []; const list = [...new Set(arr(files).map(slash).filter(Boolean))];
+  const hits = []; const waived = []; const inherited = []; const dropped = new Set(); let unclear = 0; const list = [...new Set(arr(files).map(slash).filter(Boolean))];
   for (const rule of arr(contract?.rules)) {
     const d = rule?.detector; const run = d && Object.hasOwn(RUN, d.id) ? RUN[d.id] : null;
     if (!run) continue;
+    const reads = TEXT_DETECTORS.includes(d.id); const skipTests = reads && !namesTests(d.globs);
     for (const file of list.slice(0, MAX_FILES_CHECKED)) {
-      if (!matchesAny(file, d.globs) || !insideFile(root, file)) continue;
+      if (!matchesAny(file, d.globs) || !insideFile(root, file) || (skipTests && TEST_FILE_RE.test(file))) continue;
       const found = run(file, d, io);
       if (!found.length) continue;
+      const key = `${rule.id}|${file.toLowerCase()}`;
+      let known = null; // the ids that count as old here
+      if (reads && allowed?.has(key)) known = allowed.get(key);
+      else if (reads && readBefore) { const text = readBefore(file); known = typeof text === "string" ? run(file, d, { text: () => text }).map((f) => f.id) : []; }
+      const fresh = newFindings(found, known);
+      if (!fresh.length) { inherited.push({ key, ruleId: rule.id, file, line: found[0].line, detail: found[0].detail, count: found.length }); continue; }
       const g = waiverFor({ contract, rule, file, grants });
-      const first = found.find((f) => f.sure) || found[0];
-      const hit = { key: `${rule.id}|${file.toLowerCase()}`, ruleId: rule.id, pillarId: rule.pillarId || null, detector: d.id, tier: first.sure && d.tier !== "flag" ? "block" : "flag", file, line: first.line, detail: first.detail };
-      if (g) waived.push({ ...hit, grantId: g.id, predicateId: g.predicateId }); else if (hits.length < MAX_HITS) hits.push(hit);
+      const first = fresh.find((f) => f.sure) || fresh[0];
+      const hit = { key, ruleId: rule.id, pillarId: rule.pillarId || null, detector: d.id, tier: first.sure && d.tier !== "flag" ? "block" : "flag", file, line: first.line, detail: first.detail, ...(known ? { allowed: known } : {}) };
+      if (g) waived.push({ ...hit, grantId: g.id, predicateId: g.predicateId }); else if (hit.tier === "block" || unclear++ < MAX_HITS) hits.push(hit); else dropped.add(file);
     }
   }
-  if (list.length > MAX_FILES_CHECKED) hits.push({ key: "limit|files", ruleId: "MTH-05", pillarId: null, detector: "limit", tier: "flag", file: list[MAX_FILES_CHECKED], line: null, detail: `${list.length - MAX_FILES_CHECKED} more changed files were not checked` });
+  const rest = [...dropped, ...list.slice(MAX_FILES_CHECKED)];
+  if (rest.length) hits.push(limitHit(rest));
   // the exported contract is the server's own: a bee that edits it changes nothing, but it must not look as if it did
   // (restored bytes are no edit, and a foreign file that is gone again is none either: both can be settled)
   const policy = list.filter((file) => matchesGlob(file, EXPORT_DIR));
   const own = new Set((policy.length && contract ? [...untouchedExports(root, contract), ...arr(ownFiles)] : []).map((f) => f.toLowerCase()));
   for (const file of policy) if (!own.has(file.toLowerCase()) && (SERVER_FILES.has(file.toLowerCase()) || insideFile(root, file))) hits.push({ key: `MTH-02|${file.toLowerCase()}`, ruleId: "MTH-02", pillarId: null, detector: "policy_files", tier: "block", file, line: null, detail: "only Royal-Swarm writes the production contract" });
-  return { hits, blocks: hits.filter((h) => h.tier === "block"), flags: hits.filter((h) => h.tier === "flag"), waived };
+  return { hits, blocks: hits.filter((h) => h.tier === "block"), flags: hits.filter((h) => h.tier === "flag"), waived, inherited, truncated: rest.length > 0, dropped: [...dropped] };
 }
 
-/** One sentence for the next try of a bee, or for the user. */
-export const describeHits = (hits) => arr(hits).slice(0, 6).map((h) => `${h.file}${h.line ? `:${h.line}` : ""} ${h.detail} (${h.ruleId})`).join("; ") + (arr(hits).length > 6 ? `; and ${hits.length - 6} more` : "");
+/** One sentence for the user, or a longer list (max) for the next try of a bee. */
+export const describeHits = (hits, max = 6) => arr(hits).slice(0, max).map((h) => `${h.file}${h.line ? `:${h.line}` : ""} ${h.detail} (${h.ruleId})`).join("; ") + (arr(hits).length > max ? `; and ${hits.length - max} more` : "");
+
+/** An exception names each of its files, and never more than this many. */
+export const MAX_DRAWN_FILES = 40;
+/**
+ * v1.1.6 (MTH-09): what "Allow These Exact Files" would cover: the refused files themselves, never a folder or a pattern. null = nothing to
+ * allow, too many files to name, or a name (such as "[id]") that no exception can hold, so the button is not even shown. -> { files }
+ */
+export function drawnScope(blocks) {
+  const files = [...new Set(arr(blocks).map((b) => slash(b?.file)).filter(Boolean))];
+  if (!files.length || files.length > MAX_DRAWN_FILES) return null;
+  return files.every((f) => validateGlob(f).ok && !/[*?]/.test(f) && /[\p{L}\p{N}]/u.test(f)) ? { files } : null;
+}
 
 // ------------------------------------------------------------------------------------------------ obligations
 

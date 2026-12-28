@@ -1,6 +1,6 @@
 // Mechanism: Hive Studio — off means untouched, three tiers, verbatim directives, one writer per folder, any number of
 // departments, hidden Lead threads, safe file restore, Lead routing and the stop order (docs/DESIGN_RULES.md
-// HST-01..HST-11, HST-13..HST-29). Structure and pure self-tests only: anything with files, git or processes lives in tests/v260_*.
+// HST-01..HST-11, HST-13..HST-34). Structure and pure self-tests only: anything with files, git or processes lives in tests/v260_*.
 import crypto from "node:crypto";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -10,7 +10,7 @@ import { blockAfter, findCalls, matchParen, stripJsComments, verdict } from "./_
 export const guardMeta = {
   id: "studio",
   mechanism: "Hive Studio",
-  rules: ["studio:off-is-identical", "studio:depth-cap", "studio:directive-verbatim", "studio:one-writer-admission", "studio:no-dept-cap", "studio:hidden-threads-and-slim-state", "studio:safe-checkpointed-restore", "studio:lead-routing-and-stop-registry", "studio:login-failover", "studio:full-reports", "studio:checklist-ends-with-job", "studio:read-only-job", "studio:honest-folder-cards", "studio:parallel-tasks-stay-safe", "studio:quota-failover-and-launch-limit", "studio:specialty-is-a-preference", "studio:rest-cards-hide-while-busy", "studio:task-fence-and-return", "studio:blind-review", "studio:no-plain-bypass", "studio:open-files-choice", "studio:lead-seat-is-exact", "studio:no-silent-retry-drop", "studio:royal-needs-click", "studio:council-user-decides", "studio:council-one-validator", "studio:parallel-qa-frozen-hash", "studio:model-diffs-hold-no-secrets"],
+  rules: ["studio:off-is-identical", "studio:depth-cap", "studio:directive-verbatim", "studio:one-writer-admission", "studio:no-dept-cap", "studio:hidden-threads-and-slim-state", "studio:safe-checkpointed-restore", "studio:lead-routing-and-stop-registry", "studio:login-failover", "studio:full-reports", "studio:checklist-ends-with-job", "studio:read-only-job", "studio:honest-folder-cards", "studio:parallel-tasks-stay-safe", "studio:quota-failover-and-launch-limit", "studio:specialty-is-a-preference", "studio:rest-cards-hide-while-busy", "studio:task-fence-and-return", "studio:blind-review", "studio:no-plain-bypass", "studio:open-files-choice", "studio:lead-seat-is-exact", "studio:no-silent-retry-drop", "studio:royal-needs-click", "studio:council-user-decides", "studio:council-one-validator", "studio:parallel-qa-frozen-hash", "studio:model-diffs-hold-no-secrets", "studio:unfinished-work-is-named", "studio:review-questions-arrive", "studio:one-grant-judge", "studio:nothing-cut-silently", "studio:github-size-limit"],
 };
 
 const ORCH = "server/orchestrator.mjs"; const STUDIO = "server/studio.mjs"; const INDEX = "server/index.mjs"; const SNAP = "server/scoped_snapshots.mjs"; const ROUTER = "server/router.mjs"; const STATE = "server/state_store.mjs";
@@ -520,6 +520,73 @@ export async function run(ctx) {
     need(/PERMISSION_BLOCKED_DIRS = Object\.freeze\(\["windows", [^\]]*"\.ssh", "\.aws", "\.gnupg", "\.kube", "appdata"\]\)/.test(orch), `${ORCH}: system, program, login and app data folders stay closed`);
     need(/A folder card can never open [^\n]*AppData[^\n]*: Studio departments never get it\./.test(ctx.text(ORCH) || ""), `${ORCH}: QUEEN_FORMAT must name the folders no card can open`);
     const O = await mod(ctx, ORCH); const p = O.partitionPermissionRequests([{ kind: "folder_access", path: ["C:", "Users", "x", "AppData", "y"].join("\\") }, { kind: "web_search" }]); need(p.accepted.length === 1 && p.refused.length === 1 && O.promisesFolderCard("Click Allow on the folder-access card below.") && O.promisesFolderCard("I can't read it until you click the folder-access card below.") && !O.promisesFolderCard("There is no folder-access card below.") && !/own\.accepted\.some/.test(note), `${ORCH}: partitionPermissionRequests() self-test failed`);
+  });
+  // HST-30 (v1.1.6)
+  await check("studio:unfinished-work-is-named", async (need) => {
+    const work = fn(studio, "openWork"); const seal = fn(studio, "runProofSeal"); const accept = fn(studio, "acceptJob");
+    need(/rows\(\)\.listTasks\(job\.id\)/.test(work) && !/\bctx\b/.test(work) && /t\.status === "blocked_asset"\) out\.waiting\.push\(row\);/.test(work) && /else if \(done && \["failed", "blocked", "skipped"\]\.includes\(t\.status\) && !nothingToDo\(t, b\)\) out\.lost\.push\(row\);/.test(work) && /if \(!done\) out\.depts\.push\(/.test(work), `${STUDIO}: openWork() reads the saved rows alone, counts every lost task and open department, and only lists waiting pictures`);
+    need(/!\(stuck\.has\(t\.id\) && deptOfLead\.get\(t\.parentId\) === deptId\)/.test(work), `${STUDIO}: a stuck task stays open when a new round starts, because no Lead may plan it again`);
+    need(/const incomplete = isOpen\(open\) && \["proven", "accepted_unproven"\]\.includes\(verdict\[0\]\);/.test(seal) && /incomplete \? \["unverified", `Not complete: /.test(seal), `${STUDIO}: a job with unfinished work is never called proven`);
+    need(/if \(merge && isOpen\(open\) && confirmIncomplete !== true\) throw httpError\(409, [^\n]*code: "job_incomplete"/.test(accept) && before(accept, /quality_unproven/, /job_incomplete/) && before(accept, /job_incomplete/, /worktrees\.merge\(/), `${STUDIO}: merging part of the work needs its own yes, before anything is merged`);
+    need(/confirmIncomplete: i\.confirmIncomplete === true/.test(src("server/v2_routes.mjs")), "server/v2_routes.mjs: accept must hand over confirmIncomplete");
+    need(/isOpen\(open\) \? `, but not complete: /.test(studio) && /## Not finished/.test(fn(studio, "queenReview")) && /studioChecklist\(cl, job\.status, \{ incomplete: /.test(studio), `${STUDIO}: the chat, the Queen and the steps are told what is open`);
+    for (const rel of ["web/hill_card.js", "web/pivot_card.js"]) need(/\.\.\.\(open \? \{ confirmIncomplete: true \} : \{\}\)/.test(src(rel)) && /This job is not complete, and only the finished part is merged\. Still open: \$\{open\}/.test(src(rel)), `${rel}: the question before a merge names what is open and sends the extra yes`);
+    for (const rel of ["web/hill_card.js", "web/pivot_card.js"]) need(/withFileCheck\(acceptSender\(/.test(src(rel)), `${rel}: a question of the server before a merge is asked, never a dead end`);
+    need(["seal_unverified", "quality_unproven", "job_incomplete"].every((c) => accept.includes(`code: "${c}"`) && src("web/hill_card.js").includes(`${c}: "confirm`)), "web/hill_card.js: acceptSender() must know every question of acceptJob()");
+    const H = await mod(ctx, "web/hill_card.js"); const S = await mod(ctx, "server/step_checklist.mjs"); const cl = { steps: [{ status: "in_progress" }, { status: "pending" }] }; const now = (c) => c.steps.map((s) => s.status).join();
+    need(H.incompleteText({ depts: [{ dept: "A", status: "blocked" }], tasks: [], count: 1 }) === "A (blocked)" && H.incompleteText(null) === "", "web/hill_card.js: incompleteText() self-test failed");
+    const open = S.studioChecklist(cl, "ready", { incomplete: true }); need(now(open) === "failed,pending" && now(S.studioChecklist(open, "ready")) === "done,pending" && now(S.studioChecklist(cl, "ready")) === "done,pending", "server/step_checklist.mjs: unfinished work never ticks a step, and the repaired job ends that same step");
+  });
+  // HST-31 (v1.1.6)
+  await check("studio:review-questions-arrive", async (need) => {
+    const offer = fn(studio, "offerReviewQuestions");
+    need(/questions: parsed\.userQuestions \|\| \[\]/.test(fn(studio, "queenReview")), `${STUDIO}: queenReview() must hand her questions on`);
+    need(/\["ready", "kept", "failed"\]\.includes\(rows\(\)\?\.getJob\(ctx\.id\)\?\.status\)\) orch\(\)\.offerQuestions\?\.\(ctx\.threadId, questions\);/.test(offer), `${STUDIO}: her questions become a card only when the job is really closed`);
+    const ends = [...studio.matchAll(/offerReviewQuestions\(ctx, rv\.questions\);/g)]; need(ends.length === 3 && ends.every((m) => /close(?:Job|ReadOnly)\(ctx/.test(studio.slice(Math.max(0, m.index - 1600), m.index))), `${STUDIO}: an audit, a failed and a finished job all ask, after they are closed`);
+    need(/const held = Boolean\(retry\?\.ok && rv\.questions\?\.length\);/.test(studio) && /if \(held\) sayDropped\(/.test(studio) && /if \(retry\?\.ok && !held\)/.test(studio), `${STUDIO}: a question holds more work back, and the chat says so`);
+    const fail = method(orch, "failureReview"); need(before(fail, /await this\.runQueenActions\(/, /if \(!turn\?\.stopped\) this\.offerQuestions\(threadId, parsed\.userQuestions\);/), `${ORCH}: a question from a failure review arrives too`);
+  });
+  // HST-32 (v1.1.6)
+  await check("studio:one-grant-judge", async (need) => {
+    const OWN = "server/studio_ownership.mjs"; const WAVE = "server/wave_planner.mjs"; const judge = fn(src(OWN), "coveredByGrant");
+    need(/if \(!violation \|\| violation\.deptId \|\| !\["shared", "unowned"\]\.includes\(violation\.reason\)\) return false;/.test(judge) && /isInside\(fold\(file\.path\), fold\(n\.path\)\)/.test(judge), `${OWN}: a grant never opens a folder another department owns`);
+    need(/audit\.violations\.filter\(\(v\) => !coveredByGrant\(v, grants\)\);/.test(studio) && /coveredByGrant\(v, r\.item\.sharedGrants/.test(src(WAVE)) && !/granted\.has\(/.test(studio + src(WAVE)), `${STUDIO}, ${WAVE}: coveredByGrant() is the only judge of a shared file`);
+    const ask = fn(studio, "arbitrateShared"); need(/normalizeDeptPath\(p\)/.test(ask) && (ask.match(/was not started: /g) || []).length >= 2 && /Off limits, because other departments own them: /.test(ask) && /ownedInside\(p, own\)/.test(ask), `${STUDIO}: a request that cannot run is refused by name, and the bee is told which folders stay closed`);
+    need(/else if \(brief\.requestedBy && !readOnly && !audit\.files\.length\) \{/.test(studio) && /const clean = !tries\.length;/.test(studio) && /startsWith\(NO_CHANGE\)/.test(fn(studio, "openWork")), `${STUDIO}: a file request that needs no edit is settled in one try, and only when no try was rejected`);
+    const O = await mod(ctx, OWN); const config = { departments: [{ id: "a", owns: ["ui"] }, { id: "b", owns: ["lib/core"] }], sharedPaths: ["package.json"] }; const may = (f, g) => O.coveredByGrant(O.effectiveAuditChanges([f], "a", config).violations[0], [g]);
+    need(may("lib/x/y.txt", "lib") && may("package.json", "package.json") && !may("lib/core/y.txt", "lib") && !may("library/y.txt", "lib") && !may("lib/y.txt", "**") && !may("lib/y.txt", "../lib") && O.ownedInside("lib", config).length === 1, `${OWN}: coveredByGrant() self-test failed`);
+  });
+  // HST-33 (v1.1.6)
+  await check("studio:nothing-cut-silently", async (need) => {
+    const lead = fn(studio, "lead"); const parse = fn(studio, "parseLeadReply"); const review = fn(studio, "queenReview");
+    need(/for \(const x of answer\.dropped\) tellLead\(ctx, dept, x\);/.test(lead), `${STUDIO}: what a Lead's answer loses to a limit is told`);
+    need(/clipReport\(String\(raw\?\.summary \?\? ""\)\.trim\(\), REVIEW_REPORT_CHARS_INLINE\)/.test(parse) && !/\.slice\(0, \d/.test(parse.replace(/climbs: [^\n]*/, "")), `${STUDIO}: parseLeadReply() cuts nothing without a mark or a name`);
+    need(/ctx\.notes\.push\(/.test(fn(studio, "tellLead")) && /save\(ctx, \{ spent: \{ told: ctx\.told \} \}\);/.test(fn(studio, "tellLead")) && /told: \(job\.spent\?\.told \|\| \[\]\)/.test(fn(studio, "newContext")) && /toldRead\(ctx, told, "queen"\);/.test(review) && /toldRead\(ctx, results4lead\.told, "lead"\);/.test(studio) && /Not carried out as you asked:/.test(studio), `${STUDIO}: tellLead() reaches the Queen's notes and the Lead's next round`);
+    need(/Buffer\.byteLength\(s, "utf8"\)/.test(review) && /- size\(build\("", ""\)\)/.test(review) && /fitNotes\(notes, \{ room: /.test(review) && /fitReports\(list, \{ room: Math\.max\(0, room - size\(noted\)\) \}\)/.test(review), `${STUDIO}: after the fixed text, the notes and the reports share what the Queen's CLI has room for, in bytes`);
+    const fit = src("server/studio_reports.mjs"); need(/while \(list\.length && bytes\(text\(list, NOTE_CHARS\.at\(-1\)\)\) > room\) list = list\.slice\(1\);/.test(fn(fit, "fitNotes")) && /while \(bytes\(text\) > room && n > 200\)/.test(fn(fit, "fitReports")) && /if \(bytes\(text\) <= room\) return text;/.test(fn(fit, "fitReports")), "server/studio_reports.mjs: fitNotes() and fitReports() measure what they return");
+    const F = await mod(ctx, "server/studio_reports.mjs"); const wide = "\u4e16".repeat(3000); const size = (s) => Buffer.byteLength(s, "utf8"); const notes = F.fitNotes(Array(40).fill(wide), { room: 3000 }); const reports = F.fitReports(Array.from({ length: 12 }, (_, i) => ({ head: `### D${i}`, body: wide, end: "" })), { room: 5000 });
+    need(size(notes) <= 3000 && /older notes are not shown/.test(notes) && size(reports) <= 5000 && /### D11/.test(reports) && /no room for this report|Truncated at/.test(reports), "server/studio_reports.mjs: fitNotes() / fitReports() self-test failed");
+    need(/typeof tailOf === "function" \? tailOf\(\{ runHint, maxBytes: this\.queenPromptBytes\(runHint\) \}\)/.test(method(orch, "runStudioReview")), `${ORCH}: the review is built for the CLI that reads it`);
+    need(/getDepartment\(task\.deptId\) \|\| dept\)\.threadId/.test(fn(studio, "savedReply")), `${STUDIO}: the answer to a file request is read from the department that ran it`);
+    need(/Studio job failed: \$\{oneLine\(Object\.entries\(ctx\.reports\)\.map\(/.test(studio), `${STUDIO}: a failed job names every department`);
+    const L = await mod(ctx, STUDIO); const block = (m, v) => `${m}:\n\`\`\`json\n${JSON.stringify(v)}\n\`\`\``; const r = L.parseLeadReply(`${block("DEPT_DISPATCH", { tasks: Array.from({ length: 9 }, (_, i) => ({ name: `T${i}`, task: "x" })) })}\n\n${block("DEPT_REPORT", { status: "done", summary: "y".repeat(9000) })}`);
+    need(r.tasks.length === 8 && r.dropped.length === 1 && /T8/.test(r.dropped[0]) && r.report.summary.length === 9000, `${STUDIO}: parseLeadReply() self-test failed`);
+  });
+  // HST-34 (v1.1.6)
+  await check("studio:github-size-limit", async (need) => {
+    const FILES = "server/uncommitted_files.mjs"; const WT = "server/git_worktrees.mjs"; const CARD = "web/file_check_card.js"; const files = src(FILES); const wt = src(WT); const card = src(CARD); const F = await mod(ctx, FILES);
+    need(F.GITHUB_MAX_FILE_BYTES === 100 * 1024 * 1024 && /GITHUB_MAX_FILE_BYTES = 100 \* 1024 \* 1024;/.test(files), `${FILES}: GitHub's limit is 100 MB`);
+    need(/size > GITHUB_MAX_FILE_BYTES && !\(await inLfs\(root, f\.path\)\)/.test(fn(files, "describe")) && /tooLarge \? TOO_LARGE/.test(fn(files, "describe")), `${FILES}: such a file is locked, unless Git LFS keeps it`);
+    const saving = fn(files, "saveLocked"); need(before(saving, /await tooLargeOf\(root, blobs\)/, /"commit"/) && /if \(heavy\) throw fail\(/.test(saving), `${FILES}: what Git really holds is measured before the commit`);
+    const refuse = fn(wt, "refuseTooLarge"); need(/"rev-list", "--objects"/.test(refuse) && /code: "size_check_failed"/.test(refuse) && /code: TOO_LARGE_CODE/.test(refuse), `${WT}: every commit of the range counts, and a check that cannot run refuses the merge`);
+    need(before(fn(wt, "merge"), /await refuseTooLarge\(root, "HEAD", candidate/, /"merge-tree"/) && before(fn(wt, "integrate"), /await refuseTooLarge\(cwd, before, candidate/, /"merge-tree"/), `${WT}: merge() and integrate() check it before anything is touched`);
+    need(/tooLargeOf\(root, listedObjects\(r\.stdout\)\)/.test(refuse) && /readSizes\(out, code, want\)/.test(fn(files, "objectSizes")), `${WT}, ${FILES}: every listed object is measured, and an error of Git refuses`);
+    need(/throw new Error\("Git listed the objects/.test(fn(wt, "listedObjects")) && /if \(code !== 0\) throw/.test(fn(files, "readSizes")) && /if \(!want\.every\(\(id\) => sizes\.has\(id\)\)\) throw/.test(fn(files, "readSizes")), `${WT}, ${FILES}: an answer of Git that cannot be read is an error`);
+    const W = await mod(ctx, WT); const id = "a".repeat(40); const threw = (f) => { try { f(); return false; } catch { return true; } }; const odd = "x\u2028y.bin";
+    need(W.listedObjects(`${id}\n${id} ${odd}\n`)[1].path === odd && threw(() => W.listedObjects("oops")) && threw(() => F.readSizes(`${id} blob 1\n`, 1, [id])) && F.readSizes(`${id} blob 1\n`, 0, [id]).get(id).size === 1, `${WT}: listedObjects() / readSizes() self-test failed`);
+    need(/!f\.big \|\| seen\.get\(f\.path\)\.big === true/.test(card), `${CARD}: a file that grew over 50 MB loses its automatic tick`);
+    need(!/filter-branch|filter-repo|"rebase"/.test(files + wt), `${WT}: history is never rewritten`);
+    need(/!f\.locked && !f\.big/.test(card) && /const all = new Set\(bulk\(card\.check\)\);/.test(card) && /const can = bulk\(card\.check\);/.test(card), `${CARD}: the box for all files never ticks a big one`);
   });
   return out;
 }

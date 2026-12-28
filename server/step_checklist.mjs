@@ -74,18 +74,21 @@ export function settleChecklist(cl) {
  * Only the current step changes: finished -> done · failed -> failed · stopped -> skipped · paused -> pending · going on -> in progress.
  * Nobody knows whether a later step was done too, so it stays pending. `jobEnd` remembers what was written last: the same news may come
  * twice, and the second time must not settle the next step.
+ * v1.1.6 (HST-30): a job that ended with unfinished work (incomplete) never marks its step as done. When such a job goes on, that very
+ * step goes on (openStep), so a repaired job ends with a finished step.
  */
-export function studioChecklist(cl, status) {
+export function studioChecklist(cl, status, { incomplete = false } = {}) {
   if (!cl || !Array.isArray(cl.steps)) return cl;
   const running = cl.steps.findIndex((s) => s.status === "in_progress");
-  const current = running >= 0 ? running : cl.steps.findIndex((s) => s.status === "pending");
-  const to = ["ready", "merged", "kept"].includes(status) ? "done"
+  const current = running >= 0 ? running : cl.steps[cl.openStep]?.status === "failed" ? cl.openStep : cl.steps.findIndex((s) => s.status === "pending");
+  const to = ["ready", "merged", "kept"].includes(status) ? (incomplete ? "failed" : "done")
     : status === "failed" ? "failed"
       : ["stopped", "cancelled", "orphaned"].includes(status) ? "skipped"
         : ["parked", "paused_on_restart"].includes(status) ? "pending"
           : "in_progress";
   if (current < 0 || cl.jobEnd === to || cl.steps[current].status === to) return cl;
-  return { ...cl, jobEnd: to, steps: cl.steps.map((s, i) => (i === current ? { ...s, status: to } : s)) };
+  const { openStep, ...rest } = cl;
+  return { ...rest, jobEnd: to, ...(incomplete && to === "failed" ? { openStep: current } : {}), steps: cl.steps.map((s, i) => (i === current ? { ...s, status: to } : s)) };
 }
 
 /** Outcome of one finished bee -> step status (a bee that was held back or stopped by the user did not fail). */

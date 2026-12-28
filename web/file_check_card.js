@@ -59,14 +59,15 @@ export function fileCheckHtml({ id = "", kind = "bees", folder = true, project =
     + `<div class="perm-actions">${act("save", saveLabel({ kind, check, writing }), unborn ? "ghost" : "primary")}${folder && kind !== "merge" ? act("folder", `Work in the Project Folder Instead${unborn ? " (Suggested)" : ""}`, unborn ? "primary" : "ghost") : ""}${act("without", kind === "merge" ? (none ? "Merge Now" : "Merge and Leave Them") : none ? "Start Now" : "Start Without Them")}${id && id !== "dialog" ? `<button type="button" class="btn sm ghost" data-fc-reload${doing === "reload" ? " disabled" : off}>${doing === "reload" ? DOING.reload : "Check Again"}</button>` : ""}${act("cancel", "Cancel")}</div></section>`;
 }
 
-const tickable = (check) => arr(check?.files).filter((f) => !f.locked).map((f) => f.path);
+/** HST-34: what the box for all files ticks. A big file is only ever ticked by hand. */
+const bulk = (check) => arr(check?.files).filter((f) => !f.locked && !f.big).map((f) => f.path);
 /** Put the ticks, the counter and the save button of one drawn card in line with what the user picked. */
 export function applyTicks(root, card) {
   if (!root || !card?.check) return;
-  const can = tickable(card.check);
+  const can = bulk(card.check);
   for (const box of root.querySelectorAll("[data-fc-path]")) box.checked = card.selected.has(box.dataset.fcPath);
   const all = root.querySelector("[data-fc-all]");
-  if (all) { all.checked = can.length > 0 && card.selected.size === can.length; all.indeterminate = card.selected.size > 0 && card.selected.size < can.length; }
+  if (all) { all.checked = can.length > 0 && can.every((p) => card.selected.has(p)); all.indeterminate = card.selected.size > 0 && !all.checked; all.disabled = Boolean(card.busy) || !can.length; }
   const label = root.querySelector("[data-fc-count]");
   if (label) label.textContent = `${card.selected.size} of ${card.check.total} ticked`;
   const save = root.querySelector('[data-fc-choice="save"]');
@@ -77,14 +78,20 @@ export function applyTicks(root, card) {
   }
 }
 export const startTicks = (check) => new Set(check?.startBlocked ? [] : arr(check?.files).filter((f) => f.ticked && !f.locked).map((f) => f.path));
-/** Ticks the user made survive a new list, as far as those files are still in it. */
+/**
+ * Ticks survive a new list, as far as those files are still in it. HST-34: a file that has grown over 50 MB meanwhile starts without one,
+ * because its tick may have come by itself. A tick a big file already had was made by hand (nothing else ticks one), so it stays.
+ */
 const keepTicks = (old, check) => {
   if (check?.startBlocked) return new Set();
-  const seen = new Set(arr(old.check?.files).map((f) => f.path));
-  return new Set(arr(check?.files).filter((f) => !f.locked && (seen.has(f.path) ? old.selected.has(f.path) : f.ticked)).map((f) => f.path));
+  const seen = new Map(arr(old.check?.files).map((f) => [f.path, f]));
+  return new Set(arr(check?.files).filter((f) => !f.locked && (seen.has(f.path) ? old.selected.has(f.path) && (!f.big || seen.get(f.path).big === true) : f.ticked && !f.big)).map((f) => f.path));
 };
 function onTick(card, box) {
-  if (box.dataset.fcAll !== undefined) card.selected = new Set(box.checked ? tickable(card.check) : []);
+  if (box.dataset.fcAll !== undefined) {
+    const all = new Set(bulk(card.check));
+    card.selected = new Set([...(box.checked ? all : []), ...[...card.selected].filter((p) => !all.has(p))]); // a big file the user ticked by hand stays as it is
+  }
   else if (box.checked) card.selected.add(box.dataset.fcPath);
   else card.selected.delete(box.dataset.fcPath);
 }

@@ -15,6 +15,14 @@ export const STUCK_TAIL_MAX_CHARS = 1600;
 export const STUCK_CARDS_PER_JOB = 3;
 /** The buttons, word for word. The server maps the clicked text back to its action, so nothing else can be sent. */
 export const STUCK_LABELS = Object.freeze({ investigate: "Fresh-Eyes Investigator", council: "Ask a Council", retry: "Try a Different Approach", leave: "Leave It" });
+/**
+ * v1.1.6 (MTH-09): one more button, only on a card whose task failed on nothing but shapes or labels drawn in code (entry.contractFiles).
+ * It stands apart from the four, because every other card must never show it.
+ */
+export const STUCK_ALLOW = "allow_files";
+export const STUCK_ALLOW_LABEL = "Allow These Exact Files";
+/** The text of one button. */
+export const stuckLabel = (action) => (action === STUCK_ALLOW ? STUCK_ALLOW_LABEL : STUCK_LABELS[action]);
 
 const SIGNATURE_LINES = 12;
 const LOCATION_LINES = 3;
@@ -109,15 +117,22 @@ const WHY = Object.freeze({
   qa_findings: (e) => `Check and live test still finds this after its fix: ${e.title}.`,
 });
 
+/** What the extra button would allow, so nobody clicks it blind. The whole list goes to the chat with the card (server/studio.mjs). */
+const allowText = (e) => {
+  const files = [...new Set((e?.contractFiles || []).map((x) => x.file))];
+  if (!files.length) return "";
+  return ` The production contract refused shapes or labels drawn in code in ${files.length === 1 ? files[0] : `${files.length} files (listed above)`}. "${STUCK_ALLOW_LABEL}" makes an exception for ${files.length === 1 ? "that file" : "those files"} and tries again.`;
+};
+
 /** The question on the card. Plain words, and never more than the server knows. */
 export function stuckQuestion(entry) {
   const why = (WHY[entry?.trigger] || (() => "This work is going round in circles."))({ ...entry, title: oneLine(entry?.title || "A task", 90) });
-  return `${why}${entry?.error ? ` Error: ${oneLine(entry.error, 180).replace(/[.\s]+$/, "")}.` : ""}${entry?.councilBrief ? " A council wrote a new brief. Try a Different Approach uses it." : ""} What should happen now?`;
+  return `${why}${entry?.error && !entry.contractFiles?.length ? ` Error: ${oneLine(entry.error, 180).replace(/[.\s]+$/, "")}.` : ""}${entry?.councilBrief ? " A council wrote a new brief. Try a Different Approach uses it." : ""}${allowText(entry)} What should happen now?`;
 }
-/** The buttons this card offers, in order. An investigator that already looked once, and a council whose brief is there, are not offered again. */
-export const stuckActions = (entry) => STUCK_ACTIONS.filter((a) => (a !== "investigate" || !entry?.investigated) && (a !== "council" || !entry?.councilBrief));
+/** The buttons this card offers, in order. The one that makes an exception is always the last: key 1 must never grant anything. An investigator that already looked once, and a council whose brief is there, are not offered again. */
+export const stuckActions = (entry) => [...STUCK_ACTIONS.filter((a) => (a !== "investigate" || !entry?.investigated) && (a !== "council" || !entry?.councilBrief)), ...(entry?.contractFiles?.length ? [STUCK_ALLOW] : [])];
 /** Clicked button text -> action, or null. */
-export const stuckActionOf = (label) => STUCK_ACTIONS.find((a) => STUCK_LABELS[a] === label) || null;
+export const stuckActionOf = (label) => [STUCK_ALLOW, ...STUCK_ACTIONS].find((a) => stuckLabel(a) === label) || null;
 
 /**
  * The Fresh-Eyes prompt: the user's words, the failure and the code (its working folder). Deliberately without any earlier

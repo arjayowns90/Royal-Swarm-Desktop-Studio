@@ -202,7 +202,7 @@ describe("phase 4: stand-ins and owed assets", () => {
     const { gate, pid } = makeStore({ dir }); approve(gate, pid, DRAFT({ rules: [token, words] })); assert.equal(gate.checkFiles(pid, dir, ["ui/hud/bar.gd"]).hits.length, 0); assert.ok(gate.checkFiles(pid, dir, ["src/food.gd"]).blocks.length);
   });
   test("an unclear hit is a debt that keeps the gate closed and costs no attempt", () => {
-    const { gate, pid, dir } = makeStore(); approve(gate, pid, DRAFT({ rules: [words] })); write(dir, "src/a.gd", 'var kind = "ITEM"\n');
+    const { gate, pid, dir } = makeStore(); approve(gate, pid, DRAFT({ rules: [words] })); write(dir, "src/a.gd", 'var kind = PLACEHOLDER\n');
     const r = gate.checkFiles(pid, dir, ["src/a.gd"]); assert.equal(r.blocks.length, 0); assert.equal(r.hits.length, 1); gate.noteDebt(pid, r.hits, { checked: ["src/a.gd"] });
     const v = judge(gate, pid, [SAY("meets", "meets")], { focusedFix: "real" }); assert.equal(v.verdict, "PASS"); assert.equal(v.awaitingApproval, false); assert.equal(v.state, "locked"); assert.equal(gate.attempts(pid, "world").length, 0); assert.throws(() => gate.approveProof({ projectId: pid, pillarId: "world", userInitiated: true }), /no passed proof|open findings/);
     write(dir, "src/a.gd", "var kind = 3\n"); assert.equal(judge(gate, pid, [SAY("meets", "meets")]).awaitingApproval, true);

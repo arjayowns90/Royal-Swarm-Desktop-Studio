@@ -903,6 +903,36 @@ plan and edit; the server owns permissions, folders, snapshots, launch counts an
 - Rule: `PERMISSION_BLOCKED_DIRS` stays as it is: no card opens system, program, login or app data folders, or Royal-Swarm's own data. A folder Queen Bee asks for that no card may open gives one plain system line under her answer, with the reason. When her text sends the user to a folder card and none is really waiting in the chat, one line says so; a "no" or "can't" counts only when it is about the card itself. A path the user only mentions never gives such a line. `QUEEN_FORMAT` names the closed folders and says that a granted folder is not for Hive Studio.
 - Safe-Wrapper: `partitionPermissionRequests()` + `noteRefusedPermissions()` in `server/orchestrator.mjs`
 
+### HST-30: Unfinished work is named and never called proven
+- Applies-To: server/studio.mjs, server/step_checklist.mjs, server/v2_routes.mjs, web/hill_card.js, web/pivot_card.js
+- Guard: studio:unfinished-work-is-named
+- Rule: `openWork()` reads from the saved rows alone what a job left open: departments whose newest Lead task is not done, and tasks that failed, were blocked or skipped under a Lead that says "done". Settled are a task that a finished one replaced and a file request that needed no edit. When Queen Bee sends a department another round, what the older round lost counts as handed on, except a stuck task: no Lead may plan it again, so it stays open. A picture that waits for a generator is told but blocks nothing. While something is open the Proof Seal is `unverified` ("Not complete: ..."); it asks the same `isOpen()` as the job view and the merge, and names a waiting picture apart from it. The chat, the review of Queen Bee and both cards name it, and the step of the checklist stays open until the job is repaired. `acceptJob()` merges the finished part only with `confirmIncomplete: true` (else 409 `job_incomplete`); Keep needs no extra yes. When the server asks for a yes the card did not know about (the gate closed meanwhile), both cards show that question and go on with the answer, never a dead end.
+- Safe-Wrapper: `openWork()` + `isOpen()` + `openText()` in `server/studio.mjs`, `incompleteText()` + `acceptSender()` in `web/hill_card.js`
+
+### HST-31: What Queen Bee asks in a review reaches the user
+- Applies-To: server/studio.mjs, server/orchestrator.mjs
+- Guard: studio:review-questions-arrive
+- Rule: `USER_QUESTIONS` of a job review become a card after the job is closed as ready, kept or failed, never for a stopped or paused one. A question comes before more work: a `DEPT_DISPATCH` in the same answer is not started, costs no round, and one chat line says so. The review of a single failed bee (`failureReview()`) offers its questions too; the same question is asked once.
+- Safe-Wrapper: `offerReviewQuestions()` in `server/studio.mjs`
+
+### HST-32: One judge decides about files outside a department
+- Applies-To: server/studio_ownership.mjs, server/studio.mjs, server/wave_planner.mjs
+- Guard: studio:one-grant-judge
+- Rule: `coveredByGrant()` alone decides whether a bee may write a file its department does not own. A granted folder covers what lies in it, but never a folder of another department inside it, nor one that two departments claim; a wildcard, `..` or the whole project opens nothing. `arbitrateShared()` refuses such requests by name and tells the bee which folders stay closed. A request that turns out to need no edit is settled after one try; after a rejected try "nothing changed" is a failure.
+- Safe-Wrapper: `coveredByGrant()` + `ownedInside()` in `server/studio_ownership.mjs`
+
+### HST-33: Nothing is cut or dropped in silence
+- Applies-To: server/studio.mjs, server/studio_reports.mjs, server/orchestrator.mjs
+- Guard: studio:nothing-cut-silently
+- Rule: `parseLeadReply()` returns `dropped`: one plain sentence for everything over a limit (8 tasks, 8 file requests, 40 paths, 48,000 characters of summary). `tellLead()` puts such a sentence into the notes Queen Bee reads and into the next round of the Lead, and saves it with the job until both have read it, so a pause and a restart lose none. Her review is built for the CLI that really reads it: the fixed instructions come first, then the notes and the department reports share what is left of its byte limit, and every cut carries its mark. The answer to a file request is read from the department that ran it. A failed job names every department with its reason.
+- Safe-Wrapper: `tellLead()` in `server/studio.mjs`, `shareBudget()` + `clipReport()` + `fitNotes()` + `fitReports()` in `server/studio_reports.mjs`
+
+### HST-34: The app never saves or merges a file GitHub refuses
+- Applies-To: server/uncommitted_files.mjs, server/git_worktrees.mjs, web/file_check_card.js
+- Guard: studio:github-size-limit
+- Rule: GitHub refuses a push when any commit in it holds a file over 100 MB. Such a file is locked in the file card unless Git LFS keeps it, and a save measures what Git really stored before it commits. `merge()` and `integrate()` measure every commit of the range before they touch anything, so a file that one commit adds and the next one deletes is refused too (409 `file_too_large`); a check that cannot run refuses as well, and so does a line of Git that cannot be read or a Git that ends with an error. History is never rewritten and the user is never told to do it. A file over 50 MB is only ever ticked by hand: the box for all files leaves it alone and keeps a tick the user made, and a file that grew over 50 MB since the last list loses its automatic tick.
+- Safe-Wrapper: `tooLargeOf()` in `server/uncommitted_files.mjs`, `refuseTooLarge()` in `server/git_worktrees.mjs`
+
 ## Mechanism: Production Methods
 
 A project may have a production contract: which method makes each hard part, what must be proven before work is scaled up,
@@ -964,6 +994,13 @@ A project without a contract is a legacy project and behaves exactly as before.
 - Rule: The Wax Seal says that the work builds; `spent.proofSeal` beside it says whether the hard parts are proven. Checks the user approved with the contract run in the Wax Seal, and a required one that did not run makes it `unverified`. While the gate is closed `acceptJob()` merges only with `confirmQualityUnproven: true`, never opens the gate, and no plan item is ticked. The Queen's review gets both seals and the exceptions in force. A passed proof does not open the gate by itself: the user approves the picture they saw (`approveProof()` with its `captureHash`; a newer proof is refused). The `/production-gate` routes take only the exceptions in `USER_EXCEPTIONS`, unknown fields are refused, and a grant is ended only through its own project. The proof card (`web/pivot_card.js`) is plain DOM in the chat (GPU-00, GPU-01), stays hidden without an approved contract, shows a closed gate even before the first job, offers "Continue Without Proof" after a question (`accepted_unproven`, never PASS), calls a plateau only "Two focused fixes did not improve this", and says before a merge that scaling stays locked.
 - Safe-Wrapper: `runProofSeal()` + `acceptJob()` in `server/studio.mjs`
 - Exceptions: `user_continue_unproven` (the user goes on without proof); `user_override_unproven` (the user switches the rule off for one named part, and it counts as accepted, never as proven)
+
+### MTH-09: Only what a job adds counts, and the user can allow exact files
+- Applies-To: server/method_checks.mjs, server/production_gate.mjs, server/studio.mjs, server/stuck_loop.mjs, server/methods_upgrade.mjs
+- Guard: methods:only-new-findings-count
+- Rule: The two text detectors compare a file with how it was when the job began. A finding is known by its rule and its line without spaces, each as often as it stood there: a moved line stays old, a changed or a second one is new. An open debt keeps the measure it was made with, so later work cannot wash it out; without a measure everything counts. Test files are skipped unless a rule names them, and ordinary nouns ("ITEM", "FOOD") count only where they are drawn as a label. When a task fails on nothing else, its stuck card has one more button, "Allow These Exact Files": the user's click makes the exception `registered_vector_or_hud` for exactly these files, under exactly the rules that refused them, and tries again. It is the last button, so key 1 never grants anything. Only a rule about shapes and labels drawn in code can be answered that way (`allowsDrawn()`), asked again on the click together with the contract revision. Never a folder or a pattern: over 40 files, or a file name no path rule can hold (such as "[id]"), get no button. Under MTH-05 this exception never excuses a flat picture or a forbidden kind of file. The exception and the note that finds it again are saved in one step before the retry starts. A retry that cannot start, or a job that ends before a bee that may write, takes it back; the note stays until it is really gone, and a failure is said. It opens no locked gate and ends with the contract. Checkpointed jobs compare with the first copy they made of a file, and before such a job ends, also by a failure or a stop, what its bees left in the folder is checked and becomes a debt (`noteLeftDebt()`), so the next job never takes it for old. No limit hides a finding: a clear one is always listed and never dropped from the debts, and files that were not completely looked at stay open by name (`LIMIT_KEY`) until they were.
+- Safe-Wrapper: `runDetectors({ readBefore, allowed })` + `drawnScope()` + `allowsDrawn()` in `server/method_checks.mjs`, `drawnFiles()` + `allowDrawnFiles()` + `takeBack()` in `server/production_gate.mjs`, `noteLeftDebt()` in `server/studio.mjs`
+- Exceptions: `registered_vector_or_hud` (the user allows shapes and labels drawn in code in named files)
 
 
 ## Mechanism: Honey Climb

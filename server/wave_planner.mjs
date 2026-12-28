@@ -2,7 +2,7 @@
 // self-reported BLOCKED detection, control-marker neutralization, and post-batch diff audit.
 // Zero model calls, zero network, zero disk side effects.
 import { formatFixGuardGateLines } from "./design_rules.mjs"; // v2.1.7 fix-bee regression-guard gate lines
-import { effectiveAuditChanges } from "./studio_ownership.mjs"; // v2.6.0 Studio: effective department owner of a file
+import { coveredByGrant, effectiveAuditChanges } from "./studio_ownership.mjs"; // v2.6.0 Studio: effective department owner of a file
 
 export const CONTRACT_MAX_CHARS = 1500;
 export const REVIEW_FLAGS_MAX_CHARS = 1500;
@@ -464,9 +464,8 @@ export function auditBatchChanges(results, { caseInsensitive = true, studio = nu
     const files = Array.isArray(r?.diffStat?.files) ? r.diffStat.files : [];
     if (!files.length) continue;
     if (studio && r?.item?.deptId) {
-      const granted = new Set(cleanOwns(r.item.sharedGrants, { caseInsensitive }));
       const { violations } = effectiveAuditChanges(files, r.item.deptId, studio, { caseInsensitive });
-      const bad = violations.filter((v) => !granted.has(normalizeOwnedPath(v.path, { caseInsensitive, file: true })));
+      const bad = violations.filter((v) => !coveredByGrant(v, r.item.sharedGrants, { caseInsensitive })); // HST-32
       if (bad.length) ownerViolations.push({ workerId: r.workerId, name: r.name || r.workerId, deptId: r.item.deptId, violations: bad });
     }
     const owns = cleanOwns(r?.item?.owns, { caseInsensitive });

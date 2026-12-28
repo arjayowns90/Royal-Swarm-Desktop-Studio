@@ -27,7 +27,7 @@ import { git } from "./checkpoints.mjs";
 import { LEAD_NO_POPUP_RULE, NO_POPUP_RULES } from "./headless_rules.mjs";
 import { jsonEnd } from "./json_scan.mjs";
 import { OBLIGATION_ID_RE } from "./methods.mjs";
-import { describeHits, isAssetFile } from "./method_checks.mjs";
+import { MAX_DRAWN_FILES, TEXT_DETECTORS, describeHits, isAssetFile } from "./method_checks.mjs";
 import { productionGateOf } from "./production_gate.mjs";
 import { hashFiles } from "./proof_capture.mjs";
 import { seatModels } from "./discovery.mjs";
@@ -35,20 +35,20 @@ import { hungRunFeedback } from "./run_watch.mjs";
 import { isScoutItem, isToollessQueenRunner, pickForTask, pickLead, withRoutingPrefs, workerSeatBlock } from "./router.mjs";
 import { effectiveSpecialty, normalizeSpecialty, specialtyChoices } from "./specialties.mjs";
 import { applyPlannedOps, normalizeProjectStudio } from "./state_store.mjs";
-import { detectGameEngine, effectiveAuditChanges, fencedChanges, resolveOwner, scanRepoForSuggestions, settleFence } from "./studio_ownership.mjs";
+import { coveredByGrant, detectGameEngine, effectiveAuditChanges, fencedChanges, normalizeDeptPath, ownedInside, resolveOwner, scanRepoForSuggestions, settleFence } from "./studio_ownership.mjs";
 import { deniedFeedback, deniedWhat, partialText } from "./tool_denied.mjs";
 import { FILES_CODE, checkView, coversFiles, isSourceCode, missingFilesNote, secretName, secretText } from "./uncommitted_files.mjs";
 import { DIFF_CONFIG, DIFF_FLAGS, diffLines, skippedNote } from "./diff_parts.mjs";
 import { readableChange } from "./council_evidence.mjs";
 import { COUNCIL_BRIEF_MAX } from "./council_stages.mjs";
 import { STUDIO_ADDONS, STUDIO_ICON_PALETTE, STUDIO_PRESETS, buildDepartmentsFromPreset, createCustomDepartment, normalizeEngine, sharedPathsFor } from "./studio_presets.mjs";
-import { STUCK_ACTIONS, STUCK_CARDS_PER_JOB, decideTask, excludedKind, failureSignature, failureTail, investigatorPrompt, sealFailureOf, sealRepeats, stuckQuestion } from "./stuck_loop.mjs";
+import { STUCK_ACTIONS, STUCK_ALLOW, STUCK_ALLOW_LABEL, STUCK_CARDS_PER_JOB, decideTask, excludedKind, failureSignature, failureTail, investigatorPrompt, sealFailureOf, sealRepeats, stuckQuestion } from "./stuck_loop.mjs";
 import { scrubWorkerText } from "./keystore.mjs";
 import { fixBrief } from "./parallel_qa.mjs";
 import { RETURN_INSTRUCTION, neutralizeReturnLabels, parseWorkerReturn, returnLines, returnSummary } from "./worker_return.mjs";
 import { cleanOwns, hideQuotedMarks, normalizeOwnedPath, pathsOverlap } from "./wave_planner.mjs";
 import { isObj } from "./shared_utils.mjs";
-import { createReportFiles, reportRules, reviewList } from "./studio_reports.mjs";
+import { REVIEW_REPORT_CHARS, REVIEW_REPORT_CHARS_INLINE, clipReport, createReportFiles, fitNotes, fitReports, reportRules, reviewList, shareBudget } from "./studio_reports.mjs";
 import { studioChecklist } from "./step_checklist.mjs";
 
 // ==== Limits and states — the fixed numbers, and which status means what ====
@@ -64,6 +64,18 @@ export const STUDIO_MAX_QUOTA_REFUNDS = 48;
 const LEAD_REWORK_ROUNDS = 2;
 const QUEEN_REWORK_ROUNDS = 1;
 const MAX_TASKS_PER_PLAN = 8;
+/** The first n entries of every list of an object: what a card shows. The full count goes beside it. */
+const firstOf = (lists, n) => Object.fromEntries(Object.entries(lists).map(([k, v]) => [k, v.slice(0, n)]));
+/** v1.1.6 (HST-33): shared-file requests of one Lead answer, and the paths of one request. What goes beyond is named, never lost in silence. */
+const MAX_SHARED_REQUESTS = 8;
+const MAX_REQUEST_PATHS = 40;
+const MAX_MEMORY_CHARS = 1000;
+/** The newest notes Queen Bee reads in her review; the older ones are counted. */
+const REVIEW_NOTES = 30;
+/** Of a prompt with a byte limit, the review of a job takes at most this share: the rest is her own rules and the chat. */
+const REVIEW_SHARE = 0.6;
+/** Of what the fixed parts of the review leave free, the notes get this share, and more when the reports do not need theirs. */
+const REVIEW_NOTES_SHARE = 0.3;
 /** Waiting tasks named in the summary (the total is always sent, HST-06 keeps /api/state slim). */
 const QUEUE_VIEW_MAX = 40;
 const MAX_OUTSIDE_FILES = 200;
@@ -84,6 +96,8 @@ const HOLDING_JOB = Object.freeze([...RUNNING_JOB, ...PAUSED_JOB, "ready"]);
 const OPEN_TASK = Object.freeze(["queued", "working", "paused_on_restart"]);
 /** v2.9.0 (HST-12): "blocked_asset" = a picture task without a free generator, and the tasks that need it. Only they wait. */
 const LOST_TASK = Object.freeze(["failed", "blocked", "blocked_asset", "skipped", "cancelled"]);
+/** v1.1.6 (HST-32): how the summary of a routed file request starts when the bee changed nothing. Such a request is settled, never retried. */
+const NO_CHANGE = "No file was changed";
 /** What a Lead may plan. Everything else becomes one of these, so no invented type ever reaches the router. */
 export const LEAD_TASK_TYPES = Object.freeze(["code", "test", "docs", "audit", "image_gen"]);
 const TASK_TYPE_ALIASES = Object.freeze({ tests: "test", doc: "docs", documentation: "docs", read: "audit", scout: "audit", review: "audit", image: "image_gen", images: "image_gen", art: "image_gen" });
@@ -181,9 +195,16 @@ function namedSeat(t) {
   return { provider: word(t.provider), ...(model ? { model } : {}) };
 }
 
-/** Lead reply -> { text, tasks, report, sharedRequests, climbs, errors }. */
+/** Lead reply -> { text, tasks, report, sharedRequests, climbs, errors, dropped }. dropped (HST-33): one plain sentence for everything over a limit. */
 export function parseLeadReply(reply) {
   const errors = [];
+  const dropped = [];
+  /** The first `max` of a list; the rest is named. */
+  const atMost = (list, max, what, name = (x) => x) => {
+    if (list.length > max) dropped.push(`only the first ${max} ${what} count, so these were left out: ${oneLine(list.slice(max).map(name).join(", "), 600)}`);
+    return list.slice(0, max);
+  };
+  const all = (v) => strings(v, Infinity);
   const take = (text, marker) => {
     const r = takeMarker(text, marker);
     if (r.error) errors.push(r.error);
@@ -193,8 +214,13 @@ export function parseLeadReply(reply) {
   const s = take(d.text, "SHARED_FILE_REQUEST");
   const c = take(s.text, "DEPT_PROPOSE_CLIMB");
   const p = take(c.text, "DEPT_REPORT");
-  const tasks = d.values.flatMap((v) => (Array.isArray(v) ? v : Array.isArray(v?.tasks) ? v.tasks : [v]))
-    .filter((t) => isObj(t) && String(t.task ?? t.brief ?? "").trim()).slice(0, MAX_TASKS_PER_PLAN)
+  const planned = d.values.flatMap((v) => (Array.isArray(v) ? v : Array.isArray(v?.tasks) ? v.tasks : [v])).filter((t) => isObj(t) && String(t.task ?? t.brief ?? "").trim());
+  const titleOf = (t) => oneLine(t.name || (t.task ?? t.brief), 60);
+  const tasks = atMost(planned, MAX_TASKS_PER_PLAN, "tasks of one plan", titleOf)
+    .map((t) => {
+      for (const [field, max] of [["owns", 40], ["needs", 20], ["files", 40], ["leaveAlone", 40], ["replaces", 10]]) atMost(all(t[field]), max, `entries in "${field}" of the task "${titleOf(t)}"`);
+      return t;
+    })
     .map((t) => ({
       task: String(t.task ?? t.brief).trim(), name: oneLine(t.name, 60) || null, taskType: leadTaskType(t.taskType),
       owns: strings(t.owns), needs: strings(t.needs, 20), files: strings(t.files), leaveAlone: strings(t.leaveAlone), readOnly: t.readOnly === true, effort: ["low", "medium", "high"].includes(t.effort) ? t.effort : null,
@@ -202,16 +228,27 @@ export function parseLeadReply(reply) {
       ...namedSeat(t),
       ...(typeof t.produces === "string" && OBLIGATION_ID_RE.test(t.produces.trim()) ? { produces: t.produces.trim() } : {}), // v2.9.0: the contract obligation this task delivers
     }));
-  const sharedRequests = s.values.flat().filter((r) => isObj(r) && strings(r.paths).length && String(r.task ?? "").trim())
-    .map((r) => ({ paths: strings(r.paths, 10), task: String(r.task).trim(), reason: oneLine(r.reason, 300) })).slice(0, 4);
+  const asked = s.values.flat();
+  const usable = asked.filter((r) => isObj(r) && strings(r.paths).length && String(r.task ?? "").trim());
+  if (usable.length < asked.length) dropped.push(`${asked.length - usable.length} shared file request(s) named no path or no change, so nothing was started for them`);
+  const sharedRequests = atMost(usable, MAX_SHARED_REQUESTS, "shared file requests of one answer", (r) => `${oneLine(r.task, 60)} (${oneLine(all(r.paths).join(", "), 120)})`)
+    .map((r) => ({ paths: atMost(all(r.paths), MAX_REQUEST_PATHS, "paths of one shared file request"), task: String(r.task).trim(), reason: oneLine(r.reason, 300) }));
   const raw = p.values.find(isObj) || null;
+  const memoryText = (m) => {
+    const t = String(m.text).trim();
+    if (t.length > MAX_MEMORY_CHARS) dropped.push(`a memory entry is longer than ${MAX_MEMORY_CHARS} characters, so its end was left out: ${oneLine(t, 80)}`);
+    return t.slice(0, MAX_MEMORY_CHARS);
+  };
+  const memory = (Array.isArray(raw?.memory) ? raw.memory : []).filter((m) => isObj(m) && String(m.text ?? "").trim());
+  const summary = clipReport(String(raw?.summary ?? "").trim(), REVIEW_REPORT_CHARS_INLINE);
+  if (summary.clipped) dropped.push(`the summary of the report is longer than ${REVIEW_REPORT_CHARS_INLINE} characters, so its middle was left out`);
   const report = raw && {
     status: ["done", "rework", "blocked"].includes(raw.status) ? raw.status : "done",
-    summary: String(raw.summary ?? "").trim().slice(0, 4000),
-    memory: (Array.isArray(raw.memory) ? raw.memory : []).filter((m) => isObj(m) && String(m.text ?? "").trim()).slice(0, MAX_MEMORY_PER_REPORT)
-      .map((m) => ({ kind: ["rule", "decision", "note"].includes(m.kind) ? m.kind : "note", text: String(m.text).trim().slice(0, 1000), paths: strings(m.paths, 10) })),
+    summary: summary.text,
+    memory: atMost(memory, MAX_MEMORY_PER_REPORT, "memory entries of one report", (m) => oneLine(m.text, 80))
+      .map((m) => ({ kind: ["rule", "decision", "note"].includes(m.kind) ? m.kind : "note", text: memoryText(m), paths: atMost(all(m.paths), 10, "paths of one memory entry") })),
   };
-  return { text: p.text, tasks, report, sharedRequests, climbs: c.values.filter(isObj).slice(0, 1), errors };
+  return { text: p.text, tasks, report, sharedRequests, climbs: c.values.filter(isObj).slice(0, 1), errors, dropped };
 }
 
 /**
@@ -280,7 +317,7 @@ export function studioRoutingIndex(departments, sharedPaths = []) {
 export function studioQueenBlock(departments, sharedPaths = []) {
   return [
     "## Hive Studio: this project has permanent departments",
-    "Each department has its own Lead with its own folders and memory. All work that changes files goes to a department: a DISPATCH_PLAN with writing workers is not started in this project (read-only scouts are). Work outside every folder below goes to the department closest to it. Give the outcome and the constraints; the Lead plans the steps and the workers. Questions and small talk need no dispatch.",
+    "Each department has its own Lead with its own folders and memory. All work that changes files goes to a department: a DISPATCH_PLAN with writing workers is not started in this project (read-only scouts are). Work outside every folder below goes to the department closest to it. A department can only change its own folders, and nobody, you included, can grant write access to another one's: when a change touches the folders of several departments, write one brief for each owning department, with the exact part it has to do. Give the outcome and the constraints; the Lead plans the steps and the workers. Questions and small talk need no dispatch.",
     ...departments.map((d) => `- ${d.id} | ${oneLine(d.name, 60)} | folders: ${d.owns.join(", ") || "none yet"}${d.scope ? ` | ${oneLine(d.scope, 200)}` : ""}`),
     sharedPaths.length ? `Shared paths no department owns: ${sharedPaths.join(", ")}` : "",
     "Append this section to dispatch (use `needs` only when a department must wait for another one):",
@@ -455,6 +492,41 @@ export function createStudio({
   };
   const workerTasks = (jobId, deptId = null) => rows().listTasks(jobId).filter((t) => t.tier === STUDIO_MAX_TIER && (!deptId || t.deptId === deptId));
 
+  /**
+   * v1.1.6 (HST-30): what of a job is not finished, from its saved rows alone, so a restart, a Resume and an older job get the same answer.
+   * depts = departments whose newest Lead task is not done. lost = tasks that did not finish under a Lead that is done. waiting = pictures
+   * without a free generator, and what needs them. Settled: a task a finished one replaced, and a file request that changed nothing.
+   * A new round of Queen Bee starts a new Lead task, and what an older round lost counts as handed on. Except a stuck task: no Lead may plan
+   * it again (enqueue() refuses it), so it stays open until the user's click has finished it.
+   */
+  function openWork(job) {
+    const all = rows().listTasks(job.id);
+    const newest = new Map(all.filter((t) => t.tier === 2).map((t) => [t.deptId, t])); // rows come in the order they were made
+    const deptOfLead = new Map(all.filter((t) => t.tier === 2).map((t) => [t.id, t.deptId]));
+    const settled = new Set(all.filter((t) => t.status === "done").flatMap((t) => readBrief(t).replaces || [])); // HST-26
+    const stuck = new Set(Object.values(job.spent?.stuck || {}).map((e) => e.taskId).filter(Boolean));
+    const nothingToDo = (t, b) => t.status === "blocked" && Boolean(b.requestedBy) && String(t.summary || "").startsWith(NO_CHANGE);
+    const out = { depts: [], lost: [], waiting: [] };
+    for (const [deptId, leadTask] of newest) {
+      const dept = oneLine(rows().getDepartment(deptId)?.name || deptId, 60);
+      const done = leadTask.status === "done";
+      if (!done) out.depts.push({ dept, status: leadTask.status });
+      for (const t of all) {
+        if (settled.has(t.id) || (t.parentId !== leadTask.id && !(stuck.has(t.id) && deptOfLead.get(t.parentId) === deptId))) continue;
+        const b = readBrief(t);
+        const row = { dept, name: oneLine(b.name || b.task, 80), status: t.status };
+        if (t.status === "blocked_asset") out.waiting.push(row);
+        else if (done && ["failed", "blocked", "skipped"].includes(t.status) && !nothingToDo(t, b)) out.lost.push(row);
+      }
+    }
+    return out;
+  }
+  const isOpen = (open) => open.depts.length + open.lost.length > 0;
+  /** The same in one line for the chat, the seal and the Queen. "" = nothing is open. What only waits for a picture is told apart from it: waitText(). */
+  const some = (list, say, max = 6) => (list.length ? [`${list.slice(0, max).map(say).join(", ")}${list.length > max ? ` and ${list.length - max} more` : ""}`] : []);
+  const openText = (open) => [...some(open.depts, (d) => `${d.dept} (${d.status.replace(/_/g, " ")})`), ...some(open.lost, (t) => `"${t.name}" in ${t.dept} (${t.status})`)].join("; ");
+  const waitText = (open) => some(open.waiting, (t) => `"${t.name}" in ${t.dept}`).join("");
+
   /** The job the UI shows: the open one, else the last one the user has not closed yet. */
   function currentJob(projectId) {
     const jobs = rows()?.listJobs(projectId) || [];
@@ -464,11 +536,13 @@ export function createStudio({
   function jobView(job) {
     const s = job.spent || {};
     const tasks = workerTasks(job.id);
+    const open = ["ready", "stopped", "failed"].includes(job.status) && !s.readOnlyJob ? openWork(job) : null; // HST-30
     return {
       id: job.id, status: job.status, reason: job.reason || null, threadId: job.threadId, workspace: job.workspace, launchesUsed: s.launches || 0, launchesMax: studioLaunchLimit(0, job.limits?.maxLaunches),
       waxSeal: s.waxSeal || { status: "idle", summary: null, checkedAt: null }, pollenTotal: tasks.length, pollenDone: tasks.filter((t) => t.status === "done").length,
       snapshotId: s.snapshotId || null, integrationRef: job.integrationRef || null, integrationHead: s.integrationHead || null, outsideChanges: (s.outsideChanges || []).slice(0, 20), outsideCount: (s.outsideChanges || []).length, councilRunId: job.council?.runId || null, startedAt: s.startedAt || null,
       stopAfterCycle: Boolean(registry.get(job.id)?.stopAfterCycle), ...(s.readOnlyJob ? { readOnlyJob: true } : {}), ...(s.signedOutParked && job.status === "parked" ? { signedOutParked: true } : {}),
+      ...(open && isOpen(open) ? { incomplete: { ...firstOf({ depts: open.depts, tasks: open.lost }, 20), count: open.depts.length + open.lost.length } } : {}),
       ...(s.proofSeal ? { proofSeal: s.proofSeal } : {}), ...(s.gate ? { gate: s.gate } : {}),
       ...(s.fencedChanges?.length ? { fencedChanges: s.fencedChanges.slice(0, MAX_FENCED), fencedCount: s.fencedChanges.length } : {}),
       ...(s.blindReview?.status ? { blindReview: { status: s.blindReview.status, summary: s.blindReview.summary || null, reviews: s.blindReview.reviews || 0, findings: (s.blindReview.findings || []).slice(0, 5).map((f) => ({ severity: f.severity, file: f.file, problem: oneLine(f.problem, 200), confirmed: f.confirmed })), findingsCount: (s.blindReview.findings || []).length, binaryCount: (s.blindReview.binaries || []).length } } : {}),
@@ -620,7 +694,7 @@ export function createStudio({
         return { ...(job.spent?.byDept || {}), ...Object.fromEntries([...this.depts].map(([k, v]) => [k, v.launches])) };
       },
       depts: new Map(), claims: new Map(), queued: new Set(), activeMs: job.spent?.activeMs || 0, since: now(), startedAt: job.spent?.startedAt || now(),
-      gateMode: job.spent?.gate?.mode || null, proof: job.spent?.gate?.pillarId || null, integration: job.spent?.integration || null, snapshotId: job.spent?.snapshotId || null, reports: job.spent?.reports || {}, makers: new Set(job.spent?.makers || []), blockedAssets: { ...(job.spent?.blockedAssets || {}) }, outside: new Set(job.spent?.outsideChanges || []), fenced: new Set(job.spent?.fencedChanges || []), stuck: { ...(job.spent?.stuck || {}) }, approach: { ...(job.spent?.approach || {}) }, fileChoice: job.spent?.fileChoice || null, fileAsk: null, cancelled: false, denied: new Set(), saidSeat: new Set(), notes: [], park: null, closed: false,
+      gateMode: job.spent?.gate?.mode || null, proof: job.spent?.gate?.pillarId || null, integration: job.spent?.integration || null, snapshotId: job.spent?.snapshotId || null, reports: job.spent?.reports || {}, makers: new Set(job.spent?.makers || []), blockedAssets: { ...(job.spent?.blockedAssets || {}) }, outside: new Set(job.spent?.outsideChanges || []), fenced: new Set(job.spent?.fencedChanges || []), stuck: { ...(job.spent?.stuck || {}) }, approach: { ...(job.spent?.approach || {}) }, fileChoice: job.spent?.fileChoice || null, fileAsk: null, cancelled: false, denied: new Set(), saidSeat: new Set(), notes: (job.spent?.told || []).filter((x) => !x.queen).map((x) => x.note), told: (job.spent?.told || []).map((x) => ({ ...x })), methodBlocks: new Map(), park: null, closed: false,
     };
   }
   function setDept(ctx, deptId, patch) {
@@ -780,16 +854,52 @@ export function createStudio({
       outside = cmp.outsideChanges.map((c) => c.relPath);
     }
     // The bee's own report is never asked: the changed files themselves decide whether it stayed inside its folders.
-    const granted = new Set(grants);
     const audit = effectiveAuditChanges(changedFiles, dept.id, ownership(ctx.project));
-    const violations = audit.violations.filter((v) => !granted.has(v.path));
+    const violations = audit.violations.filter((v) => !coveredByGrant(v, grants)); // HST-32
+    const before = await textsBefore(ctx, wt, changedFiles.map((c) => c.path || c));
     // HST-14: Isolated, a fenced file fails the try. In the project folder itself it is only named: the user may have edited it.
     const fenced = fencedChanges([...changedFiles, ...outside], brief);
     if (!wt && violations.length) {
       const bad = changedFiles.filter((c) => violations.some((v) => v.path === c.path));
       await snapshots.restoreSelectedFiles({ snapshotId, selectedPaths: bad.map((c) => c.path), expectedHashes: Object.fromEntries(bad.map((c) => [c.path, c.afterHash])) });
     }
-    return { ok: violations.length === 0 && !(wt && fenced.length), fenced, files: changedFiles.map((c) => c.path || c), added: changedFiles.filter((c) => c.status === "A" || c.status === "added").map((c) => c.path), violations, outside };
+    return { ok: violations.length === 0 && !(wt && fenced.length), fenced, files: changedFiles.map((c) => c.path || c), added: changedFiles.filter((c) => c.status === "A" || c.status === "added").map((c) => c.path), violations, outside, before };
+  }
+
+  /** Git names files from the top of the repository, the contract from the project folder. Files outside the project fall away. */
+  const inProjectOf = (wt, list) => (wt ? list.map((f) => path.relative(wt.cwd, path.join(wt.path, f)).replace(/\\/g, "/")).filter((f) => f && !f.startsWith("..")) : list);
+  /**
+   * MTH-09: how the files in which the contract finds something looked when the job began, so an old finding is not blamed on this bee.
+   * Map of project path -> text. A file that did not exist, or cannot be read, is not in it, and then everything in it counts as new.
+   */
+  async function textsBefore(ctx, wt, changedFiles) {
+    const out = new Map();
+    const g = gate();
+    if (!changedFiles.length || !g.hasContract(ctx.projectId)) return out;
+    const root = wt ? wt.cwd : ctx.project.path;
+    let copies = null;
+    const found = g.checkFiles(ctx.projectId, root, inProjectOf(wt, changedFiles)) || { hits: [], dropped: [] };
+    const wanted = new Set([...found.hits.filter((h) => TEXT_DETECTORS.includes(h.detector)).map((h) => h.file), ...found.dropped].map((f) => f.toLowerCase())); // dropped: a finding there is only not listed
+    for (const file of changedFiles) {
+      const rel = inProjectOf(wt, [file])[0];
+      if (!rel || isAssetFile(rel) || !wanted.has(rel.toLowerCase())) continue;
+      try {
+        let text = null;
+        if (wt) {
+          const r = await git(["show", `${ctx.integration.baseCommit}:${file}`], { cwd: ctx.integration.path });
+          if (r.ok) text = r.stdout;
+        } else {
+          // the first copy this job made of that place, also after a Resume: a later one may already hold what an earlier bee of this job left there
+          const low = rel.toLowerCase();
+          copies ||= rows().listSnapshots(ctx.projectId).filter((s) => s.jobId === ctx.id).reverse();
+          const first = copies.find((s) => (s.owns || []).some((o) => low === o.toLowerCase() || low.startsWith(`${o.toLowerCase()}/`)));
+          const copy = first ? snapshots.savedCopyPath({ snapshotId: first.id, relPath: rel }) : null;
+          if (copy) text = await fs.promises.readFile(copy, "utf8");
+        }
+        if (typeof text === "string" && text.length <= 1024 * 1024 && !text.includes("\0")) out.set(rel, text);
+      } catch { /* not readable: everything in it counts as new */ }
+    }
+    return out;
   }
 
   function noteOutside(ctx, dept, outside) {
@@ -826,6 +936,39 @@ export function createStudio({
     return left.length ? `An earlier bee stopped partway and left changes in: ${left.slice(0, 20).join(", ")}${left.length > 20 ? ` and ${left.length - 20} more` : ""}. Look at them first, keep what is right and finish the task.` : "";
   }
 
+  /**
+   * MTH-09, Checkpointed: a bee that failed, was stopped or was cut off leaves its edits in the project folder, and the next job would take
+   * them for old. So before a job ends, every file its bees changed is checked against the first copy of this job, and what is found becomes an
+   * open debt. Not after every single try: a debt closes the gate, and the bee's own next try could not start to repair it. A paused job
+   * waits: Resume goes on with the same first copy, and Stop comes through here (endPaused()).
+   */
+  async function noteLeftDebt(ctx) {
+    const g = gate();
+    if (ctx.isolated || ctx.readOnlyJob || !g.hasContract(ctx.projectId)) return;
+    try {
+      const files = new Set(); const seen = [];
+      for (const s of rows().listSnapshots(ctx.projectId).filter((x) => x.jobId === ctx.id && x.runId).reverse()) { // oldest first; one copy per place is enough
+        if ((s.owns || []).every((o) => seen.includes(o))) continue;
+        seen.push(...(s.owns || []));
+        const cmp = await snapshots.compareSnapshot({ snapshotId: s.id });
+        if (!cmp.ok) throw new Error(cmp.message || cmp.error || "the changes could not be compared");
+        for (const c of cmp.changedInOwns) files.add(c.relPath);
+      }
+      const left = [...files];
+      if (!left.length) return;
+      const before = await textsBefore(ctx, null, left);
+      const r = g.checkFiles(ctx.projectId, ctx.project.path, left, { readBefore: (rel) => before.get(rel) });
+      if (!r) return;
+      g.noteDebt(ctx.projectId, r.hits, { checked: left, jobId: ctx.id });
+      if (r.hits.length) ctx.notes.push(`Open production debt in the project folder, the gate stays closed until it is settled: ${describeHits(r.hits)}`);
+      changed(ctx.projectId);
+    } catch (e) {
+      const why = `The files this job left in the project folder could not be checked against the production contract (${oneLine(e?.message || e, 200)}). Look at them before you go on.`;
+      ctx.notes.push(why);
+      say(ctx.threadId, why, { studioJobId: ctx.id });
+    }
+  }
+
   /** Merge a finished worker into the job's branch. What a read-only bee left in that folder is committed first, or git would refuse. */
   async function integrateWorker(ctx, wt) {
     await lockFor(`merge:${ctx.id}`)(() => worktrees.commitSnapshot(ctx.project.path, ctx.integration.ownerId, "Studio integration"));
@@ -849,14 +992,15 @@ export function createStudio({
    */
   function checkMethods(ctx, dept, task, brief, wt, audit) {
     const g = gate();
+    ctx.methodBlocks.delete(task.id);
     if (!audit.files.length || !g.hasContract(ctx.projectId)) return { reject: null, settle() {} };
     const root = wt ? wt.cwd : ctx.project.path;
-    const inProject = (list) => (wt ? list.map((f) => path.relative(wt.cwd, path.join(wt.path, f)).replace(/\\/g, "/")).filter((f) => f && !f.startsWith("..")) : list);
-    const files = inProject(audit.files);
-    const added = inProject(audit.added || []);
+    const files = inProjectOf(wt, audit.files);
+    const added = inProjectOf(wt, audit.added || []);
     const room = ctx.proof ? g.noteProofAssets(ctx.projectId, ctx.proof, added, { record: false }) : { ok: true };
-    const r = g.checkFiles(ctx.projectId, root, files) || { hits: [], blocks: [], flags: [] };
+    const r = g.checkFiles(ctx.projectId, root, files, { readBefore: (rel) => audit.before?.get(rel) }) || { hits: [], blocks: [], flags: [] }; // MTH-09
     if (wt && !room.ok) return { reject: room.reason, settle() {} };
+    if (wt && r.blocks.length) ctx.methodBlocks.set(task.id, r.blocks);
     if (wt && r.blocks.length) return { reject: `Not taken over, the production contract does not allow this: ${describeHits(r.blocks)}`, settle() {} };
     const over = room.ok ? [] : [{ key: `MTH-04|${ctx.proof}|assets`, ruleId: "MTH-04", pillarId: ctx.proof, tier: "block", file: added.find(isAssetFile) || added[0], line: null, detail: room.reason }];
     const hits = [...r.hits, ...over];
@@ -864,6 +1008,7 @@ export function createStudio({
       reject: null,
       settle() {
         g.noteDebt(ctx.projectId, hits, { checked: files, jobId: ctx.id });
+        if (r.inherited?.length) ctx.notes.push(`${dept.name}: already there before this job, so not counted as new: ${describeHits(r.inherited)}`);
         if (ctx.proof && room.ok) g.noteProofAssets(ctx.projectId, ctx.proof, added);
         if (brief.produces) g.noteDelivery(ctx.projectId, brief.produces, { files, taskId: task.id });
         if (hits.length)
@@ -961,6 +1106,7 @@ export function createStudio({
       try {
         for (let n = 1; n <= maxAttempts;) {
           if (noMore(ctx)) return { task, ok: false, halted: true };
+          ctx.methodBlocks.delete(task.id); // MTH-09: only what the last try was refused for counts
           const pass = admitTask(ctx, dept, brief, readOnly);
           if (!pass.ok) {
             ctx.notes.push(`${dept.name}: a task was not started. ${pass.reason}`);
@@ -993,6 +1139,8 @@ export function createStudio({
           let conflict = false;
           let launched = false;
           const onHandle = launchHook(ctx, dept.id, room.reservation);
+          /** MTH-09: how many bees that may write really started in this job. A Lead, a read-only bee and a seat that was turned away never count. */
+          const countWriter = (n) => { if (!readOnly) save(ctx, { spent: { writers: Math.max(0, (rows().getJob(ctx.id)?.spent?.writers || 0) + n) } }); };
           try {
             if (snapshotId && n <= 2) filesBefore = await changedSince(snapshotId);
             if (!ctx.isolated && !readOnly && !snapshotId) {
@@ -1021,6 +1169,7 @@ export function createStudio({
               ...(readOnly && brief.needsShell ? { needsShell: true } : {}), // WRK-41
               ...(ctx.isolated && !ctx.readOnlyJob ? (readOnly ? { reviewCwd: ctx.integration.cwd } : { worktree: true }) : {}),
               studio: { workerId, jobId: ctx.id, taskId: task.id, deptId: dept.id, attempt: n, title: oneLine(brief.task, 400), files: brief.files || [], refusedSeats: [...denials].filter(([, c]) => c >= 2).map(([id]) => id), directive: ctx.directive, snapshotId, ...(ctx.proof ? { proof: ctx.proof } : {}), paths: grants.length ? grants : dept.owns, onHandle: (h) => {
+                if (!launched) countWriter(1);
                 launched = true;
                 onHandle(h);
               } },
@@ -1029,6 +1178,7 @@ export function createStudio({
             r = res[0] || { ok: false, error: "the worker did not start" };
             // A seat without quota or without a sign-in did no work, so its launch is given back, a limited number of times per job (HST-10).
             if (seatGone(r)) refundQuota(ctx, dept.id, room.reservation);
+            if (seatGone(r) && launched) countWriter(-1);
           } catch (e) {
             r = { ok: false, error: String(e?.message || e) };
           } finally {
@@ -1111,6 +1261,12 @@ export function createStudio({
                   audit.fenced?.length ? `Changed files this task was told to leave alone: ${audit.fenced.slice(0, 8).join(", ")}` : "",
                 ].filter(Boolean).join(". ");
                 raw = last;
+              } else if (brief.requestedBy && !readOnly && !audit.files.length) { // HST-32: asking again would only pay for the same answer (Isolated: an empty copy is already gone here)
+                const clean = !tries.length; // after a rejected try, "nothing changed" is a failure and never settles the request
+                const summary = oneLine(`${clean ? `${NO_CHANGE}: it may already have been right.` : `Not done: a try was rejected (${oneLine(attempts.at(-1)?.error || "no reason was kept", 160)}), and the next one changed nothing.`} The bee said: ${oneLine(neutralizeReturnLabels(said), 300) || "nothing"}`, SUMMARY_CHARS);
+                giveBack({ status: "blocked", summary });
+                tellLead(ctx, dept, `the file request "${oneLine(brief.name || brief.task, 60)}" changed no file`, brief.requestedBy);
+                return { task, ok: false, status: "blocked", summary, ret: parseWorkerReturn(said), workerId };
               } else {
                 const methods = checkMethods(ctx, dept, task, brief, wt, audit);
                 if (methods.reject) throw new Error(methods.reject);
@@ -1132,7 +1288,8 @@ export function createStudio({
             if (n >= maxAttempts) return endDenied(giveBack, `Not finished after ${n} attempts: ${last}`, workerId);
           }
           if (r.timedOut) maxAttempts = STUDIO_TIMEOUT_ATTEMPTS;
-          feedback = [r.timedOut ? hungRunFeedback(r) : r.failureKind === "tool_denied" ? deniedFeedback(r) : last, leftovers].filter(Boolean).join("\n");
+          const refused = ctx.methodBlocks.get(task.id) || null; // the card shows a few of them, the next bee needs all
+          feedback = [r.timedOut ? hungRunFeedback(r) : r.failureKind === "tool_denied" ? deniedFeedback(r) : refused ? `Not taken over, the production contract does not allow this. Fix every one of these: ${describeHits(refused, MAX_DRAWN_FILES)}` : last, leftovers].filter(Boolean).join("\n");
           if (conflict && conflicts < STUDIO_CONFLICT_RETRIES) { // not a failed attempt: redo it on top of the sibling's work
             conflicts++;
             redo = true;
@@ -1148,7 +1305,7 @@ export function createStudio({
           const again = n < maxAttempts && !stuck.stop;
           giveBack({ status: again ? "queued" : "failed", summary: last });
           if (stuck.stop)
-            noteStuck(ctx, { trigger: stuck.trigger, taskId: task.id, deptId: dept.id, title: brief.name || oneLine(brief.task, 90), error: last, tail: failureTail({ stderr: raw }), tries: n, attempts });
+            noteStuck(ctx, { trigger: stuck.trigger, taskId: task.id, deptId: dept.id, title: brief.name || oneLine(brief.task, 90), error: last, tail: failureTail({ stderr: raw }), tries: n, attempts, drawn: drawnOnly(ctx, refused) });
           if (!again)
             return { task, ok: false, status: "failed", summary: `Failed after ${n} attempts: ${last}${stuck.stop ? ` This task is stuck${ctx.readOnlyJob ? "" : ", so the user is asked how to go on"}. Do not plan it again.` : ""}`, workerId };
           n++;
@@ -1190,11 +1347,13 @@ export function createStudio({
       return own.length ? sha256(JSON.stringify(own.sort((a, b) => (a[0] < b[0] ? -1 : 1)))) : null;
     } catch { return null; }
   }
+  /** MTH-09: the refused files, when the contract refused nothing but shapes and labels drawn in code. Else null: no button can help there. */
+  const drawnOnly = (ctx, blocks) => (blocks?.length ? gate().drawnFiles(ctx.projectId, blocks) : null);
   /** Remember one stuck piece of work on the job. The raw output stays in the saved row and never reaches /api/state. */
-  function noteStuck(ctx, { trigger, taskId = null, deptId = null, title, error = "", tail = "", tries = 0, file = null, previousJob = false, attempts = [] }) {
+  function noteStuck(ctx, { trigger, taskId = null, deptId = null, title, error = "", tail = "", tries = 0, file = null, previousJob = false, attempts = [], drawn = null }) {
     const id = newId("stk");
     ctx.stuck = { ...(rows().getJob(ctx.id)?.spent?.stuck || {}) }; // a click may have changed an older entry meanwhile
-    ctx.stuck[id] = { id, trigger, taskId, deptId, title: oneLine(title, 160), error: oneLine(failureTail({ stderr: error }), 300), tail, tries, at: now(), offered: false, investigated: false, settled: null, ...(file ? { file } : {}), ...(previousJob ? { previousJob: true } : {}), ...(attempts.length ? { attempts } : {}) };
+    ctx.stuck[id] = { id, trigger, taskId, deptId, title: oneLine(title, 160), error: oneLine(failureTail({ stderr: error }), 300), tail, tries, at: now(), offered: false, investigated: false, settled: null, ...(file ? { file } : {}), ...(previousJob ? { previousJob: true } : {}), ...(attempts.length ? { attempts } : {}), ...(drawn ? { contractFiles: drawn.files, contractRevision: drawn.revision } : {}) };
     save(ctx, { spent: { stuck: ctx.stuck } });
     ctx.notes.push(`Stuck: ${oneLine(title, 120)}. ${ctx.readOnlyJob ? "Do" : "The user is asked how to go on, so do"} not send the same work out again`);
   }
@@ -1264,8 +1423,8 @@ export function createStudio({
     LEAD_NO_POPUP_RULE,
     "DEPT_DISPATCH:", "```json", '{"tasks": [{"name": "<short, unique>", "task": "<complete instructions and how to check them>", "taskType": "code|test|docs|audit|image_gen", "effort": "low|medium|high", "readOnly": false, "needsShell": false, "provider": "<optional seat id>", "model": "<optional model id of that seat>", "needs": ["<task name>"], "files": ["<file or folder>"], "leaveAlone": ["<file or folder this task must not touch>"], "produces": "<optional: the obligation id of the production contract this task delivers>"}]}', "```",
     'Final pictures and textures are "image_gen" tasks: they go to a real picture generator, never to code that draws shapes. When no generator is free, only that task and the tasks that need it wait.',
-    "When a file nobody in your department owns must change (a shared path or an unowned file), ask for it separately:",
-    "SHARED_FILE_REQUEST:", "```json", '{"paths": ["<file>"], "task": "<exact change>", "reason": "<why>"}', "```",
+    "When a file outside your folders must change (a shared path, an unowned file or a file of another department), ask for it separately. The department that owns it makes the edit; nobody can grant your workers write access there. So write the exact change, complete enough for somebody who sees nothing else, and never ask for permission:",
+    "SHARED_FILE_REQUEST:", "```json", '{"paths": ["<file>"], "task": "<exact change, ready to carry out>", "reason": "<why>"}', "```",
   ].filter(Boolean).join("\n");
   const LEAD_REVIEW = (climb) => [
     "\n## Now: review", "Check the results against the brief and the user's request. Look at the files, not only at the summaries. Then report honestly; say what was not checked.",
@@ -1352,6 +1511,7 @@ export function createStudio({
         if (r.stalled || r.timedOut) return { ok: false, error: r.error || "the Lead stalled" };
         if (!r.ok && !r.text) return { ok: false, error: r.error || "the Lead did not answer" };
         const answer = parseLeadReply(r.text);
+        for (const x of answer.dropped) tellLead(ctx, dept, x); // HST-33
         // HST-25: the text of a failed run counts only when it really holds a plan, a report or a request. Anything else is an error message
         if (!r.ok && !answer.tasks.length && !answer.report && !answer.sharedRequests.length) return { ok: false, error: r.error || oneLine(r.text, 300) };
         return { ok: true, ...answer, seat: leadSeat(dept, pick.providerId, r.sessionId) };
@@ -1362,24 +1522,53 @@ export function createStudio({
     }
   }
 
-  /** Queue the file changes nobody in this department owns. A path of another department goes to that department. */
+  /**
+   * v1.1.6 (HST-33): something a Lead asked for that does not happen as asked. Queen Bee reads it in the notes, the Lead in its next round. It
+   * is saved with the job until both have read it, so a pause and a restart in between lose nothing.
+   */
+  function tellLead(ctx, dept, text, deptId = dept.id) {
+    const note = `${dept.name}: ${text}`;
+    ctx.notes.push(note);
+    ctx.told.push({ deptId, text, note, lead: false, queen: false });
+    save(ctx, { spent: { told: ctx.told } });
+  }
+  /** These notices were really read, by the Lead or by Queen Bee (who = "lead" | "queen"). What both have read is forgotten. */
+  function toldRead(ctx, list, who) {
+    if (!list.length) return;
+    for (const x of list) x[who] = true;
+    ctx.told = ctx.told.filter((x) => !x.lead || !x.queen);
+    save(ctx, { spent: { told: ctx.told } });
+  }
+
+  /**
+   * Queue the file changes nobody in this department owns. A path of another department goes to that department: its own bee makes the edit.
+   * HST-32: a path with a wildcard, one outside the project, and a folder two departments fight over are refused by name.
+   */
   function arbitrateShared(ctx, dept, leadTask, requests) {
     const made = [];
     if (ctx.readOnlyJob && requests.length) { ctx.notes.push(`${dept.name}: a request to change shared files was not started, because this job is read-only`); return made; } // HST-28
+    const own = ownership(ctx.project);
+    let n = rows().listTasks(ctx.id).filter((t) => t.parentId === leadTask.id && readBrief(t).requestedBy).length;
     for (const req of requests) {
       const byOwner = new Map();
       for (const p of req.paths) {
-        const o = resolveOwner(p, ownership(ctx.project));
-        if (o.reason === "invalid_path") {
-          ctx.notes.push(`${dept.name} asked for an invalid path: ${oneLine(p, 80)}`);
+        const clean = normalizeDeptPath(p);
+        const o = clean.ok ? resolveOwner(clean.path, own) : null;
+        if (!o || o.reason === "invalid_path") {
+          tellLead(ctx, dept, `the request for "${oneLine(p, 80)}" was not started: ${clean.message || "it is not a path inside the project"}`);
+          continue;
+        }
+        if (o.reason === "conflict") {
+          tellLead(ctx, dept, `the request for "${oneLine(p, 80)}" was not started: more than one department owns ${o.matchedPath}. The user has to settle that in Studio Setup`);
           continue;
         }
         const key = o.deptId || "";
-        byOwner.set(key, [...(byOwner.get(key) || []), p.replace(/\\/g, "/").replace(/^\.\//, "")]);
+        byOwner.set(key, [...(byOwner.get(key) || []), clean.path]);
       }
       for (const [owner, paths] of byOwner) {
         const target = owner || dept.id;
-        const brief = { task: `${req.task}\n\nOnly these files: ${paths.join(", ")}${req.reason ? `\nWhy: ${req.reason}` : ""}`, name: `${oneLine(dept.name, 20)} request`, taskType: "code", ...(owner ? {} : { sharedGrants: paths }), requestedBy: dept.id, needs: [], files: paths };
+        const closed = [...new Set(paths.flatMap((p) => ownedInside(p, own)).filter((x) => !x.deptIds.includes(target) || x.deptIds.length > 1).map((x) => x.path))];
+        const brief = { task: `${req.task}\n\nMake this edit yourself now, in these files or folders only: ${paths.join(", ")}${closed.length ? `\nOff limits, because other departments own them: ${closed.join(", ")}` : ""}${req.reason ? `\nWhy: ${req.reason}` : ""}\nThe ${oneLine(dept.name, 40)} department asked for it and cannot write there. Nobody can grant write access to another department, so do not answer with a permission or a plan. If the files are already right, change nothing and say so.`, name: `${oneLine(dept.name, 20)} request ${++n}`, taskType: "code", ...(owner ? {} : { sharedGrants: paths }), requestedBy: dept.id, needs: [], files: paths };
         made.push(enqueueTask({ jobId: ctx.id, deptId: target, parentId: leadTask.id, brief }));
         pollenChanged(ctx, target);
       }
@@ -1448,10 +1637,10 @@ export function createStudio({
     }
   }
 
-  /** HST-26: what the bee of a saved task answered, whole and with its line breaks, from the department's own chat (also after a restart). */
+  /** HST-26: what the bee of a saved task answered, whole and with its line breaks, from the chat of the department that ran it (also after a restart). A file request runs in the department that owns the file. */
   function savedReply(dept, task) {
     if (!task.workerId) return "";
-    const m = (store.getMessages(dept.threadId) || []).findLast((x) => x?.role === "worker" && x.meta?.lead !== true && x.meta?.jobId === task.jobId && x.meta?.workerId === task.workerId);
+    const m = (store.getMessages((rows().getDepartment(task.deptId) || dept).threadId) || []).findLast((x) => x?.role === "worker" && x.meta?.lead !== true && x.meta?.jobId === task.jobId && x.meta?.workerId === task.workerId);
     return m ? String(m.text || "") : "";
   }
   /** HST-26: the results of a department for its Lead: the text for the prompt, made for the seat that reads it, and a short one for the chat. */
@@ -1466,8 +1655,11 @@ export function createStudio({
       const body = t.status === "done" ? ret?.body || why : [why, reply.body && !why.includes(reply.body) ? reply.body : ""].filter(Boolean).join("\n");
       return { taskId: t.id, head: `[${t.status}] ${b.name ? `${oneLine(b.name, 60)}: ` : ""}${oneLine(b.task, 200)}`, body: body || "no summary", lines: ret && t.status === "done" ? returnLines({ ...ret, files }) : r?.ret ? returnLines({ ...r.ret, files: r.files || null }) : [], short: oneLine(why || ret?.body || "no summary", 300) };
     });
-    const intro = "Results of your workers:\n";
+    const shown = ctx.told.filter((x) => x.deptId === dept.id && !x.lead); // HST-33
+    const told = [...new Set(shown.map((x) => x.text))];
+    const intro = `${told.length ? `Not carried out as you asked:\n${told.map((x) => `- ${x}`).join("\n")}\n\n` : ""}Results of your workers:\n`;
     return {
+      told: shown,
       saved: `${intro}${items.map((x) => `- ${x.head}\n  ${x.short}`).join("\n")}`,
       message: ({ resuming, runner, seat = null }) => {
         const { budget, files } = reportRules(runner);
@@ -1540,9 +1732,11 @@ export function createStudio({
       setDept(ctx, dept.id, { status: "reviewing" });
       const shown = mine();
       const climbOk = climbAllowed(ctx.project, dept) && !ctx.readOnlyJob;
-      const rep = await lead(ctx, dept, leadTask, entry.brief, { title: "Review the results", ...reviewMessage(ctx, dept, shown, results), format: LEAD_REVIEW(climbOk) });
+      const results4lead = reviewMessage(ctx, dept, shown, results);
+      const rep = await lead(ctx, dept, leadTask, entry.brief, { title: "Review the results", ...results4lead, format: LEAD_REVIEW(climbOk) });
       if (rep.halted) return pause();
       if (!rep.ok) return fail("failed", rep.error);
+      toldRead(ctx, results4lead.told, "lead");
       if (rep.seat) ctx.reviewed.set(rep.seat, new Set(shown.map((t) => t.id)));
       const report = rep.report || { status: "blocked", summary: rep.text || rep.errors[0] || "The Lead gave no report.", memory: [] };
       if (memoryOn(ctx.project, dept))
@@ -1559,7 +1753,8 @@ export function createStudio({
       if (round < LEAD_REWORK_ROUNDS) {
         if (report.status === "rework") enqueue(rep.tasks);
         arbitrateShared(ctx, dept, leadTask, rep.sharedRequests);
-      }
+      } else if (rep.sharedRequests.length || (report.status === "rework" && rep.tasks.length))
+        ctx.notes.push(`${dept.name}: the Lead asked for more work, but its ${LEAD_REWORK_ROUNDS} extra rounds are used up, so it was not started`);
       if (mine().length > before) continue;
       const all = mine();
       const settledBy = new Set(all.filter((t) => t.status === "done").flatMap((t) => readBrief(t).replaces || [])); // HST-26
@@ -1776,11 +1971,17 @@ export function createStudio({
       const owed = g.obligations(ctx.projectId, root).filter((o) => o.required && o.state !== "final");
       const debt = [...new Map(st.pillars.flatMap((p) => p.debt).map((d) => [d.key, d])).values()];
       const locked = st.pillars.filter((p) => !p.open);
-      const [status, text] = !st.approved ? ["unverified", "The production contract is not approved yet"] : st.stale ? ["unverified", "The exported contract was edited and is not approved"]
+      const verdict = !st.approved ? ["unverified", "The production contract is not approved yet"] : st.stale ? ["unverified", "The exported contract was edited and is not approved"]
         : debt.some((d) => d.tier === "block") ? ["failed", `Open production debt: ${describeHits(debt)}`] : owed.length ? ["missing_asset", `Final assets are missing: ${owed.slice(0, 5).map((o) => `${o.id} (${o.reason || o.state})`).join(", ")}`]
           : locked.length && locked.every((p) => p.awaitingApproval) ? ["awaiting_approval", `The proof passed and waits for your approval: ${locked.slice(0, 5).map((p) => p.title).join(", ")}`] : locked.length ? ["unverified", `Not proven yet: ${locked.slice(0, 5).map((p) => `${p.title}${p.message ? ` (${p.message})` : ""}`).join("; ")}`]
             : st.pillars.some((p) => p.state === "open_accepted_unproven") ? ["accepted_unproven", "You accepted this work without proof"] : ["proven", "Every hard part is proven and its assets are real"];
-      return set({ status, summary: oneLine(text, 400), checkedAt: now(), revision: st.revision, pillars: st.pillars.slice(0, 40).map((p) => ({ id: p.id, title: oneLine(p.title, 80), state: p.state, verdict: p.verdict || "UNVERIFIED" })), exceptions: g.exceptionLines(ctx.projectId).slice(0, 20), debt: debt.length });
+      // HST-30: the gate only knows the hard parts. A job with unfinished work is never called proven, whatever the gate says.
+      // The same question as job.incomplete and acceptJob(): a picture that only waits for a generator is named, but leaves nothing incomplete.
+      const open = openWork(rows().getJob(ctx.id));
+      const incomplete = isOpen(open) && ["proven", "accepted_unproven"].includes(verdict[0]);
+      const [status, text] = incomplete ? ["unverified", `Not complete: ${openText(open)}`] : verdict;
+      const waits = waitText(open);
+      return set({ status, summary: `${oneLine(text, 400)}${waits ? ` · Still waiting for a picture generator: ${oneLine(waits, 200)}` : ""}`, ...(incomplete ? { incomplete: true } : {}), checkedAt: now(), revision: st.revision, pillars: st.pillars.slice(0, 40).map((p) => ({ id: p.id, title: oneLine(p.title, 80), state: p.state, verdict: p.verdict || "UNVERIFIED" })), exceptions: g.exceptionLines(ctx.projectId).slice(0, 20), debt: debt.length });
     } catch (e) {
       return set({ status: "unverified", summary: `The proof could not be checked: ${oneLine(e?.message || e, 200)}`, checkedAt: now(), pillars: [], exceptions: [], debt: 0 });
     }
@@ -1923,7 +2124,7 @@ export function createStudio({
     const text = [
       directive ? directiveBlock(directive) : "", `Job status: ${job.status}. 🍯 Wax Seal: ${seal ? `${seal.status} (${seal.summary || "no details"})` : "not run"}`,
       job.spent?.proofSeal ? `Production proof: ${proofText(job.spent.proofSeal)}` : null,
-      "Department reports (claims, not proof):", ...Object.entries(job.spent?.reports || {}).map(([id, r]) => `- ${names.get(id) || id}: ${r.status}. ${r.summary}`), "", "Changes of the job:", changes || "none",
+      "Department reports (claims, not proof):", ...Object.entries(job.spent?.reports || {}).map(([id, r], i, all) => `- ${names.get(id) || id}: ${r.status}. ${clipReport(r.summary, shareBudget(all.map(([, x]) => String(x.summary || "").length), REVIEW_REPORT_CHARS)[i]).text}`), "", "Changes of the job:", changes || "none",
     ].filter((x) => x !== null).join("\n");
     return { text, cwd: it && fs.existsSync(it.cwd) ? it.cwd : project.path, changes, shown };
   }
@@ -1979,23 +2180,42 @@ export function createStudio({
   async function queenReview(ctx, seal, blind = null, retry = { ok: false, why: "this job cannot retry", instead: "" }) {
     const proof = rows().getJob(ctx.id)?.spent?.proofSeal || null;
     const names = new Map(rows().listDepartments(ctx.projectId, { includeArchived: true }).map((d) => [d.id, d.name]));
-    const reports = Object.entries(ctx.reports).map(([id, r]) => `### ${names.get(id) || id} (${id}): ${r.status}\n${r.summary}${r.openTasks ? "\n(some of its tasks failed or are blocked)" : ""}`).join("\n\n");
-    const tail = [
+    const list = Object.entries(ctx.reports).map(([id, r]) => ({ head: `### ${names.get(id) || id} (${id}): ${r.status}`, body: String(r.summary || ""), end: r.openTasks ? "\n(some of its tasks failed or are blocked)" : "" }));
+    const left = ctx.readOnlyJob ? null : openWork(rows().getJob(ctx.id)); // HST-30
+    const open = left ? openText(left) : ""; const waits = left ? waitText(left) : "";
+    const told = ctx.told.filter((x) => !x.queen);
+    const notes = [...new Set(ctx.notes)];
+    const build = (reports, noted) => [
       "## Studio job finished: review it for the user", directiveBlock(ctx.directive), `\n## Department reports\n${reports || "none"}`, ctx.readOnlyJob ? "" : `\n## 🍯 Wax Seal\n${seal.status}: ${seal.summary || "no details"}`,
       proof ? `\n## Production proof\n${proofText(proof)}\nThe Wax Seal only says that the work builds. Never call a part finished or proven that is not proven here, and name the exceptions in force.` : "",
       missingNote(ctx) && `\n${missingNote(ctx)}`,
       blind ? `\n## Blind Review (another AI maker, without knowing the reports above)\n${blindText(blind)}\nOnly "passed" counts as passed. Check each finding yourself. A confirmed one that breaks the user's request is missing work.` : "",
-      ctx.notes.length ? `\n## Notes\n${[...new Set(ctx.notes)].slice(0, 12).map((n) => `- ${n}`).join("\n")}` : "",
+      open ? `\n## Not finished\n${open}\nSay this plainly, and never tick a plan item that belongs to it.` : "",
+      waits ? `\n## Waiting for a picture generator\n${waits}\nNothing failed there: these pictures are made as soon as a generator is free.` : "",
+      noted,
       ctx.readOnlyJob ? "\nThis was a read-only job: it changed no file, made no commit and no branch, and ran no project check. There is nothing to merge, keep or accept, so never offer that. Tell the user in plain words what was found, how sure it is and what was not looked at. Never claim more than the reports show."
         : `\nThe work is ${ctx.isolated ? `on branch ${ctx.integration.branch}, not merged yet: the user decides with Merge or Keep` : "in the project folder; the user accepts it or puts files back from the snapshot"}. Tell the user in plain words what was done, what was checked and what is still open. Never claim more than the reports and the Wax Seal show.`,
       !ctx.readOnlyJob ? "If planned.md items are now finished, append PLANNED_OPS (ticks are written when the user accepts the work)."
         : ownsPlan(ctx) ? "If planned.md items are now finished, append PLANNED_OPS with ticks only. Nothing else is written." : "",
       retry.ok ? "If something required is missing, append one DEPT_DISPATCH section with only the missing work. It starts the one automatic retry of this job; there is no second one."
           : `No retry can start from this review: ${retry.why}. Do not append DEPT_DISPATCH, and never say or promise that missing work goes on by itself. Name what is missing and what the user can do: ${retry.instead}.`,
+      "If you need an answer of the user first, send USER_QUESTIONS and no DEPT_DISPATCH. The user gets the question card when this job is closed, and nothing starts while a question is open.",
     ].filter(Boolean).join("\n");
+    /**
+     * HST-33: the instructions, the user's words and the seals are fixed and come first. The notes and the reports share what this CLI has room
+     * for after them, counted in bytes, so the whole tail stays inside its share and nothing cuts it later. Every cut is told.
+     */
+    const tail = ({ maxBytes = Infinity } = {}) => {
+      const size = (s) => Buffer.byteLength(s, "utf8");
+      const room = Number.isFinite(maxBytes) ? Math.max(0, Math.floor(maxBytes * REVIEW_SHARE) - size(build("", "")) - 2) : Infinity; // 2: the line ends around the notes
+      const spare = room - (list.length ? size(fitReports(list)) : 0);
+      const noted = fitNotes(notes, { room: Math.max(Math.floor(room * REVIEW_NOTES_SHARE), spare) || 0, most: REVIEW_NOTES });
+      return build(list.length ? fitReports(list, { room: Math.max(0, room - size(noted)) }) : "", noted);
+    };
     const q = await orch().runStudioReview({ threadId: ctx.threadId, project: ctx.project, turn: ctx.turn, tail, onHandle: (h) => registry.trackRun(ctx.id, jobRun(orch(), h)) });
     if (halted(ctx)) return { halted: true };
     if (!q.text || q.failureKind === "auth") return { ok: false, error: q.error || "the review did not run" };
+    toldRead(ctx, told, "queen");
     const d = parseQueenDispatch(q.text);
     const parsed = orch().parseQueen(d.text);
     deferTicks(ctx, parsed.plannedOps);
@@ -2003,7 +2223,7 @@ export function createStudio({
     orch().noteRefusedPermissions?.(ctx.threadId, { ...parsed, permissionRequests: [] }); // v1.1.4 (HST-29): this review posts no cards
     await orch().runQueenActions?.(ctx.threadId, parsed, { turn: ctx.turn, fromUser: false, ownJob: ctx.id });
     if (halted(ctx)) return { halted: true };
-    return { ok: true, entries: d.entries, error: d.entries ? null : d.error || null };
+    return { ok: true, entries: d.entries, questions: parsed.userQuestions || [], error: d.entries ? null : d.error || null };
   }
 
   // ==== Job lifecycle — start, run, stop, resume, seal, Merge or Keep ====
@@ -2113,7 +2333,7 @@ export function createStudio({
   }
 
   /** Start a job from a Queen DEPT_DISPATCH. Returns { ok, jobId } or { ok: false, message }; the work goes on in the background. */
-  function start({ threadId, project, entries, directiveText, messageId = null, planRunId = null }) {
+  function start({ threadId, project, entries, directiveText, messageId = null, planRunId = null, allowedFiles = null }) {
     if (!studioOn(project)) return { ok: false, message: "Hive Studio is off for this project." };
     if (!rows()) return { ok: false, message: "Hive Studio needs the SQLite database." };
     const proto = store.getProtocol();
@@ -2129,7 +2349,7 @@ export function createStudio({
     const id = newId("job");
     const at = now();
     const dir = must(rows().addDirective({ projectId: project.id, jobId: id, messageId, text: directiveText })).directive;
-    const job = must(rows().createJob({ id, projectId: project.id, threadId, status: "planning", workspace: isInPlace(project) ? "in_place_checkpointed" : "isolated_worktrees", directiveId: dir.id, planRunId, limits: { maxLaunches: studioLaunchLimit(list.length), maxMinutes: studioMinuteLimit(list.length) }, spent: { launches: 0, startedAt: at, activeMs: 0, ...(pass.gate ? { gate: pass.gate } : {}), ...(readOnlyJob ? { readOnlyJob: true } : {}) } })).job;
+    const job = must(rows().createJob({ id, projectId: project.id, threadId, status: "planning", workspace: isInPlace(project) ? "in_place_checkpointed" : "isolated_worktrees", directiveId: dir.id, planRunId, limits: { maxLaunches: studioLaunchLimit(list.length), maxMinutes: studioMinuteLimit(list.length) }, spent: { launches: 0, startedAt: at, activeMs: 0, ...(pass.gate ? { gate: pass.gate } : {}), ...(readOnlyJob ? { readOnlyJob: true } : {}), ...(allowedFiles ? { allowedFiles } : {}) } })).job;
     const ctx = newContext(job, { project, directive: dir });
     sayUnknown(ctx, unknown);
     registry.register({ id, kind: "studio", label: `Studio: ${oneLine(directiveText, 80)}`, maxMinutes: job.limits.maxMinutes });
@@ -2141,7 +2361,8 @@ export function createStudio({
   function launch(ctx, makeEntries) {
     ctx.done = runJob(ctx, makeEntries).catch((e) => {
       closeJob(ctx, "failed", `Studio job failed: ${oneLine(e?.message || e, 300)}`);
-    }).finally(() => {
+    }).finally(async () => {
+      if (["stopped", "failed"].includes(rows()?.getJob(ctx.id)?.status)) await noteLeftDebt(ctx); // MTH-09
       live.delete(ctx.id);
       changed(ctx.projectId);
       const job = rows()?.getJob(ctx.id);
@@ -2163,7 +2384,7 @@ export function createStudio({
       const job = rows()?.getJob(jobId);
       const messageId = job && rows().getDirective(job.directiveId)?.messageId;
       const cl = messageId && (store.getMessages(job.threadId) || []).find((m) => m.id === messageId)?.meta?.stepChecklist;
-      const next = cl ? studioChecklist(cl, job.status) : cl;
+      const next = cl ? studioChecklist(cl, job.status, { incomplete: !job.spent?.readOnlyJob && isOpen(openWork(job)) }) : cl;
       if (next !== cl) store.updateMessageMeta(job.threadId, messageId, { stepChecklist: next });
     } catch { /* the message or the chat is gone, or the app is closing */ }
   }
@@ -2171,6 +2392,7 @@ export function createStudio({
   function dropReports(jobId) {
     const job = rows()?.getJob(jobId);
     if (!job || !HOLDING_JOB.includes(job.status)) reportFiles.remove(jobId);
+    dropIdleGrants(job); // MTH-09
   }
 
   /** Tell Start Work how the job ended: an open job holds it, a stopped or failed one ends it, never a silent repeat. */
@@ -2216,9 +2438,14 @@ export function createStudio({
     // A proof that two fixes did not improve already has its own card with the way out (web/pivot_card.js). Never two for one problem.
     const pillar = job.spent?.gate?.pillarId;
     if (pillar && gate().status(job.projectId)?.pillars.some((p) => p.id === pillar && p.verdict === "METHOD_FAILURE_PIVOT")) return;
-    for (const e of open.slice(0, Math.max(0, STUCK_CARDS_PER_JOB - all.filter((x) => x.offered).length)))
-      if (orch().offerStudioAction?.({ threadId: job.threadId, jobId, entry: e })) patchStuck(jobId, e.id, { offered: true });
+    for (const e of open.slice(0, Math.max(0, STUCK_CARDS_PER_JOB - all.filter((x) => x.offered).length))) {
+      // MTH-09: more than one file is listed above the card, and only when the card really comes
+      const intro = filesOf(e).length > 1 ? `The production contract refused shapes or labels drawn in code in these files:\n${fileList(e)}` : "";
+      if (orch().offerStudioAction?.({ threadId: job.threadId, jobId, entry: e, intro })) patchStuck(jobId, e.id, { offered: true });
+    }
   }
+  const filesOf = (e) => [...new Set((e.contractFiles || []).map((x) => x.file))];
+  const fileList = (e) => filesOf(e).map((f) => `- ${f}`).join("\n");
   /** The job was merged, kept or ended: its cards have nothing left to do. */
   function settleStuck(jobId) {
     const job = rows()?.getJob(jobId);
@@ -2227,7 +2454,10 @@ export function createStudio({
     if (job) orch().settleStudioActions?.(job.threadId, jobId);
   }
   /** What the next try is told: the failure, the user's wish for another way, and what an investigator found. */
-  const approachText = (e) => (e.trigger === "qa_findings" ? [e.councilBrief] : [
+  const approachText = (e) => (e.trigger === "qa_findings" ? [e.councilBrief] : e.allowed ? [ // MTH-09
+    `Earlier tries at this were refused, because the production contract does not allow shapes or labels drawn in code. The user has now allowed them in exactly these files:\n${fileList(e)}`,
+    "Do the task again. Everywhere else the contract still counts, and nothing drawn in code may stand in for a real picture.",
+  ] : [
     `Earlier tries at this failed${e.tries ? ` (${e.tries} times)` : ""}. The user asked for a clearly different approach.`,
     `The failure:\n${e.tail || e.error || "no output was kept"}`,
     "Do not repeat the change that failed. Find out why it failed first, then solve it in another way, and say in your summary what you do differently.",
@@ -2254,7 +2484,7 @@ export function createStudio({
    */
   async function stuckAction(jobId, stuckId, action, { userInitiated = false, threadId = null } = {}) {
     if (userInitiated !== true) throw httpError(403, "only the user can answer this card");
-    if (!STUCK_ACTIONS.includes(action)) throw httpError(400, "unknown action");
+    if (action !== STUCK_ALLOW && !STUCK_ACTIONS.includes(action)) throw httpError(400, "unknown action");
     const job = needJob(jobId);
     const e = stuckOf(job)[stuckId];
     if (!e) throw httpError(404, "unknown stuck task");
@@ -2268,27 +2498,88 @@ export function createStudio({
     if (!["ready", "failed"].includes(job.status)) throw httpError(409, `This job is already ${job.status.replace(/_/g, " ")}.`);
     if (!["normal", "full_tilt"].includes(store.getProtocol()) || orch().updateHold)
       throw httpError(409, orch().updateHold ? "An update is waiting. Try again after the restart." : "Switch to Normal or Full Tilt first.");
+    if (action === STUCK_ALLOW) return allowFiles(job, e);
     if (action === "investigate") return investigate(job, e);
     if (action === "council") { // v2.14.0: opens the start card in the chat. The stuck card stays open, and nothing has started
       if (e.councilBrief) throw httpError(409, "A council already wrote a brief for this.");
       return { ok: true, action, council: { projectId: job.projectId, threadId: job.threadId, stage: "stuck_bug", source: "stuck", jobId, stuckId, topic: `Why does this keep failing, and what should the next try do differently? ${oneLine(e.title, 200)}` } };
     }
+    return { ok: true, action, jobId: tryAgain(job, stuckId) };
+  }
+  /**
+   * Start the stuck work once more: a finished job goes on, a failed one gets a new job. Throws before anything has started. -> the job's id
+   * allowedFiles (MTH-09): the note about a new exception, which the new job holds from its first row on.
+   */
+  function tryAgain(job, stuckId, { allowedFiles = null } = {}) {
+    const jobId = job.id;
     if (job.status === "ready") {
       resumeJob(jobId, { userInitiated: true, stuckId });
-      return { ok: true, action, jobId };
+      return jobId;
     }
+    const e = stuckOf(rows().getJob(jobId))[stuckId];
     const project = needProject(job.projectId);
     const deptId = deptForStuck(job, e);
     if (!deptId) throw httpError(409, "No department fits this work any more.");
     const task = e.taskId ? rows().getTask(e.taskId) : null;
     const mode = job.spent?.gate || null;
     const r = start({
-      threadId: job.threadId, project, directiveText: rows().getDirective(job.directiveId)?.text || e.title,
+      threadId: job.threadId, project, directiveText: rows().getDirective(job.directiveId)?.text || e.title, allowedFiles,
       entries: [{ dept: deptId, brief: `${task ? readBrief(task).task : `Fix this: ${e.title}`}\n\n${approachText(e)}`, needs: [], ...(mode?.mode === "proof" ? { proof: mode.pillarId } : {}), ...(mode?.mode === "read_only" || job.spent?.readOnlyJob ? { readOnly: true } : {}) }],
     });
     if (!r.ok) throw httpError(409, r.message, { code: r.code });
     patchStuck(jobId, stuckId, { settled: "retry" });
-    return { ok: true, action, jobId: r.jobId };
+    return r.jobId;
+  }
+  const GRANT_STUCK = "The exception for shapes and labels drawn in code could not be taken back and still counts. Take it back in the list of exceptions; Royal-Swarm also tries again at its next start.";
+  const saveAllowed = (jobId, list) => { const spent = rows().getJob(jobId)?.spent || {}; rows().updateJob(jobId, { spent: { ...spent, allowedFiles: list.length ? list : null } }); };
+  /**
+   * MTH-09: the job that got an exception by that button has ended, and no bee that may write ever started in it: the exception goes too. A
+   * paused job keeps it. The note on the job is only cleared once the exception is really gone (failed: true = it was not), so the end of the
+   * job, the user's Merge or Keep and the next start of the app all try again.
+   * allowedFiles: [{ ids, writers: the bees that had started before, failed }]
+   */
+  function dropIdleGrants(job) {
+    const list = job?.spent?.allowedFiles;
+    if (!list?.length || [...RUNNING_JOB, ...PAUSED_JOB].includes(job.status)) return;
+    const keep = []; let news = false;
+    for (const a of list) {
+      if (!a.failed && (job.spent.writers || 0) > a.writers) { news = true; continue; } // it was used
+      const left = gate().takeBack(a.ids);
+      if (left.length) keep.push({ ...a, ids: left, failed: true });
+      if (left.length && a.failed) continue; // said before, and still true
+      news = true;
+      say(job.threadId, left.length ? GRANT_STUCK : "No bee that could use it started, so the exception for shapes and labels drawn in code was taken back.", { studioJobId: job.id });
+    }
+    if (news) saveAllowed(job.id, keep);
+  }
+  /**
+   * MTH-09, "Allow These Exact Files": the exception and the retry belong together. The files come from the saved job, never from the
+   * request. When the retry cannot start, the exception is taken back at once, so none is left behind for work that never ran.
+   */
+  function allowFiles(job, e) {
+    if (!e.contractFiles?.length) throw httpError(400, "This card has no files to allow.");
+    dropIdleGrants(job); // what an earlier click left behind and could not take back
+    const earlier = rows().getJob(job.id).spent?.allowedFiles || [];
+    // The exception and the note that finds it again are one step in the database, before anything starts: whatever happens next, it is never forgotten.
+    const ids = store.methodStore.transaction(() => {
+      const made = gate().allowDrawnFiles({ projectId: job.projectId, blocks: e.contractFiles, revision: e.contractRevision, reason: `${STUCK_ALLOW_LABEL}: ${oneLine(e.title, 200)}`, userInitiated: true }).map((g) => g.id);
+      saveAllowed(job.id, [...earlier, { ids: made, writers: job.spent?.writers || 0 }]);
+      patchStuck(job.id, e.id, { allowed: made });
+      return made;
+    });
+    let jobId;
+    try {
+      jobId = tryAgain(job, e.id, { allowedFiles: [{ ids, writers: 0 }] });
+    } catch (err) {
+      const left = gate().takeBack(ids);
+      saveAllowed(job.id, [...earlier, ...(left.length ? [{ ids: left, writers: 0, failed: true }] : [])]);
+      patchStuck(job.id, e.id, { allowed: left.length ? left : null });
+      if (left.length) err.message = `${err.message} ${GRANT_STUCK}`;
+      throw err;
+    }
+    if (jobId !== job.id) saveAllowed(job.id, earlier); // the new job holds the note now. It can still end before its first bee: dropIdleGrants()
+    say(job.threadId, `You allowed shapes and labels drawn in code in exactly these files:\n${fileList(e)}\nThe exception ends when the production contract changes, and you can take it back in the list of exceptions. It proves nothing and does not open a locked proof gate. If such a finding was the only thing that held back a part you already approved, that part counts as open again. The task is tried again now.`, { studioJobId: job.id });
+    return { ok: true, action: STUCK_ALLOW, jobId };
   }
 
   // ---- v2.14.0 / v2.15.0: what a council reads from a job, and the two things it may leave behind ----
@@ -2475,7 +2766,7 @@ export function createStudio({
   /** HST-28: the commit Royal-Swarm made of the user's own files before this job, because the user chose "save". "" = none. */
   const savedFirst = (ctx) => (ctx.fileChoice?.commit ? ` Before the job started, Royal-Swarm saved your own files in commit ${String(ctx.fileChoice.commit).slice(0, 10)}, as you chose.` : "");
   const deptName = (id) => rows().getDepartment(id)?.name || id;
-  const reportText = (ctx) => Object.entries(ctx.reports).filter(([, r]) => r.summary).map(([id, r]) => `### ${deptName(id)}: ${r.status}\n${r.summary}${r.openTasks ? "\n(some of its tasks failed or are blocked)" : ""}`).join("\n\n");
+  const reportText = (ctx) => Object.entries(ctx.reports).filter(([, r]) => r.summary).map(([id, r]) => `### ${deptName(id)}: ${r.status}\n${clipReport(r.summary, REVIEW_REPORT_CHARS).text}${r.openTasks ? "\n(some of its tasks failed or are blocked)" : ""}`).join("\n\n");
   /** How many bees of this job have finished: their reports survive a pause. */
   const keptText = (ctx) => { const n = workerTasks(ctx.id).filter((t) => t.status === "done").length; return n ? ` ${n} finished worker report${n === 1 ? " is" : "s are"} kept.` : ""; };
   const parkedText = (ctx, where = "") => `Studio job paused${where}: ${oneLine(ctx.park, 400)}.${keptText(ctx)} Click Resume when it can go on${ctx.signedOut ? ", or stop the job and keep the reports" : ""}.`;
@@ -2524,6 +2815,11 @@ export function createStudio({
     } catch { /* only a warning: it never keeps a job from starting */ } finally { ctx.fileAsk = null; }
   }
 
+  /** v1.1.6 (HST-31): what Queen Bee asked in her review, as a card, once the job is really closed. A stopped or paused job asks nothing. */
+  function offerReviewQuestions(ctx, questions) {
+    if (questions?.length && ["ready", "kept", "failed"].includes(rows()?.getJob(ctx.id)?.status)) orch().offerQuestions?.(ctx.threadId, questions);
+  }
+
   async function runJob(ctx, makeEntries) {
     await Promise.resolve(); // the caller gets its job id before anything else happens
     await warnLogin(ctx);
@@ -2543,6 +2839,7 @@ export function createStudio({
         return;
       }
       noMore(ctx); // WIND DOWN may have come on while the last seat finished: no seal and no Queen review then
+      if (!ctx.park && !registry.get(ctx.id)?.stopAfterCycle) await noteLeftDebt(ctx); // before the seals, so both and Queen Bee know it
       if (ctx.park) {
         closeJob(ctx, "parked", parkedText(ctx));
         return;
@@ -2598,8 +2895,11 @@ export function createStudio({
       const retry = rv.entries ? reworkVerdict(ctx, { sealStuck, blind }) : null;
       if (retry && !retry.ok)
         sayDropped(ctx, `Queen Bee asked for more work (${oneLine(rv.entries.map((e) => e.dept).join(", "), 120)}), but it was not started: ${retry.why}. ${retry.instead}.`);
+      // HST-31: a question comes before more work. The round is not spent, and the user reads what waits for the answer
+      const held = Boolean(retry?.ok && rv.questions?.length);
+      if (held) sayDropped(ctx, `Queen Bee asked you a question, so the extra work she wants from ${oneLine(rv.entries.map((e) => deptName(e.dept)).join(", "), 120)} was not started. Answer the question, ${ctx.readOnlyJob ? "" : "then Merge or Keep this job, "}then ask for the rest.`);
       let next = [];
-      if (retry?.ok) {
+      if (retry?.ok && !held) {
         const found = resolveEntries(ctx.projectId, rv.entries);
         sayUnknown(ctx, found.unknown);
         next = allowEntries(ctx, found.entries); // all refused = no round is used and no second review is paid for
@@ -2612,15 +2912,20 @@ export function createStudio({
       }
       if (ctx.readOnlyJob) {
         closeReadOnly(ctx);
+        offerReviewQuestions(ctx, rv.questions);
         return;
       }
       if (!Object.values(ctx.reports).some((r) => r.status === "done") && !(await changedInJob(ctx)).files.length) {
         const saved = savedFirst(ctx);
-        closeJob(ctx, "failed", `Studio job failed: ${oneLine(Object.values(ctx.reports)[0]?.summary || "no department finished its work", 300)}. ${saved ? `The job itself changed no files.${saved}` : "No files were changed."}`);
+        // HST-33: every department is named, not only the first one
+        closeJob(ctx, "failed", `Studio job failed: ${oneLine(Object.entries(ctx.reports).map(([id, r], i, all) => (all.length > 1 ? `${deptName(id)}: ${oneLine(r.summary, 200) || r.status}` : oneLine(r.summary, 300))).join(" · ") || "no department finished its work", 40_000)}. ${saved ? `The job itself changed no files.${saved}` : "No files were changed."}`);
+        offerReviewQuestions(ctx, rv.questions);
         return;
       }
       const how = ctx.isolated ? "Merge it into your branch or keep it on its own branch." : "Keep the changes, or put single files back from the snapshot.";
-      closeJob(ctx, "ready", `Studio job finished. Wax Seal: ${seal.status}${seal.summary ? ` (${seal.summary})` : ""}. ${proof ? `Production proof: ${proof.status.replace(/_/g, " ")} (${proof.summary}). ` : ""}${blind ? `Blind Review: ${blind.status.replace(/_/g, " ")} (${blind.summary}) ` : ""}${rv.ok ? "" : "The Queen review did not run. "}${how}${savedFirst(ctx)}`);
+      const open = openWork(rows().getJob(ctx.id)); // HST-30
+      closeJob(ctx, "ready", `Studio job finished${isOpen(open) ? `, but not complete: ${openText(open)}` : ""}. Wax Seal: ${seal.status}${seal.summary ? ` (${seal.summary})` : ""}. ${proof ? `Production proof: ${proof.status.replace(/_/g, " ")} (${proof.summary}). ` : ""}${blind ? `Blind Review: ${blind.status.replace(/_/g, " ")} (${blind.summary}) ` : ""}${rv.ok ? "" : "The Queen review did not run. "}${how}${savedFirst(ctx)}`);
+      offerReviewQuestions(ctx, rv.questions);
       return;
     }
   }
@@ -2636,7 +2941,7 @@ export function createStudio({
       const r = await registry.stopJob(jobId, mode);
       if (!r.ok) throw httpError(500, r.error || "the job could not be stopped");
     } else if (PAUSED_JOB.includes(job.status)) {
-      endPaused(job, stoppedText(by));
+      await endPaused(job, stoppedText(by));
     }
     return jobView(needJob(jobId));
   }
@@ -2657,6 +2962,8 @@ export function createStudio({
     releaseBranch(job);
     changed(job.projectId);
     settlePlanRun(job.id);
+    const project = store.getProject(job.projectId);
+    return project ? noteLeftDebt(newContext(job, { project, directive: null })) : Promise.resolve(); // MTH-09
   }
 
   /** Only ever called from the user's click on Resume. */
@@ -2762,7 +3069,7 @@ export function createStudio({
   }
 
   /** The user's Merge or Keep. planned.md ticks travel with the work: in the merge itself, or when it is kept. */
-  async function acceptJob(jobId, action, { confirmUnverified = false, confirmQualityUnproven = false, fileChoice = null } = {}) {
+  async function acceptJob(jobId, action, { confirmUnverified = false, confirmQualityUnproven = false, confirmIncomplete = false, fileChoice = null } = {}) {
     if (!["merge", "keep"].includes(action)) throw httpError(400, "action must be merge or keep");
     return lockFor(`accept:${jobId}`)(async () => {
       const job = needJob(jobId);
@@ -2781,6 +3088,8 @@ export function createStudio({
       const gateOpen = gate().isOpen(job.projectId);
       const qualityUnproven = !gateOpen || ["missing_asset", "failed"].includes(job.spent?.proofSeal?.status);
       if (merge && qualityUnproven && confirmQualityUnproven !== true) throw httpError(409, "The production gate is closed: the hard parts of this work are not proven yet. You can still merge the code that works; the gate stays closed. Confirm that, or keep the branch.", { code: "quality_unproven" });
+      const open = openWork(job); // HST-30: part of the work is a choice of its own. Keep is always possible
+      if (merge && isOpen(open) && confirmIncomplete !== true) throw httpError(409, `This job is not complete: ${openText(open)}. Confirm that you want to merge the finished part, or keep the branch.`, { code: "job_incomplete", openWork: open });
       const ownFiles = merge ? gate().ownFiles(job.projectId, project.path) : [];
       // HST-17: the user's answer about files that are not in Git, carried out before anything else of this merge
       const files = merge && isObj(fileChoice) ? await worktrees.chooseFiles(project.path, { choice: fileChoice.choice, paths: fileChoice.paths, fingerprint: fileChoice.fingerprint, ownFiles, message: "Save project files before a Royal-Swarm merge" }) : null;
@@ -3056,6 +3365,7 @@ export function createStudio({
       for (const p of store.state?.projects || []) for (const j of rows()?.listJobs(p.id) || []) {
         if (HOLDING_JOB.includes(j.status)) open.add(j.id);
         if (PAUSED_JOB.includes(j.status)) settleStudioSteps(j.id); // the restart paused it, not closeJob()
+        try { dropIdleGrants(j); } catch { /* MTH-09: the next start tries again */ }
         if (HOLDING_JOB.includes(j.status) && j.spent?.integration) worktrees?.hold?.(j.spent.integration.ownerId);
         if (j.spent?.waxSeal?.status === "running")
           rows().updateJob(j.id, { spent: { ...j.spent, waxSeal: { status: "idle", summary: "Royal-Swarm was closed before all checks ran.", checkedAt: null } } });

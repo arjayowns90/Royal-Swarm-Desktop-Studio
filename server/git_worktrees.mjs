@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { git, repoRoot, headCommit, snapshotTree, diffTrees, changedFiles, isSafeRef, isTreeId } from "./checkpoints.mjs";
 import { BASELINE_FILE, EXPORT_FILES } from "./methods.mjs";
-import { FILES_CODE, checkView, coversFiles, listUncommitted, missingOf, saveTicked, withProjectLock } from "./uncommitted_files.mjs";
+import { FILES_CODE, TOO_LARGE_CODE, checkView, coversFiles, listUncommitted, missingOf, saveTicked, tooLargeOf, withProjectLock } from "./uncommitted_files.mjs";
 
 export const WORKER_ID_RE = /^[A-Za-z0-9][\w-]{0,79}$/;
 export const HMD_BRANCH_RE = /^hmd\/[A-Za-z0-9][\w-]{0,79}$/;
@@ -28,6 +28,32 @@ const SEED_MARKS = Object.freeze([SEED_MARK, "Hivemind-Project-Folder: "]);
 
 const fail = (msg, status = 400, extra = {}) => Object.assign(new Error(msg), { status, ...extra });
 const errText = (r, fallback) => String(r?.stderr || r?.error || fallback).trim().slice(0, 600);
+/**
+ * The lines of "git rev-list --objects": an object id, and for a file or folder a space and its name. The name may hold any character, also
+ * ones that JavaScript takes for a line end. Every object is returned, and a line that does not look like that is an error, never skipped.
+ */
+export function listedObjects(out) {
+  return String(out ?? "").split(/\r?\n/).filter(Boolean).map((line) => {
+    const at = line.indexOf(" "); const blob = at < 0 ? line : line.slice(0, at);
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(blob)) throw new Error("Git listed the objects in a form that cannot be read");
+    return { blob, path: (at < 0 ? "" : line.slice(at + 1)) || blob };
+  });
+}
+/**
+ * HST-34: refuse a merge that would bring a file over GitHub's limit into the branch. Every commit of the range counts, not only the last
+ * one: a file that one commit adds and the next one deletes stays in the history, and GitHub refuses the push. Nothing is rewritten here.
+ */
+async function refuseTooLarge(root, from, to, what) {
+  let files;
+  try {
+    const r = await git(["-c", "core.quotepath=false", "rev-list", "--objects", `${from}..${to}`, "--"], { cwd: root, timeout: 5 * 60_000, maxBuffer: 256 * 1024 * 1024 });
+    if (!r.ok) throw new Error(errText(r, "git rev-list failed"));
+    files = await tooLargeOf(root, listedObjects(r.stdout));
+  } catch (e) { throw fail(`${what} refused: the file sizes could not be checked (${String(e?.message || e).slice(0, 300)}). Nothing was merged. Try again.`, 409, { code: "size_check_failed" }); }
+  if (!files.length) return;
+  const names = files.slice(0, 5).map((f) => `${f.path} (${Math.ceil(f.size / 1048576)} MB)`).join(", ");
+  throw fail(`${what} refused: larger than 100 MB, and GitHub refuses such files: ${names}${files.length > 5 ? ` and ${files.length - 5} more` : ""}. That also counts when a later commit deletes the file again. Nothing was merged. Do the work again without this file in Git: use Git LFS for it, or add it to .gitignore.`, 409, { code: TOO_LARGE_CODE, files });
+}
 const samePath = (a, b) => {
   const n = (p) => path.resolve(p).replace(/[\\/]+$/, "");
   return process.platform === "win32" ? n(a).toLowerCase() === n(b).toLowerCase() : n(a) === n(b);
@@ -423,6 +449,8 @@ export function createWorktreeManager({ dataDir, productionFiles = null, ownFile
       return { merged: false, nothingToMerge: true, into: into.stdout.trim(), branch: wt.branch };
     }
 
+    await refuseTooLarge(root, "HEAD", candidate, "merge"); // HST-34
+
     // 2b. v2.9.1: the seeded production files stay behind. A changed copy stops the merge before anything is touched (MTH-02).
     const seed = await seedOf(root, workerId); let strip = null;
     if (seed) {
@@ -663,6 +691,7 @@ export function createWorktreeManager({ dataDir, productionFiles = null, ownFile
     const before = await headCommit(cwd);
     const candidate = await resolveCommit(root, fromBranch);
     if ((await git(["merge-base", "--is-ancestor", candidate, before], { cwd })).ok) return { merged: false, nothingToMerge: true, from: fromBranch, into: intoBranch, before, commit: before };
+    await refuseTooLarge(cwd, before, candidate, "integration"); // HST-34
     const mt = await git(["-c", "core.quotepath=false", "merge-tree", "--write-tree", "--name-only", "--no-messages", before, candidate], { cwd });
     if (mt.code === 1) {
       const conflicts = mt.stdout.split(/\r?\n/).slice(1).map((s) => s.trim()).filter(Boolean);

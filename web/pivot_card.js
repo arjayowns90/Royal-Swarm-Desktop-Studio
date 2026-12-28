@@ -9,7 +9,7 @@
 // Partners: hill_card.js (phase and seal words), app.js (project, chat and picture viewer), server/v2_routes.mjs (routes).
 // Rules: MTH-04, MTH-06, MTH-07, MTH-08, GPU-00, GPU-01.
 import { esc } from "./api.js";
-import { jobPhase, waxSealText } from "./hill_card.js";
+import { acceptSender, incompleteText, jobPhase, waxSealText } from "./hill_card.js";
 import { arr } from "./shared_utils.js";
 
 // ==== Words — verdicts and exceptions in plain language ====
@@ -193,11 +193,12 @@ export function createPivotCard({ withFileCheck = (call) => call(null), api, toa
   function accept(action) {
     const { job, waxSeal } = ui.view;
     const unverified = action === "merge" && waxSeal?.status === "unverified";
+    const open = action === "merge" ? incompleteText(job.incomplete) : ""; // v1.1.6 (HST-30)
     return confirmBox({
       title: action === "merge" ? "Merge the systems code only?" : job.isolated ? "Keep the branch?" : "Keep these changes?", ok: action === "merge" ? "Merge Code Only" : "Keep", danger: action === "merge",
-      text: action === "merge" ? `The job's code is merged into your project branch.${unverified ? " No project check ran, so nothing has proven that it builds." : ""} This proves nothing about the hard parts: scaling stays locked, and no plan item is ticked.` : "The work stays as it is. The proof gate stays closed.",
+      text: action === "merge" ? `The job's code is merged into your project branch.${unverified ? " No project check ran, so nothing has proven that it builds." : ""} This proves nothing about the hard parts: scaling stays locked, and no plan item is ticked.${open ? ` This job is not complete, and only the finished part is merged. Still open: ${open}.` : ""}` : "The work stays as it is. The proof gate stays closed.",
     }).then((ok) => ok && run(action, async () => {
-      const done = await withFileCheck((fileChoice) => api(`/api/v2/studio/jobs/${encodeURIComponent(job.id)}/accept`, { action, ...(action === "merge" ? { confirmQualityUnproven: true } : {}), ...(unverified ? { confirmUnverified: true } : {}), ...(fileChoice ? { fileChoice } : {}) }));
+      const done = await withFileCheck(acceptSender({ api, confirmBox, jobId: job.id, body: { action, ...(action === "merge" ? { confirmQualityUnproven: true } : {}), ...(unverified ? { confirmUnverified: true } : {}), ...(open ? { confirmIncomplete: true } : {}) } }));
       if (done) toast(action === "merge" ? "Code merged. The proof gate stays closed." : "Work kept", { ms: 2600 });
       return api(base());
     }));

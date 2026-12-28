@@ -19,7 +19,7 @@ import { snapshotTree } from "./checkpoints.mjs";
 import { canonicalJson, createMethodStore } from "./db_store.mjs";
 import { validateVerifierCommand } from "./hill_verify.mjs";
 import { pickProofScene } from "./godot_capture.mjs";
-import { RASTER, auditObligations, findConsumers, inspectImageFile, isAssetFile, runDetectors } from "./method_checks.mjs";
+import { RASTER, TEST_FILE_RE, auditObligations, findConsumers, inspectImageFile, isAssetFile, runDetectors } from "./method_checks.mjs";
 import {
   BASELINE_FILE,
   EXPORT_DIR,
@@ -74,7 +74,6 @@ const SOURCE_EXTS = new Set([
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tga", ".psd", ".exr", ".hdr", ".svg"]);
 const MODEL_EXTS = new Set([".glb", ".gltf", ".fbx", ".obj", ".blend", ".uasset", ".umap"]);
 const AUDIO_EXTS = new Set([".wav", ".ogg", ".mp3", ".flac"]);
-const TEST_FILE_RE = /(?:^|\/)(?:tests?|__tests__|spec)\/|(?:\.|_)(?:test|spec)\.[a-z0-9]+$|^test_[^/]+\.[a-z0-9]+$/i;
 
 const slash = (p) => String(p ?? "").replace(/\\/g, "/").replace(/^\.\//, "");
 const extOf = (p) => path.posix.extname(slash(p)).toLowerCase();
@@ -304,11 +303,14 @@ function buildProposedContract({ detected, sourceFiles, assetFiles, projectDir, 
   const assetGlobs = scopedGlobs(assetFiles, ["assets/**", "art/**", "sprites/**", "textures/**"]);
   const checks = detectSafeChecks(projectDir);
 
+  // v1.1.6 (MTH-09): a game in a subfolder keeps its HUD there. Only for new proposals; an approved contract is never changed
+  const engineRoot = slash(detected.engineRoot).replace(/\/+$/, "");
+  const hudFolders = ["ui/**", "hud/**", "scripts/ui/**", "src/ui/**"];
   const hudException = {
     id: "registered-hud",
     predicateId: "registered_vector_or_hud",
     grantedBy: "blueprint_approval",
-    scope: { paths: ["ui/**", "hud/**", "scripts/ui/**", "src/ui/**"] },
+    scope: { paths: [...hudFolders, ...(engineRoot && nameable(engineRoot) ? hudFolders.map((p) => `${engineRoot}/${p}`) : [])] },
     expires: ["contract_change"],
     requiresInstead: "Keep registered vector HUD / UI drawing isolated to its declared UI folders and review visually.",
     ceiling: "PASS",

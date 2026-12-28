@@ -893,6 +893,7 @@ const ACTION_HINTS = Object.freeze({
   "Ask a Council": "Several models look at the failed tries and write a new brief. Nothing starts from it.",
   "Try a Different Approach": "Only the stuck work goes on, and it is told what failed.",
   "Leave It": "Nothing more happens. The finished work stays as it is.",
+  "Allow These Exact Files": "The named files may draw shapes and labels in code from now on, and the work is tried again. No other file is allowed.",
 });
 
 /**

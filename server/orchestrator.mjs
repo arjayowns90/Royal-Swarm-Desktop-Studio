@@ -38,7 +38,7 @@ import { replyHasFreshImage } from "./tool_cooldowns.mjs"; // v2.8.4 (HST-12)
 import { productionGateOf } from "./production_gate.mjs";
 import { agyWorktreeNote, deniedFeedback, gitFacts, isToolDenied } from "./tool_denied.mjs"; // v2.12.2 (WRK-30)
 import { FILES_CODE, missingFilesNote } from "./uncommitted_files.mjs"; // v2.12.2 (HST-17)
-import { STUCK_LABELS, stuckActionOf, stuckActions, stuckQuestion } from "./stuck_loop.mjs"; // v2.12.0 (WRK-29)
+import { STUCK_LABELS, stuckActionOf, stuckActions, stuckLabel, stuckQuestion } from "./stuck_loop.mjs"; // v2.12.0 (WRK-29)
 import { STUDIO_ISOLATION_LOST, directiveBlock, isInPlace, parseQueenDispatch, studioOn, verifyDirective } from "./studio.mjs"; // v2.6.0 Hive Studio
 import { createActivityState, noteActivity, shouldPersistActivity, formatWorkerActivityLine, WORKER_STALL_SEC } from "../web/worker_activity.js"; // v2.1.7 live bee activity + stall flag
 
@@ -4932,13 +4932,14 @@ export class Orchestrator {
    * v2.12.0 (WRK-29): a stuck piece of Studio work asks with a card of its own in the same waiting line. It carries a server
    * action, never chat text: what a button does is looked up on the saved job, so an edited or copied card can start nothing else.
    */
-  offerStudioAction({ threadId, jobId, entry }) {
+  offerStudioAction({ threadId, jobId, entry, intro = "" }) {
     if (!this.store.getThread(threadId)) return null;
     const open = (this.store.getMessages(threadId) || []).some((m) => m?.meta?.questions?.status === "pending" && m.meta.questions.action?.stuckId === entry.id);
     if (open) return null;
     const question = oneLine(stuckQuestion(entry), 600);
-    const items = [{ question, options: stuckActions(entry).map((a) => STUCK_LABELS[a]), multiSelect: false }];
+    const items = [{ question, options: stuckActions(entry).map(stuckLabel), multiSelect: false }];
     const card = { id: `qc_${randomUUID().slice(0, 8)}`, status: "pending", items, answers: null, action: { kind: "studio_stuck", jobId, stuckId: entry.id } };
+    if (intro) this.store.addMessage(threadId, { role: "system", text: intro, meta: { studio: true, studioJobId: jobId } }); // MTH-09: read first, then decide; never without the card
     const msg = this.store.addMessage(threadId, { role: "system", text: question, meta: { questions: card, studio: true, studioJobId: jobId } });
     this.emitQueue(threadId);
     return msg;
@@ -4947,7 +4948,7 @@ export class Orchestrator {
   refreshStudioAction({ threadId, jobId, entry }) {
     const m = (this.store.getMessages(threadId) || []).find((x) => x?.meta?.questions?.status === "pending" && x.meta.questions.action?.jobId === jobId && x.meta.questions.action.stuckId === entry.id);
     if (!m) return false;
-    this.store.updateMessageMeta(threadId, m.id, { questions: { ...m.meta.questions, items: [{ question: oneLine(stuckQuestion(entry), 600), options: stuckActions(entry).map((a) => STUCK_LABELS[a]), multiSelect: false }] } });
+    this.store.updateMessageMeta(threadId, m.id, { questions: { ...m.meta.questions, items: [{ question: oneLine(stuckQuestion(entry), 600), options: stuckActions(entry).map(stuckLabel), multiSelect: false }] } });
     this.emitQueue(threadId);
     return true;
   }
@@ -6192,13 +6193,17 @@ export class Orchestrator {
   parseQueen(text) { return parseQueenOutput(text); }
   shownReply(parsed, raw) { return shownReply(parsed, raw); }
 
-  /** The Queen's one review of a finished Studio job, on the user's own thread and in her normal session. */
-  async runStudioReview({ threadId, project, turn, tail, onHandle }) {
+  /**
+   * The Queen's one review of a finished Studio job, on the user's own thread and in her normal session. tail (v1.1.6, HST-33): a text, or a
+   * function of { runHint, maxBytes } that makes it fit the CLI that really reads it.
+   */
+  async runStudioReview({ threadId, project, turn, tail: tailOf, onHandle }) {
     const thread = this.store.getThread(threadId);
     // v2.6.2: a Studio job reviews outside a chat turn, so no "done" follows her run
     return this.runQueen({
       threadId, turn, project, onHandle,
       buildPrompt: async ({ resuming, runHint, sessionLost }) => {
+        const tail = typeof tailOf === "function" ? tailOf({ runHint, maxBytes: this.queenPromptBytes(runHint) }) : tailOf; // once per prompt, before it is measured
         let telemetry = null;
         try { telemetry = await this.getTelemetry(); } catch { telemetry = null; }
         const head = buildQueenContext({
@@ -6864,6 +6869,7 @@ export class Orchestrator {
     this.recordReviews([result], parsed, rv.providerId);
     if (dept) this.sayDeptDropped(threadId, dept);
     await this.runQueenActions(threadId, parsed, { turn, fromUser: false });
+    if (!turn?.stopped) this.offerQuestions(threadId, parsed.userQuestions); // v1.1.6 (HST-31): finish() may end before its own review, so they are asked here
   }
 
   async finish(threadId, project, results, userText, context, research = false, turn = null, retry = null, reworkRound = 0) {

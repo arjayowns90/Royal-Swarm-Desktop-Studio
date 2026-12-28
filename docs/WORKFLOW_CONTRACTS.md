@@ -97,7 +97,10 @@ Royal-Swarm stops trying the same thing again and asks the user with one card. N
 - Buttons: Fresh-Eyes Investigator (one read-only run that sees the failure and the code, never an older diagnosis), Ask a
   Council (opens the start card of a stuck-bug council; its answer becomes a new brief on this card and starts nothing), Try a
   Different Approach (only the stuck task and the tasks that need it go on, and it is told what failed), Leave It.
-- A click, the keys 1 to 4 and Enter on a button all run it at once.
+- One card has one more button at the end, Allow These Exact Files (`STUCK_ALLOW`): only when the production contract refused nothing
+  but shapes or labels drawn in code, in at most 40 files. It is never the first one, so key 1 grants nothing. The files stand in the chat above the card. The exception and the retry belong together
+  (MTH-09).
+- A click, the number keys and Enter on a button all run it at once.
 - After an investigation or a council the button that did it is gone, and the other ones stay.
 - A card works once and cannot be changed afterwards. The launch limit of the job is never refilled.
 
