@@ -37,11 +37,19 @@ describe("Queen turns and worker bees have separate limits", () => {
     const { q, w } = split(st);
     assert.equal(w.length, WORKER_HISTORY_MAX); assert.equal(w[0].id, "w_20"); assert.equal(q.length, QUEEN_HISTORY_MAX); assert.equal(st.droppedBees, 27);
   });
+  test("live bees take no place from finished ones: 500 finished + 25 queued all stay, and so with every live state", () => {
+    for (const status of STALE_WORKER_STATUSES) {
+      const live = Array.from({ length: 25 }, (_, i) => ({ id: `live_${i}`, role: "worker", status, startedAt: T0 })); const st = { workers: [...bees(500), ...live], droppedBees: 3 };
+      assert.equal(capWorkerHistory(st), 0, status); assert.equal(st.workers.length, 525); assert.equal(st.droppedBees, 3);
+      const over = { workers: [...bees(510), ...live] }; assert.equal(capWorkerHistory(over), 10); assert.equal(over.workers.filter((w) => w.status === "done").length, WORKER_HISTORY_MAX); assert.equal(over.workers[0].id, "w_10"); assert.equal(over.droppedBees, 10);
+    }
+  });
   test("working and waiting rows of both kinds are never dropped, however old", () => {
     const live = STALE_WORKER_STATUSES.flatMap((status) => [{ id: `live_${status}`, role: "worker", status, startedAt: 1 }, { id: `queen_live_${status}`, role: "queen", status, startedAt: 1 }]);
     const st = { workers: [...live, ...queens(300), ...bees(520)] };
     capWorkerHistory(st);
     for (const l of live) assert.ok(st.workers.includes(l), l.id);
+    assert.equal(split(st).w.filter((x) => x.status === "done").length, WORKER_HISTORY_MAX, "all 500 places are for finished bees");
     assert.equal(split(st).q.filter((x) => x.status === "done").length, QUEEN_HISTORY_MAX);
     const many = { workers: queens(80, { status: "working" }) };
     assert.equal(capWorkerHistory(many), 0, "80 live Queens are over the limit and all stay");

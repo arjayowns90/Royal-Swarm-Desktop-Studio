@@ -68,6 +68,28 @@ describe("a thinker, looked at every 2 minutes", () => {
     const h = thinker(); for (let i = 1; i < 30; i++) assert.equal(h.look(noise()).verdict, "waiting"); const end = h.look(noise()); assert.equal(end.verdict, "stalled"); assert.match(end.error, /^stalled: no thinking, reading or answer for 1h, only status messages/);
     const g = thinker(); for (let i = 0; i < 29; i++) g.look(noise()); assert.equal(g.look(tokens()).verdict, "active"); for (let i = 0; i < 29; i++) assert.equal(g.look(noise()).verdict, "waiting"); assert.equal(g.look(noise()).verdict, "stalled");
   });
+  test("a status message every few minutes ends at 60 minutes too, wherever it lands between the looks", () => {
+    for (const every of [3, 5, 8]) for (let first = 0; first < every; first++) {
+      const h = thinker(); h.look(tokens()); let c; let min = 0;
+      do { min += 2; const sent = [min - 1, min].filter((m) => m % every === first); c = h.look(sent.map(hook)); } while (c.verdict === "waiting" && min < 200);
+      assert.deepEqual([c.verdict, min], ["stalled", 60], `every ${every} minutes from ${first}: ${c.text}`); assert.match(c.error, /^stalled: no thinking, reading or answer for 1h, only status messages/);
+    }
+  });
+  test("work in between starts the 60 minutes over, and looks that come late do not stretch them", () => {
+    const h = thinker(); for (let i = 1; i < 30; i++) h.look(i % 3 ? hook() : []); assert.equal(h.look(tokens()).verdict, "active"); for (let i = 1; i < 30; i++) assert.equal(h.look(i % 3 ? hook() : []).verdict, "waiting"); assert.equal(h.look().verdict, "stalled");
+    const late = thinker({ thinker: true }, 150_000); for (let i = 1; i < 24; i++) assert.equal(late.look(hook()).verdict, "waiting"); assert.equal(late.look(hook()).verdict, "stalled", "24 x 2.5 minutes");
+  });
+  test("a run that went silent belongs to the silence watchdog, also after a first status message", () => {
+    const h = thinker(); for (let i = 0; i < 60; i++) assert.equal(h.look().verdict, "waiting");
+    const g = thinker(); g.look({ type: "system", subtype: "init" }); for (let i = 0; i < 60; i++) { const c = g.look(); assert.equal(c.verdict, "waiting"); assert.match(c.text, /the silence limit decides/); }
+    assert.equal(g.look(hook()).verdict, "stalled", "a status message after 2 silent hours is still no work");
+  });
+  test("Codex: the same reasoning text under new item ids goes in circles; new text and items without text go on", () => {
+    let k = 0; const reasoning = (text) => ({ type: "item.completed", item: { id: `r${++k}`, type: "reasoning", text } });
+    const h = thinker(); assert.equal(h.look(reasoning("**Checking the plan**\nI will look at it.")).verdict, "active");
+    assert.deepEqual(Array.from({ length: 5 }, () => h.look(reasoning("**Checking the plan**\nI will look at it."))).map((c) => c.verdict), ["repeating", "repeating", "repeating", "repeating", "stalled"]);
+    const g = thinker(); for (let i = 0; i < 40; i++) assert.equal(g.look(reasoning("")).verdict, "active"); for (let i = 0; i < 40; i++) assert.equal(g.look(reasoning(`**Checking the plan**\nStep ${i}`)).verdict, "active");
+  });
   test("a long command the PC is busy with counts as work, but not for ever", () => {
     const h = thinker(); h.t.observe({ type: "assistant", message: { content: [{ type: "tool_use", id: "c", name: "Bash", input: { command: "cargo build" } }] } });
     assert.equal(h.m.needsProbe(), true); let at = 0; const go = () => h.m.check({ elapsedMs: (at += LOOK), busy: true }).verdict; for (let i = 0; i < 6; i++) assert.equal(go(), "active"); assert.equal(h.m.needsProbe(), false); assert.equal(go(), "waiting");
@@ -98,6 +120,10 @@ describe("the signs of thinking", () => {
   test("Codex, older Codex, agy and Grok", () => {
     const item = (type, i, text, ev = "completed") => ({ type: `item.${ev}`, item: { id: i, type, ...(text == null ? {} : { text }) } });
     assert.deepEqual(softOf(item("reasoning", "r1", "", "started"), item("reasoning", "r1", ""), item("reasoning", "r2")), [2, 0], "an item without text counts once");
+    assert.deepEqual(softOf(item("reasoning", "r1", "Plan"), item("reasoning", "r2", "Plan"), item("reasoning", "r3", "Plan")), [1, 2], "a new number does not make the same thought new");
+    assert.deepEqual(softOf(item("reasoning", "r1", "", "started"), item("reasoning", "r1", "Plan"), item("reasoning", "r2", "", "started"), item("reasoning", "r2", "Plan")), [1, 1], "an item that starts empty is judged by the text it ends with");
+    assert.deepEqual(softOf(item("reasoning", "r1", "Plan", "updated"), item("reasoning", "r1", "Plan\nMore"), item("reasoning", "r1", "Plan\nMore")), [2, 0], "updates of one item are no repetition");
+    const parts = (i, ...summary) => ({ type: "item.completed", item: { id: i, type: "reasoning", summary: summary.map((text) => ({ text })) } }); assert.deepEqual(softOf(parts("r1", "A", "B"), parts("r2", "A", "B"), parts("r3", ""), parts("r4", " ")), [4, 2]);
     assert.deepEqual(softOf(item("agent_message", "m1", "", "started"), item("agent_message", "m1", "Done."), item("agent_message", "m1", "Done.")), [1, 0]); assert.deepEqual(softOf(item("agent_message", "m1", "Done."), item("agent_message", "m2", "Done.")), [1, 1]);
     assert.deepEqual(softOf({ msg: { type: "agent_reasoning", text: "Looking" } }, { msg: { type: "agent_message", message: "Found it" } }, { msg: { type: "token_count" } }), [2, 0]);
     const agy = (step_type, text_delta, state = "ACTIVE") => ({ event: "step_update", step_update: { step_index: 1, step_type, state, ...(text_delta == null ? {} : { text_delta }) } });

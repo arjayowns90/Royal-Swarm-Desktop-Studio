@@ -659,7 +659,7 @@ export function queenActivityMeta(q, extraSteps = []) {
 }
 /** The steps of a Queen / Direct run for its saved record, without hidden tags (a tag can be spread over several steps). */
 function visibleReplySteps(steps) {
-  if (!Array.isArray(steps) || !steps.map((s) => (["text", "result"].includes(s?.type) && typeof s.text === "string" ? s.text : "")).join("").includes("hmd-")) return steps;
+  if (!Array.isArray(steps) || !/hmd-/i.test(steps.map((s) => (["text", "result"].includes(s?.type) && typeof s.text === "string" ? s.text : "")).join(""))) return steps;
   const filter = createSuggestionStreamFilter();
   return steps.map((s) => (typeof s?.text !== "string" ? s : s.type === "text" ? { ...s, text: filter.push(s.text) } : s.type === "result" ? { ...s, text: extractNextSuggestion(s.text).cleanText } : s));
 }

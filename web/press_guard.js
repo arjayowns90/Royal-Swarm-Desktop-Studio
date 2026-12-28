@@ -21,7 +21,9 @@ export function createPressGuard(root, { maxMs = 1200, win = globalThis } = {}) 
   }, true);
   // "click" follows "pointerup" in the same task, so the next task is the first moment after it
   const up = () => { if (held) { clearTimeout(timer); timer = setTimeout(release, 0); } };
-  for (const k of ["pointerup", "pointercancel", "blur"]) win.addEventListener(k, up, true);
+  for (const k of ["pointerup", "pointercancel"]) win.addEventListener(k, up, true);
+  // Never with capture: that also hears the chat box lose the focus, which happens between mouse down and up of every press after typing
+  win.addEventListener("blur", up);
   return {
     /** true = a control is pressed right now: `redraw` runs after the click instead (the last one given wins). */
     defer(redraw) { if (held) waiting = redraw; return held; },

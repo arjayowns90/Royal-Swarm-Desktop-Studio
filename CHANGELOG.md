@@ -6,14 +6,14 @@ All notable changes to Royal-Swarm Desktop Studio (RSDS). Build files are on the
 
 **Finished Bees keeps all your bees**
 
-- **Queen Bee no longer takes their place:** her own turns filled more and more of the 500 places in Finished Bees. She now has a separate limit of 60 turns, and the last turn of each chat is kept first. All 500 places belong to your bees again.
+- **Queen Bee no longer takes their place:** her own turns filled more and more of the 500 places in Finished Bees. She now has a separate limit of 60 turns, and the last turn of each chat is kept first. All 500 places belong to your finished bees again, and waiting or working bees do not use them up.
 - **The total counts your older bees too:** the first start after this update looks once through your chats, Studio tasks, usage records, old backups and the HiveMind plugin, and adds the bees that were never counted. Each bee counts once. Nothing in those files is changed.
 - **What does not come back:** bees that were already dropped from the list are counted, but their cards cannot be restored.
 
 **Files Not Saved in Git: every button answers**
 
 - **The card keeps itself up to date:** when the bee that was writing is done, Save to Git opens by itself and your ticks stay. Until then the button says why it is shut, and the card names the bees that wait.
-- **No click gets lost:** a new message arriving while you pressed a button could swallow the click. That is fixed for every button and link in the chat.
+- **No click gets lost:** a new message arriving while you pressed a button could swallow the click. That is fixed for every button and link in the chat, also right after typing in the chat box.
 - **No silent buttons:** a button says what it is doing, and an answer that does not come is reported. Check Again shows the time and what changed. A card that is no longer needed says so and goes away.
 - **Cancel always works,** also while another answer is still running.
 - **Less waiting:** a bee that would now be alone in the project folder starts there by itself, and the app tells you.

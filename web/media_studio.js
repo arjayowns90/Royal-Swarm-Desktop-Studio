@@ -343,7 +343,7 @@ export function createMediaStudio(root, { api, apiPatch, apiDelete, withToken, e
     if (d.medUi === "board") { dropOffer(); boardId = el.value; shotId = shots()[0]?.id || null; prompt = null; el.blur(); render(); loadPrompt(); } else if (d.medUi === "target") { target = el.value; loadPrompt(); } else if (["comfyId", "kind", "model", "checkpoint", "engine", "exportOn", "batchEngine", "batchFlow", "batchScope", "klingModel", "klingRes"].includes(d.medUi)) { dropOffer(); el.blur(); render(); if (view === "shot") loadPrompt(); }
   });
   root.addEventListener("focusout", flush); root.addEventListener("pause", flush, true);
-  root.addEventListener("pointerdown", () => { pressed = true; }, true); for (const t of ["pointerup", "pointercancel", "blur"]) window.addEventListener(t, () => { if (pressed) { pressed = false; flush(); } }, true);
+  root.addEventListener("pointerdown", () => { pressed = true; }, true); for (const t of ["pointerup", "pointercancel", "blur"]) window.addEventListener(t, () => { if (pressed) { pressed = false; flush(); } }, t !== "blur"); // MNU-17: only the window's own blur, not that of a field
   const quiet = () => { for (const v of root.querySelectorAll("video, audio")) { try { v.pause(); } catch { /* not started */ } } };
 
   /** The open project changed: everything of the old one is dropped at once, answers still on their way included. */

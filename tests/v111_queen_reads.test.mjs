@@ -58,6 +58,19 @@ describe("the watch on one run", () => {
     assert.equal(seen([tool("view_file", LOG)], { deniedTools: [{ tool: "view_file", path: LOG }] }), false);
     assert.equal(seen([tool("view_file", LOG)], { deniedTools: [{ tool: "view_file", path: "C:/repo/.git" }] }), true);
   });
+  test("a refused read takes back only itself, never the one before or after it", () => {
+    const other = LOG.replace("abc", "other"); const no = (p) => ({ tool: "view_file", path: p });
+    assert.equal(seen([tool("view_file", LOG), tool("view_file", other)], { deniedTools: [no(other)] }), true); assert.equal(seen([tool("view_file", other), tool("view_file", LOG)], { deniedTools: [no(other)] }), true);
+    assert.equal(seen([tool("view_file", LOG), tool("view_file", LOG)], { deniedTools: [no(LOG)] }), true, "the same file: one read of two was refused");
+    assert.equal(seen([tool("view_file", LOG), tool("view_file", other)], { deniedTools: [no(other), no(LOG)] }), false);
+  });
+  test("agy: the refusal is tied to its own call, from the raw events on", () => {
+    const step = (step_index, state, file) => JSON.stringify({ event: "step_update", step_update: { step_index, state, step_type: "tool", tool_name: "view_file", tool_info: { parameters: { AbsolutePath: file }, ...(state === "ERROR" ? { error: { message: "permission check failed for read_file: user denied permission" } } : {}) } } });
+    const run = (...lines) => { const p = createStreamParser("agy"); const w = createReadWatch({ roots: transcriptRoots({ homeDir: HOME, codexHome: null }) }); for (const l of lines) for (const ev of p.push(l)) w.note(ev); return w.transcript(p.finish()); };
+    const other = LOG.replace("abc", "other"); const ok = (i, f) => [step(i, "ACTIVE", f), step(i, "DONE", f)]; const no = (i, f) => [step(i, "ACTIVE", f), step(i, "ERROR", f)];
+    assert.equal(run(...ok(1, LOG)), true); assert.equal(run(...no(1, LOG)), false); assert.equal(run(step(1, "ERROR", LOG)), false, "refused at once");
+    assert.equal(run(...ok(1, LOG), ...no(2, other)), true); assert.equal(run(...ok(1, LOG), ...no(2, LOG)), true, "the same file"); assert.equal(run(...no(1, LOG), ...ok(2, LOG)), true); assert.equal(run(...no(1, LOG), ...no(2, LOG), ...no(3, other)), false);
+  });
   test("Codex says how much a command printed, in bytes", () => {
     const run = (item) => createStreamParser("codex").push(JSON.stringify({ type: "item.completed", item: { type: "command_execution", command: "cat x", ...item } }))[0];
     assert.equal(run({ aggregated_output: "\u00e4bc" }).bytes, 4); assert.equal(run({ aggregated_output: "" }).bytes, 0); assert.equal("bytes" in run({}), false);
@@ -137,6 +150,11 @@ describe("a Queen turn that read a transcript", () => {
     const h = hive("codex", (o) => { o.onEvent({ type: "tool", name: "shell", detail: `cat ${LOG}` }); return {}; });
     const q = await h.orch.runQueen({ threadId: h.th.id, prompt: "one" });
     assert.deepEqual([q.sessionRotated.tokens, q.sessionRotated.reason], [0, "transcript"]); assert.equal(h.session(), null);
+  });
+  test("Gemini: a transcript that was read stays a reason when a later one is refused; a refusal alone is none", async () => {
+    const other = LOG.replace("abc", "other"); const read = (o, detail, extra = {}) => o.onEvent({ type: "tool", name: "view_file", detail, ...extra }); const deniedTools = [{ tool: "view_file", path: other }];
+    const h = hive("agy", (o) => { read(o, LOG); read(o, other, { denied: true }); return { usage: usage(30_000), deniedTools }; }); assert.equal((await h.orch.runQueen({ threadId: h.th.id, prompt: "one" })).sessionRotated?.reason, "transcript"); assert.equal(h.session(), null);
+    const k = hive("agy", (o) => { read(o, other, { denied: true }); return { usage: usage(30_000), deniedTools }; }); assert.equal((await k.orch.runQueen({ threadId: k.th.id, prompt: "one" })).sessionRotated, undefined); assert.equal(k.session(), "sess-0001-aaaa");
   });
   test("a session that was over the ceiling anyway is reported as full", async () => {
     const h = hive("codex", (o) => { o.onEvent({ type: "tool", name: "shell", detail: `cat ${LOG}` }); return { usage: usage(210_000) }; });

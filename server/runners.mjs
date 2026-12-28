@@ -1240,7 +1240,7 @@ export function createStreamParser(kind, { activity = null } = {}) {
     } else if (ev.type === "end") out.push({ type: "result", text: texts.join(""), isError });
     if (["text", "tool_call", "end"].includes(ev.type)) grokThought = null;
   };
-  const agySegs = new Map(); const agyTools = new Set(); const agyThoughtSteps = new Map(); // chronological thinking step refs per step_index
+  const agySegs = new Map(); const agyTools = new Map(); /* step_index -> its tool event */ const agyThoughtSteps = new Map(); // chronological thinking step refs per step_index
   const agyEnvelope = (ev, out) => {
     const su = ev.event === "step_update" && ev.step_update && typeof ev.step_update === "object" ? ev.step_update : null;
     if (su && su.step_type === "agent_response" && typeof su.text_delta === "string" && su.text_delta) {
@@ -1263,18 +1263,21 @@ export function createStreamParser(kind, { activity = null } = {}) {
       }
     } else if (su && su.step_type === "tool") {
       const k = String(su.step_index ?? agyTools.size);
+      let refused = false;
       if (su.state === "ERROR" && AGY_DENIED_RE.test(String(su.tool_info?.error?.message || su.tool_info?.error || ""))) {
-        cutShort = true;
+        cutShort = refused = true;
         const target = scrubSecrets(deniedPathOf(su.tool_info?.parameters));
         const tool = String(su.tool_name || su.tool_info?.name || "tool").slice(0, 60);
         if (!deniedTools.some((d) => d.tool === tool && d.path === target)) deniedTools.push({ tool, path: target });
       }
       if (!agyTools.has(k)) {
-        agyTools.add(k);
         const params = su.tool_info?.parameters && typeof su.tool_info.parameters === "object" ? su.tool_info.parameters : {};
         const detail = Object.values(params).find((v) => typeof v === "string" && v) || "";
-        out.push({ type: "tool", name: su.tool_name || su.tool_info?.name || "tool", detail: detail.slice(0, 300) });
+        const call = { type: "tool", name: su.tool_name || su.tool_info?.name || "tool", detail: detail.slice(0, 300) };
+        agyTools.set(k, call);
+        out.push(call);
       }
+      if (refused) agyTools.get(k).denied = true; // this very call never ran (CTX-08): see createReadWatch()
     }
     const r = ev.event === "result" && ev.result && typeof ev.result === "object" ? ev.result : null;
     if (r) {

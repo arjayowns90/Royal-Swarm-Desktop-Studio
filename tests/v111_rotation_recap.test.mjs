@@ -180,6 +180,10 @@ describe("a chat whose session is given up", () => {
     const p = h.runs[3].prompt; assert.equal(h.runs[3].resume ?? null, null); assert.match(p, /## Session recap\n/); assert.match(p, /> Goal: ship \[hidden\]\n> Ruled out: the cache/); assert.match(p, /> C:\/r\/server\/a\.mjs/); assert.equal(h.asked(3), false);
     await h.say("five"); assert.equal(h.runs[4].prompt.includes("Session recap"), false, "the new session has read it");
   });
+  test("a tag in capital letters does not stay in the saved record either", async () => {
+    const text = "REPLY_TO_USER:\nanswer 1\n<!--HMD-HANDOFF: Goal: LOUD-NOTE-->"; const h = hive(() => ({ usage: usage(20_000), text, steps: [{ type: "text", text }, { type: "result", text }] })); await h.say("one");
+    assert.equal(h.replies().at(-1).text, "answer 1"); assert.doesNotMatch(JSON.stringify(h.store.state.workers), /hmd-handoff|LOUD-NOTE/i);
+  });
   test("a tag that arrives in small pieces does not stay in the saved record either", async () => {
     const text = answer(1, "Goal: half a word"); const steps = Array.from({ length: Math.ceil(text.length / 3) }, (_, k) => ({ type: "text", text: text.slice(k * 3, k * 3 + 3) }));
     const h = hive(() => ({ usage: usage(20_000), text, steps })); await h.say("one");

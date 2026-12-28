@@ -13,6 +13,8 @@ export const guardMeta = {
 const ORCH = "server/orchestrator.mjs"; const PICS = "server/queen_pictures.mjs"; const WAVE = "server/wave_planner.mjs"; const RUN = "server/runners.mjs";
 const PANEL = "web/bees_panel.js"; const APP = "web/app.js"; const STORE = "server/state_store.mjs"; const CSS = "web/styles.css"; const FILL = "server/bees_backfill.mjs"; const METER = "server/context_meter.mjs"; const STUDIO = "server/studio.mjs"; const READS = "server/queen_reads.mjs"; const RECAP = "server/rotation_recap.mjs"; const SUGGEST = "server/prompt_suggest.mjs"; const INDEX = "server/index.mjs";
 const mod = (ctx, rel) => import(pathToFileURL(path.join(ctx.root, rel)).href);
+/** The scanned text itself runs, not the file on disk. Only for a module that imports nothing but Node's own. */
+const modText = (ctx, rel) => import(`data:text/javascript;charset=utf-8,${encodeURIComponent(ctx.text(rel) || "")}`);
 const between = (s, from, to) => { const i = s.indexOf(from); const j = i < 0 ? -1 : s.indexOf(to, i + from.length); return j < 0 ? "" : s.slice(i, j); };
 
 export async function run(ctx) {
@@ -20,7 +22,7 @@ export async function run(ctx) {
   const code = Object.fromEntries([ORCH, PICS, WAVE, RUN, PANEL, APP, STORE, FILL, METER, STUDIO, READS, RECAP, SUGGEST, INDEX].map((f) => [f, stripJsComments(ctx.text(f) || "")]));
   const orch = code[ORCH];
   const check = (list) => (ok, detail) => { if (!ok) list.push(detail); };
-  const selfTest = async (list, file, fn) => { try { await fn(await mod(ctx, file)); } catch (e) { list.push(`${file}: self-test failed: ${e?.message || e}`); } };
+  const selfTest = async (list, file, fn, load = mod) => { try { await fn(await load(ctx, file)); } catch (e) { list.push(`${file}: self-test failed: ${e?.message || e}`); } };
 
   // BEE-01
   const bp = []; const bee = check(bp);
@@ -38,6 +40,7 @@ export async function run(ctx) {
     const after = (workers) => { const st = { workers }; cap(st); const n = (role) => st.workers.filter((w) => w.role === role).length; return `${n("worker")} ${n("queen")} ${st.droppedBees || 0}`; };
     bee(after([...rows(5, "worker"), ...rows(9, "queen")]) === "5 2 0", `${STORE}: Queen turns must never share the history limit of the bees, nor count as dropped bees`);
     bee(after([...rows(7, "worker"), ...rows(9, "queen")]) === "5 2 2", `${STORE}: only bees over their own limit are dropped and counted`);
+    bee(after([...rows(5, "worker"), ...rows(3, "worker", { status: "queued" })]) === "8 0 0", `${STORE}: queued and working bees must take no place from finished ones`);
     bee(after([...rows(7, "worker", { status: "queued" }), ...rows(9, "queen", { status: "working" })]) === "7 9 0", `${STORE}: a live or queued row is never dropped`);
   } catch (e) { bee(false, `${STORE}: capWorkerHistory() could not be checked: ${e?.message || e}`); }
   bee(/export const WORKER_HISTORY_MAX = 500;/.test(code[STORE]) && /export const QUEEN_HISTORY_MAX = \d+;/.test(code[STORE]), `${STORE}: 500 places for the bees, and a separate limit for Queen turns`);
@@ -108,7 +111,10 @@ export async function run(ctx) {
     const seen = (ev, res) => { const w = P.createReadWatch({ roots }); w.note({ type: "tool", ...ev }); return w.transcript(res); };
     reads(P.QUEEN_READ_MAX_TOKENS === 12_000 && seen({ name: "shell", detail: `cat ${LOG}`, bytes: 90_000 }) && seen({ name: "view_file", detail: LOG }), `${READS}: a transcript that went into her session must be noticed`);
     reads(!seen({ name: "shell", detail: `cat ${LOG}`, bytes: 200 }) && !seen({ name: "view_file", detail: LOG, sub: true }) && !seen({ name: "view_file", detail: LOG }, { deniedTools: [{ tool: "view_file", path: LOG }] }) && !seen({ name: "view_file", detail: "C:/repo/train.jsonl" }), `${READS}: a glance, a sub-agent, a refused read and any other .jsonl file cost no session`);
-  });
+    const two = (deniedTools, mark) => { const w = P.createReadWatch({ roots }); for (const detail of [LOG, LOG.replace("r.jsonl", "s.jsonl")]) { const ev = { type: "tool", name: "view_file", detail }; w.note(ev); if (mark && detail !== LOG) ev.denied = true; } return w.transcript({ deniedTools }); };
+    const no = [{ tool: "view_file", path: LOG.replace("r.jsonl", "s.jsonl") }]; reads(two(no, true) && two(no, false), `${READS}: a refused read must take back only itself, never a transcript that was read before`);
+  }, modText);
+  reads(/if \(refused\) agyTools\.get\(k\)\.denied = true;/.test(code[RUN]), `${RUN}: a refused agy call must be marked on its own event`);
   await selfTest(qr, RUN, (P) => {
     const deny = P.queenDenyRules({ homeDir: "C:/u", codexHome: null });
     reads(deny.length === 2 && deny.every((r) => /^Read\(\/.*\/\*\*\/\*\.jsonl\)$/.test(r)), `${RUN}: one Read rule per transcript folder: ${deny.join(" ")}`);
@@ -124,7 +130,7 @@ export async function run(ctx) {
   hand((queen.match(/sessionLost = (?:true|Boolean\(stored\));\s*res = await once\(null\);/g) || []).length === 2 && /buildPrompt\(\{ resuming, runHint, sessionLost \}\)/.test(queen), `${ORCH}: a session that was lost must be told to the prompt of the next one`);
   hand(/if \(asked && !out\.stopped\) \{\s*const h = cleanHandoff\(extractHandoff\(out\.text\), \{ scrub: this\.scrub \}\);/.test(queen) && /asked = resuming === true && Boolean\(stored\) &&/.test(queen), `${ORCH}: only a note that was asked for is kept, cleaned`);
   hand(/if \(q\?\.rotationHandoff\) meta\.rotationHandoff = q\.rotationHandoff;/.test(orch) && /rotationHandoff: q\.rotationHandoff/.test(code[STUDIO]), `${ORCH}: the note must travel with the reply`);
-  hand(/steps: role === "queen" \|\| role === "direct" \? visibleReplySteps\(res\.steps\) : res\.steps/.test(orch), `${ORCH}: the note must not stay in the saved steps of a run`);
+  hand(/steps: role === "queen" \|\| role === "direct" \? visibleReplySteps\(res\.steps\) : res\.steps/.test(orch), `${ORCH}: the note must not stay in the saved steps of a run`); hand(orch.includes("!/hmd-/i.test(steps.map("), `${ORCH}: a tag in capital letters is a tag too`);
   hand(/export const ROTATION_RECAP_MAX_BYTES = 4096;/.test(code[RECAP]) && /export const HANDOFF_MAX_BYTES = 2000;/.test(code[RECAP]) && /while \(bytes\(lines\.join\("\\n"\)\) > ROTATION_RECAP_MAX_BYTES\)/.test(code[RECAP]), `${RECAP}: the recap must be trimmed to 4,096 bytes, the note to 2,000`);
   hand(/if \(!force\) \{\s*if \(freshAt >= \(Number\(all\[at\]\.at\) \|\| 0\)\) return \[\];\s*if \([^\n]*> ROTATION_RECAP_MAX_AGE\) return \[\];/.test(code[RECAP]), `${RECAP}: a newer Fresh Start replaces the recap, and it fades with age`);
   await selfTest(ho, RECAP, (P) => {

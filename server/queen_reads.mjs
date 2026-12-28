@@ -30,14 +30,26 @@ export function isTranscriptPath(text, { roots = transcriptRoots() } = {}) {
   return new RegExp(`(?:${folders.join("|")})(?=[/\\s"'])[^;|&<>\\n]*?\\.jsonl(?![\\w-])`).test(norm(text));
 }
 
-/** Watches one run. transcript(res) says whether a raw transcript went into its session. What a sub-agent read (ev.sub) fills its own. */
+/**
+ * Watches one run. transcript(res) says whether a raw transcript went into its session. What a sub-agent read (ev.sub) fills its own.
+ * Every read of a transcript is kept as the event of its own call: the parser marks that event (denied) when the CLI refuses it
+ * later on, so a refusal takes back one read and never another. When no event is marked, each entry of res.deniedTools takes back
+ * one read with the same tool and path.
+ */
 export function createReadWatch({ roots = transcriptRoots() } = {}) {
-  let seen = false;
+  const reads = [];
   return {
     note(ev) {
-      if (seen || ev?.type !== "tool" || ev.sub === true || !isTranscriptPath(ev.detail, { roots })) return;
-      seen = ev.name === "shell" ? (ev.bytes == null || ev.bytes >= TRANSCRIPT_MIN_BYTES) : LOAD_TOOL_RE.test(String(ev.name || ""));
+      if (ev?.type !== "tool" || ev.sub === true || !isTranscriptPath(ev.detail, { roots })) return;
+      if (ev.name === "shell" ? (ev.bytes == null || ev.bytes >= TRANSCRIPT_MIN_BYTES) : LOAD_TOOL_RE.test(String(ev.name || ""))) reads.push(ev);
     },
-    transcript: (res) => seen && !(Array.isArray(res?.deniedTools) && res.deniedTools.some((d) => isTranscriptPath(d?.path, { roots }))),
+    transcript(res) {
+      const left = reads.filter((ev) => ev.denied !== true);
+      if (left.length === reads.length) for (const d of Array.isArray(res?.deniedTools) ? res.deniedTools : []) {
+        const at = d?.path ? left.findIndex((ev) => ev.name === d.tool && norm(ev.detail).includes(norm(d.path))) : -1;
+        if (at >= 0) left.splice(at, 1);
+      }
+      return left.length > 0;
+    },
   };
 }

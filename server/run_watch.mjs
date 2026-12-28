@@ -47,6 +47,8 @@ export const THINKER_SPIN_CHECKS = 5;
 export const THINKER_REPEAT_STEPS = 3;
 /** Output that never holds any work (pings, hooks, status lines) ends a thinker after this long, in awake seconds. */
 export const THINKER_NO_WORK_SEC = 3600;
+/** So many silent looks (10 minutes) after the last status line, that output still counts as going on. After that the run is silent, and the silence watchdog owns it. */
+export const THINKER_QUIET_CHECKS = 5;
 /** Is this a run whose work is thinking? A reviewer only when it may not write; a worker bee and Direct chat never. */
 export const isThinker = (role, readOnly = false) => QUEEN_ROLES.has(role) || (role === "reviewer" && readOnly === true);
 /** Milliseconds between two activity checks (0 = none). Direct chat has none: the user watches it and has Stop. */
@@ -566,20 +568,22 @@ export function createActivityTracker({ thinker = false } = {}) {
     const text = { thinking_delta: d?.thinking, text_delta: d?.text, input_json_delta: d?.partial_json }[d?.type];
     if (typeof text === "string" && text) softText(key, text);
   };
-  const softCodex = (it) => {
+  const softCodex = (it, done) => {
     if (it.type !== "reasoning" && it.type !== "agent_message") return;
     const text = typeof it.text === "string" ? it.text : Array.isArray(it.summary) ? it.summary.map((x) => (typeof x === "string" ? x : x?.text || "")).join("\n") : "";
-    const reasons = it.type === "reasoning"; const first = (reasons || Boolean(text)) && (it.id == null || softFresh(`item|${codexRun}|${it.id}`));
-    if (reasons && it.id != null && first) softN.softEvents++; // its text is often empty
-    // the same item comes again when it is updated or done; another item with the same message is a repetition
-    softWhole(text, !reasons && first);
+    if (!text.trim()) { // reasoning often shows no text at all: then its number is the only sign, and only its end says that none came
+      if (it.type === "reasoning" && done && it.id != null && softFresh(`bare|${codexRun}|${it.id}`)) softN.softEvents++;
+      return;
+    }
+    // the same item comes again when it is updated or done; another item with the same text is a repetition, whatever its number
+    softWhole(text, it.id == null || softFresh(`item|${codexRun}|${it.id}`));
   };
   const soft = (ev) => {
     softN.events++;
     if (ev.type === "system" && ev.subtype === "thinking_tokens") softTokens(ev);
     else if (ev.type === "stream_event") softStream(ev);
     else if (ev.type === "assistant" && Array.isArray(ev.message?.content)) softClaude(ev);
-    else if (/^item\.(?:started|updated|completed)$/.test(String(ev.type || "")) && ev.item && typeof ev.item === "object") softCodex(ev.item);
+    else if (/^item\.(?:started|updated|completed)$/.test(String(ev.type || "")) && ev.item && typeof ev.item === "object") softCodex(ev.item, ev.type === "item.completed");
     else if (ev.msg?.type === "agent_reasoning") softWhole(ev.msg.text);
     else if (ev.msg?.type === "agent_message") softWhole(ev.msg.message);
     else if (ev.event === "step_update" && ev.step_update && typeof ev.step_update === "object") {
@@ -707,12 +711,14 @@ export function createActivityMonitor({ tracker, lastTool = () => null } = {}) {
  * 1. new reads, searches or results, or a long command the PC is busy with: "active".
  * 2. new thinking or answer text, with fewer than THINKER_REPEAT_STEPS repeated tool steps in this look: "active".
  * 3. repeated steps or repeated text: "repeating". THINKER_SPIN_CHECKS of these without an active look between them end it.
- * 4. output without any work in it (pings, hooks, status lines): "waiting". An hour of it without an active look ends it.
- * 5. nothing at all: "waiting". It counts for nothing here, because the silence watchdog owns a silent run.
+ * 4. output without any work in it (pings, hooks, status lines): "waiting". An hour since the last active look ends it.
+ * 5. nothing at all: "waiting". Between status lines it is part of that hour, so rare ones do not stretch it. A run that has
+ *    been silent for more than THINKER_QUIET_CHECKS looks is never ended here, because the silence watchdog owns it.
  */
 function thinkerMonitor({ tracker, lastTool }) {
-  const NOISY_CHECKS = Math.round(THINKER_NO_WORK_SEC / THINKER_CHECK_SEC);
-  let prev = tracker.snapshot(); let since = prev; let workedAt = 0; let spin = 0; let noisy = 0; let busyOnly = 0;
+  const NO_WORK_CHECKS = Math.round(THINKER_NO_WORK_SEC / THINKER_CHECK_SEC);
+  // idle = looks since the last active one, whatever they saw; quiet = silent looks since the last status line (Infinity: none yet)
+  let prev = tracker.snapshot(); let since = prev; let workedAt = 0; let spin = 0; let idle = 0; let quiet = Infinity; let busyOnly = 0;
   const thinksOn = (d) => d.softEvents > 0 && d.repeats < THINKER_REPEAT_STEPS;
   return {
     needsProbe() { const d = tracker.diffSince(prev); return !d.madeRealProgress && !thinksOn(d) && d.commandOpen && busyOnly < MAX_BUSY_CHECKS; },
@@ -724,7 +730,7 @@ function thinkerMonitor({ tracker, lastTool }) {
         const last = lastTool(); const error = `stalled: ${why}${last ? `; last tool: ${String(last).slice(0, 160)}` : ""}`;
         return out("stalled", `stopped — ${error.replace(/^stalled: /, "")}.`, { error });
       };
-      const works = () => { workedAt = elapsedMs; spin = 0; noisy = 0; since = prev; };
+      const works = () => { workedAt = elapsedMs; spin = 0; idle = 0; quiet = Infinity; since = prev; };
       prev = tracker.snapshot();
       if (d.madeRealProgress || thinksOn(d)) {
         works(); busyOnly = 0;
@@ -734,16 +740,17 @@ function thinkerMonitor({ tracker, lastTool }) {
         works(); busyOnly++;
         return out("active", "active — a long command is still working on this PC; continuing.");
       }
+      idle++;
       if (d.repeats > 0 || d.softRepeats > 0) {
         if (++spin < THINKER_SPIN_CHECKS) return out("repeating", `repeating the same steps or text, with no new reads or results (${spin} of ${THINKER_SPIN_CHECKS} such checks before it is stopped).`);
         const all = tracker.diffSince(since);
         const facts = [all.repeats && `${many(all.repeats, "repeated step")} with the same result`, all.softRepeats && `${many(all.softRepeats, "repeated line")} of text`].filter(Boolean).join(", ");
         return stop(`going in circles for ${formatRunDuration(elapsedMs - workedAt)} (${facts})`);
       }
-      if (d.events > 0) {
-        if (++noisy >= NOISY_CHECKS) return stop(`no thinking, reading or answer for ${formatRunDuration(elapsedMs - workedAt)}, only status messages`);
-        return out("waiting", "waiting — only status messages since the last check, no new thinking or reads yet.");
-      }
+      quiet = d.events > 0 ? 0 : quiet + 1;
+      const overdue = idle >= NO_WORK_CHECKS || elapsedMs - workedAt >= THINKER_NO_WORK_SEC * 1000;
+      if (overdue && quiet <= THINKER_QUIET_CHECKS) return stop(`no ${spin ? "new " : ""}thinking, reading or answer for ${formatRunDuration(elapsedMs - workedAt)}, only ${spin ? "repeated steps and " : ""}status messages`);
+      if (d.events > 0) return out("waiting", "waiting — only status messages since the last check, no new thinking or reads yet.");
       return out("waiting", "waiting — no output since the last check; the silence limit decides how long that may last.");
     },
   };

@@ -1067,16 +1067,15 @@ function queenTurnsToKeep(turns, max) {
 }
 
 /**
- * Drop the oldest finished records: bees once there are more than `max` of them, Queen turns once more than `queenMax` have
- * finished. The two never share a limit, and live / queued rows are never dropped. Returns how many rows went.
+ * Drop the oldest finished records: bees once more than `max` have finished, Queen turns once more than `queenMax` have. The two
+ * never share a limit, and live / queued rows are never dropped and take no place from the finished ones. Returns how many rows went.
  */
 export function capWorkerHistory(state, max = WORKER_HISTORY_MAX, queenMax = QUEEN_HISTORY_MAX) {
   const list = state.workers;
   if (!Array.isArray(list) || list.length <= Math.min(max, queenMax)) return 0;
   const isFinished = (w) => !STALE_WORKER_STATUSES.includes(w?.status);
-  const workers = list.filter((w) => !isQueenBee(w));
-  const droppedWorkers = workers.length <= max ? [] : workers.filter(isFinished)
-    .sort((a, b) => workerFinishedMs(a) - workerFinishedMs(b)).slice(0, workers.length - max);
+  const workers = list.filter((w) => !isQueenBee(w) && isFinished(w));
+  const droppedWorkers = workers.length <= max ? [] : workers.sort((a, b) => workerFinishedMs(a) - workerFinishedMs(b)).slice(0, workers.length - max);
   const turns = list.filter((w) => isQueenBee(w) && isFinished(w));
   const keptTurns = turns.length <= queenMax ? null : queenTurnsToKeep(turns, queenMax);
   const drop = new Set([...droppedWorkers, ...(keptTurns ? turns.filter((w) => !keptTurns.has(w)) : [])]);

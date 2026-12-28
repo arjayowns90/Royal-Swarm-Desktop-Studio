@@ -11,6 +11,7 @@ import { startDemo } from "../scripts/demo_server.mjs";
 import { openCdpPage } from "../scripts/v1210_scrubber_proof.mjs";
 import { createFileChecks } from "../server/uncommitted_files.mjs";
 import { createFileCheckCards, fileCheckHtml, startTicks } from "../web/file_check_card.js";
+import { createPressGuard } from "../web/press_guard.js";
 import { fileChangesHtml } from "../web/render_utils.js";
 import { T, closeAll, git, has, json, makeHive, script, until, write } from "./v2120_studio_rig.mjs";
 
@@ -137,6 +138,25 @@ describe("v1.1.1: no click on the card is silent", () => {
   });
 });
 
+describe("v1.1.1 (MNU-17): a press holds the chat still until its click", () => {
+  const next = () => new Promise((r) => setTimeout(r, 5));
+  /** The path of a real event: capture listeners of the window hear what happens to any element, the others only what bubbles or hits the window itself. */
+  const page = () => {
+    const win = { on: [], addEventListener(type, fn, o) { this.on.push({ type, fn, capture: o === true || o?.capture === true }); } }; const root = { on: [], addEventListener(type, fn) { this.on.push({ type, fn }); } };
+    const button = { closest: () => button }; const textarea = { closest: () => null };
+    const fire = (type, target, bubbles) => { const e = { type, target, button: 0 }; for (const l of win.on) if (l.type === type && (l.capture || bubbles || target === win)) l.fn(e); if (target === button) for (const l of root.on) if (l.type === type) l.fn(e); };
+    return { win, button, textarea, fire, guard: createPressGuard(root, { win, maxMs: 5000 }) };
+  };
+  test("typing in the chat box and then pressing a button: the box loses the focus, the redraw still waits for the click", async () => {
+    const p = page(); let drawn = 0; p.fire("pointerdown", p.button, true); p.fire("blur", p.textarea, false); await next();
+    assert.equal(p.guard.defer(() => { drawn++; }), true, "still held after the box lost the focus"); await next(); assert.equal(drawn, 0);
+    p.fire("pointerup", p.button, true); assert.equal(drawn, 0, "not before the click"); await next(); assert.equal(drawn, 1); assert.equal(p.guard.defer(() => {}), false);
+  });
+  test("the window itself loses the focus: the press is over", async () => {
+    const p = page(); let drawn = 0; p.fire("pointerdown", p.button, true); assert.equal(p.guard.defer(() => { drawn++; }), true); p.fire("blur", p.win, false); await next(); assert.equal(drawn, 1); assert.equal(p.guard.defer(() => {}), false);
+  });
+});
+
 describe("v1.1.1: a bee that waits at the card while another one writes", { concurrency: 2 }, () => {
   /** One writer in the project folder, and a second chat whose bee gets the card. Both turns are ended by the test. */
   const waiting = async (items) => {
@@ -178,6 +198,7 @@ describe("both cards in a real page", () => {
     assert.equal(await evaluate(`document.querySelector("#chatList .fc-card").classList.contains("fc-open")`), true); assert.match(await evaluate(`document.querySelector("#chatList .ufc-card").textContent`), /Project: acme-web-app/);
     // v1.1.1 (MNU-17): a real press, and a new row lands above the card before the mouse goes up. The old page lost this click.
     const at = await evaluate(`(() => { const b = document.querySelector('#chatList .ufc-card [data-fc-choice="cancel"]'); b.scrollIntoView({ block: "center" }); const r = b.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    await evaluate(`document.querySelector("#composer").focus(); true`); assert.equal(await evaluate(`document.activeElement.id`), "composer"); // the press takes the focus from the chat box: that is no reason to stop waiting
     await page.hoverAt(at.x, at.y); await page.mouse("mousePressed", at.x, at.y); store.upsertWorker({ id: "w_redraw", name: "Redraw", threadId: imp.thread.id, role: "worker", providerId: "claude", task: "t", status: "working", startedAt: Date.now() }); store.addMessage(imp.thread.id, { role: "system", text: "A new row" }); await new Promise((r) => setTimeout(r, 500)); await page.mouse("mouseReleased", at.x, at.y, { buttons: 0 });
     await waitFor(`!document.querySelector("#chatList .ufc-card")`, 5000); await waitFor(`/^Cancelled/.test(document.querySelector("#toast").textContent)`, 3000); await waitFor(`document.querySelector("#chatList").textContent.includes("A new row")`, 5000); assert.deepEqual(orchestrator.fileChecks.list(), []); assert.deepEqual(page.errors, []);
   });

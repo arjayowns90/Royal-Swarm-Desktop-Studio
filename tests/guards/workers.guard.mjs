@@ -427,6 +427,10 @@ export async function run(ctx) {
     must(spun.join() === "repeating,repeating,repeating,repeating,stalled", `${WATCH}: five looks in circles end a thinker, not one fewer or more`);
     must(all(play(times(40, () => [])), "waiting") && play([loop(), [], loop(), [], loop(), [], loop(), [], []], undefined, read()).at(-1) === "waiting", `${WATCH}: a silent look is waiting, never one more step in circles`);
     const noisy = play(times(30, ping)); must(all(noisy.slice(0, 29), "waiting") && noisy[29] === "stalled", `${WATCH}: 60 minutes of output without any work end a thinker`);
+    const gaps = play(times(30, (_, i) => ((i + 1) % 3 ? ping() : []))); must(all(gaps.slice(0, 29), "waiting") && gaps[29] === "stalled", `${WATCH}: silent looks between status messages must not stretch the 60 minutes`);
+    must(all(play([ping(), ...times(40, () => [])]), "waiting"), `${WATCH}: a run that went silent belongs to the silence watchdog`);
+    const reasoning = (text) => () => [{ type: "item.completed", item: { id: `i${++n}`, type: "reasoning", text } }];
+    must(play(times(6, reasoning("Same thought"))).at(-1) === "stalled" && all(play(times(40, reasoning(""))), "active"), `${WATCH}: the same Codex reasoning under a new item id is a repetition, an item without text is thinking`);
     must([15, 30, 60].map((min) => W.thinkerStallExtensions(min * 60_000)).join() === "3,1,0", `${WATCH}: a silent thinker gets 60 minutes in total, whatever its limit`);
     must(["queen", "lead", "council"].every((r) => W.activityCheckMsFor(r) === 120_000) && W.activityCheckMsFor("reviewer", true) === 120_000 && W.activityCheckMsFor("reviewer") === 600_000 && W.activityCheckMsFor("worker", true) === 600_000 && W.activityCheckMsFor("direct") === 0, `${WATCH}: thinkers are looked at every 2 minutes, worker bees every 10, Direct chat never`);
   } catch (e) { must(false, `${WATCH}: thinker self-test failed: ${e?.message || e}`); }

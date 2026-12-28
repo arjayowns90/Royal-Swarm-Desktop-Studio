@@ -266,13 +266,15 @@ export async function run(ctx) {
   try {
     const { createPressGuard } = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(ctx.text("web/press_guard.js") || "")}`);
     const on = {}; const target = (hit) => ({ button: 0, target: { closest: () => hit } }); const said = [];
-    const g = createPressGuard({ addEventListener: (k, fn) => { on[k] = fn; } }, { maxMs: 20, win: { addEventListener: (k, fn) => { on[k] = fn; } } });
+    const hears = {}; const g = createPressGuard({ addEventListener: (k, fn) => { on[k] = fn; } }, { maxMs: 20, win: { addEventListener: (k, fn, o) => { on[k] = fn; hears[k] = o === true || o?.capture === true; } } });
+    if (hears.blur !== false) press.push("web/press_guard.js: only the window's own blur ends a press; with capture the chat box losing the focus does too, before the mouse is up");
     if (g.defer(() => {})) press.push("web/press_guard.js: nothing is pressed, but a redraw waits");
     on.pointerdown(target(null)); if (g.defer(() => {})) press.push("web/press_guard.js: marking text must not hold the chat back");
     on.pointerdown(target({})); if (!g.defer(() => said.push("click"))) press.push("web/press_guard.js: a redraw must wait while a control is pressed");
     on.pointerup({}); if (said.length) press.push("web/press_guard.js: the redraw must come after the click"); await new Promise((r) => setTimeout(r, 5)); if (said.join() !== "click" || g.defer(() => {})) press.push("web/press_guard.js: the redraw must follow right after the click");
     on.pointerdown(target({})); g.defer(() => said.push("late")); await new Promise((r) => setTimeout(r, 60)); if (said[1] !== "late") press.push("web/press_guard.js: a press that never ends must not stop the chat");
   } catch (e) { press.push(`web/press_guard.js: ${e?.message || e}`); }
+  if (!/pressed = false; flush\(\); \} \}, t !== "blur"\);/.test(ctx.text("web/media_studio.js") || "")) press.push("web/media_studio.js: a press must not end because a field lost the focus");
   out.push(verdict("menus_overlays:click-survives-redraw", press));
   return out;
 }

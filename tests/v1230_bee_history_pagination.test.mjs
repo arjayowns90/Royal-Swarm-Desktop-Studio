@@ -62,8 +62,8 @@ describe("v1.2.30 state store: finished bee history is never trimmed", () => {
     assert.doesNotMatch(src, /workers\.length > 200|workers\.slice\(-200\)/);
     assert.equal(WORKER_HISTORY_MAX, 500, `v1.3.35 ceiling (${WORKER_HISTORY_MAX})`);
     const st = { workers: [{ id: "live", status: "working", startedAt: 1 }, { id: "old", status: "done", endedAt: 2 }, { id: "q", status: "queued" }, { id: "new", status: "done", endedAt: 9 }] };
-    assert.equal(capWorkerHistory(st, 2), 2);
-    assert.deepEqual(st.workers.map((w) => w.id), ["live", "q"], "live / queued bees are never dropped");
+    assert.equal(capWorkerHistory(st, 2), 0, "v1.1.1: live / queued bees take no place from the finished ones");
+    assert.equal(capWorkerHistory(st, 1), 1); assert.deepEqual(st.workers.map((w) => w.id), ["live", "q", "new"], "live / queued bees are never dropped");
     const st2 = { workers: [{ id: "a", status: "done", endedAt: 5 }, { id: "b", status: "done", endedAt: 1 }, { id: "c", status: "done", endedAt: 9 }] };
     assert.equal(capWorkerHistory(st2, 2), 1); assert.deepEqual(st2.workers.map((w) => w.id), ["a", "c"], "oldest finished first");
     assert.equal(capWorkerHistory({ workers: finishedBees(480) }), 0, "480 is under the ceiling");
