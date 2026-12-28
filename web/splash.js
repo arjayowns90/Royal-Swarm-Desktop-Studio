@@ -1046,14 +1046,15 @@ function drawLight(sec, pulse, dt) {
   const cr = edgeSafe(cx, cy, 0.34 * hive.w);
   const core = fx.createRadialGradient(cx, cy, 0, cx, cy, cr);
   const ca = (0.1 + 0.12 * pulse) * warm;
-  core.addColorStop(0, `rgba(255,224,102,${ca.toFixed(3)})`); core.addColorStop(0.5, `rgba(255,168,34,${(ca * 0.55).toFixed(3)})`); core.addColorStop(1, "rgba(255,115,0,0)");
+  core.addColorStop(0, `rgba(255,224,102,${ca.toFixed(3)})`); core.addColorStop(0.35, `rgba(255,168,34,${(ca * 0.55).toFixed(3)})`); core.addColorStop(0.68, `rgba(255,115,0,${(ca * 0.18).toFixed(3)})`); core.addColorStop(1, "rgba(255,115,0,0)");
   fx.fillStyle = core;
   fx.beginPath();
   fx.arc(cx, cy, cr, 0, Math.PI * 2);
   fx.fill();
-  // seam bloom
+  // seam bloom (rows 1..8 only; row 0 is the solid front edge of the lid, not an opening)
   const sa = (0.1 + 0.16 * pulse) * warm;
-  for (const [x, y] of SEAMS) {
+  for (let i = 1; i < SEAMS.length; i++) {
+    const [x, y] = SEAMS[i];
     const [sx, sy] = toScreen(x, y);
     fx.save();
     fx.translate(sx, sy);
@@ -1726,13 +1727,14 @@ function drawCrown(dt) {
 
 // ==== Frame loop — one draw order for every layer ====
 let last = performance.now();
+let bootSec = last / 1000;
 let running = true;
 function frame(now) {
   if (!running) return;
   requestAnimationFrame(frame);
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  const sec = now / 1000, pulse = pulseAt(sec);
+  const sec = now / 1000, pulse = REDUCED ? 0.5 : pulseAt(sec - bootSec);
   updateBursts(dt);
   updateDrips(dt);
   for (const c of [fx, el, ctx]) { c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H); c.lineCap = "round"; }
@@ -2150,6 +2152,7 @@ function boot() {
   setStatus("Starting Queen Bee & CLI bridge...", 0.02, 1, 5);
   requestAnimationFrame((t) => {
     last = t;
+    bootSec = t / 1000;
     frame(t);
   });
   startHum();

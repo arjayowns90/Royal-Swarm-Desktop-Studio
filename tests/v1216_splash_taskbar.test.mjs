@@ -94,12 +94,12 @@ describe("BUG 1: the splash glow never touches a window border or its own box", 
     assert.ok(SPLASH.height / 2 + loaderTop + 60 <= SPLASH.height - 130, "~135+ px clear below the loader");
   });
 
-  test("every glow layer is a closest-side radial gradient fading to alpha 0 by <= 85 % (no > 50 % ellipse overflow)", () => {
+  test("every glow layer is a circular closest-side radial gradient fading to alpha 0 by <= 85 % (no oval/football mismatch)", () => {
     for (const sel of GLOWS) assert.doesNotMatch(rule(BASE_CSS, sel).background, /ellipse/, `${sel}: no fixed-size ellipse gradient`);
     assert.doesNotMatch(HTML, /ellipse 58% 56%|ellipse 55% 52%/);
     for (const sel of GLOWS) {
       const { grad, stops, last } = glowGap(sel, SPLASH.width, SPLASH.height);
-      assert.match(grad, /^closest-side, /, `${sel} uses closest-side`);
+      assert.match(grad, /^circle closest-side, /, `${sel} uses circle closest-side`);
       assert.ok(stops.length >= 3, `${sel}: multi-stop`);
       assert.equal(last.a, 0, `${sel}: last stop fully transparent`);
       assert.ok(last.at !== null && last.at <= 85, `${sel}: alpha 0 by ${last.at}% <= 85%`);
@@ -109,10 +109,16 @@ describe("BUG 1: the splash glow never touches a window border or its own box", 
     }
   });
 
-  test("halo + glow are wide and soft, and (with 3 x blur, at peak pulse scale) stay inside the 1240 x 860 window", () => {
+  test("halo, glow, and elecaura share one unified circular shape & center (synced pulse, no oval-vs-circle mismatch) and stay inside 1240 x 860", () => {
     assert.ok(PULSE_MAX_SCALE > 1 && PULSE_MAX_SCALE < 1.05);
-    const halo = rule(BASE_CSS, ".halo");
-    assert.ok(pct(halo.width) >= 1.2, "the halo spreads wider than the hive");
+    const halo = rule(BASE_CSS, ".halo"), glow = rule(BASE_CSS, ".glow"), aura = rule(BASE_CSS, ".elecaura");
+    assert.ok(pct(halo.width) >= 0.8, "the halo spreads far wider than the honeycomb tower");
+    for (const r of [halo, glow, aura]) {
+      const w = pct(r.width) * HERO_W, h = pct(r.height) * HERO_H;
+      assert.ok(Math.abs(w - h) <= 6, `circular box: ${w.toFixed(1)} x ${h.toFixed(1)} px`);
+      assert.equal(r.left, halo.left); assert.equal(r.top, halo.top); assert.equal(r.width, halo.width); assert.equal(r.height, halo.height);
+    }
+    for (const sel of [".halo", ".glow", ".seams"]) assert.doesNotMatch(rule(BASE_CSS, sel)["animation-delay"] || "", /-/, `${sel}: no staggered out-of-phase delay`);
     for (const sel of GLOWS) {
       const { gaps, blur } = glowGap(sel, SPLASH.width, SPLASH.height);
       for (const [side, gap] of Object.entries(gaps)) assert.ok(gap > blur && gap > 0, `${sel} ${side}: ${gap.toFixed(1)} px clear after blur ${blur}px`);

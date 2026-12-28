@@ -2,6 +2,14 @@
 
 All notable changes to Royal-Swarm Desktop Studio (RSDS). Build files are on the GitHub releases page.
 
+## v1.1.3
+
+**Splash screen glow shape & polish fixes**
+
+- **One unified circular glow:** matched the warm honey-gold outer halo, inner glow, seam bloom, and electric bluish-white strike aura to one circular shape (`circle closest-side`) centered on the hive tower, removing the mismatched wide horizontal oval vs inner circle shapes.
+- **Synced breathing pulse:** removed staggered CSS `animation-delay` offsets between glow layers, aligned the canvas breathing clock to splash boot time, and held canvas breathing steady when `prefers-reduced-motion` is enabled.
+- **Clean lid edge:** stopped painting a gold seam bloom bar on row 0 (the solid top lid edge).
+
 ## v1.1.2
 
 **Splash screen lightning & glow fix**

@@ -242,7 +242,7 @@ describe("v1.2.18 electric blue renders with normal source-over blending (screen
     const fb = rule(".flashbloom");
     assert.doesNotMatch(fb, /mix-blend-mode/, "no screen blending");
     const bloom = /background: radial-gradient\(([^;]*)\);/.exec(fb)[1];
-    assert.match(bloom, /^closest-side, /);
+    assert.match(bloom, /^circle closest-side, /);
     assert.match(bloom, /rgba\(96,165,250,/); assert.match(bloom, /rgba\(37,99,235,/); assert.match(bloom, /rgba\(79,70,229,/);
     const stops = [...bloom.matchAll(/rgba\(([^)]*)\)(?: ([\d.]+)%)?/g)].map((m) => ({ c: m[1].split(",").slice(0, 3).map(Number), a: Number(m[1].split(",")[3]), at: m[2] === undefined ? null : Number(m[2]) }));
     assert.ok(stops.every((s) => isBlue(s.c)), "all blue");
@@ -474,14 +474,15 @@ describe("v1.2.18 every burst energizes ALL 9 seams: the whole inner hive core f
     const aura = rule(".elecaura");
     assert.match(aura, /opacity: calc\(var\(--flash\) \* [\d.]+\);/);
     const grad = /radial-gradient\(([^;]*)\);/.exec(aura)[1];
-    assert.match(grad, /^closest-side, /);
+    assert.match(grad, /^circle closest-side, /);
     const stops = [...grad.matchAll(/rgba\(([^)]*)\)(?: ([\d.]+)%)?/g)].map((m) => ({ c: m[1].split(",").slice(0, 3).map(Number), a: Number(m[1].split(",")[3]), at: m[2] === undefined ? null : Number(m[2]) }));
     assert.ok(stops.every((s) => isBlue(s.c) || isWhiteHot(s.c)));
     assert.ok(stops.slice(2).every((s) => isBlue(s.c)), "vivid electric blue -> royal blue -> indigo outer surge");
     assert.equal(stops.at(-1).a, 0); assert.ok(stops.at(-1).at <= 82, "zero hard edges");
-    // box matches the edge-safe .halo box, so it overpowers the full orange halo without touching a border
-    assert.match(aura, /left: -16%; top: -12%; width: 132%; height: 100%;/);
-    assert.match(rule(".halo"), /left: -16%; top: -12%; width: 132%; height: 100%;/);
+    // box matches the unified circular .halo/.glow box, so gold & blue share one identical circle centered on the tower
+    assert.match(aura, /left: 6%; top: -18%; width: 88%; height: 96%;/);
+    assert.match(rule(".halo"), /left: 6%; top: -18%; width: 88%; height: 96%;/);
+    assert.match(rule(".glow"), /left: 6%; top: -18%; width: 88%; height: 96%;/);
     const streak = rgbaList(FLOOR_STREAKS);
     assert.ok(streak.length >= 6 && streak.every((c) => isBlue(c) || isWhiteHot(c)), JSON.stringify(streak));
     assert.ok(streak.filter(isRoyal).length >= 4, "royal-blue / indigo wash");
@@ -773,7 +774,7 @@ describe("v1.2.18 / v1.1.2 every flash floods ALL 8 layer seams & ALL 26 holes a
 
   test("ART-02: warm orange ambient glow yields on strikes (--duck) so bluish-white power overpowers it; zero slab dimmers", () => {
     assert.match(HTML, /--duck:\s*calc\(1 - var\(--flash\) \* \.94\)/, "warm orange halo/glow/seams duck to 6 % on full strike");
-    for (const [sel, px] of [[".halo", 24], [".glow", 18]]) assert.match(rule(sel), new RegExp(`filter: blur\\(${px}px\\) opacity\\(var\\(--duck\\)\\); transition: none;`), sel);
+    for (const [sel, px] of [[".halo", 18], [".glow", 16]]) assert.match(rule(sel), new RegExp(`filter: blur\\(${px}px\\) opacity\\(var\\(--duck\\)\\); transition: none;`), sel);
     assert.match(rule(".seams"), /mix-blend-mode: screen;/); assert.match(rule(".seams"), /filter: opacity\(var\(--duck\)\);/);
     assert.match(GOLD, /const ca = \(0\.1 \+ 0\.12 \* pulse\) \* warm;/);
     assert.match(GOLD, /const sa = \(0\.1 \+ 0\.16 \* pulse\) \* warm;/);
