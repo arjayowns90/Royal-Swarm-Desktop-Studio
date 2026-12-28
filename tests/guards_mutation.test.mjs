@@ -45,6 +45,16 @@ describe("permanent guard suite", () => {
   const cases = [
     // CTX-07 (v1.1.1): a full Queen session is not resumed again
     ["bees:queen-session-ceiling", (f) => edit(f, "server/orchestrator.mjs", "this.store.clearCliSessions(threadId);", "void 0;")],
+    ["bees:queen-session-ceiling", (f) => edit(f, "server/index.mjs", "store.updateMessageMeta(th.id, last.id, { sessionRotated: { tokens: 0, ceiling: 0, reason: \"manual\" } });", "void 0;")],
+    // CTX-09 (v1.1.1): a rotated Queen session hands over what it knew
+    ["bees:rotation-recap", (f) => edit(f, "server/orchestrator.mjs", "lines.push(...rotationRecapLines(messages, { force: sessionLost }));", "")],
+    ["bees:rotation-recap", (f) => edit(f, "server/orchestrator.mjs", "if (q?.rotationHandoff) meta.rotationHandoff = q.rotationHandoff;", "")],
+    ["bees:rotation-recap", (f) => edit(f, "server/orchestrator.mjs", "sessionLost = Boolean(stored);", "")],
+    ["bees:rotation-recap", (f) => edit(f, "server/orchestrator.mjs", "visibleReplySteps(res.steps) : res.steps", "res.steps : res.steps")],
+    ["bees:rotation-recap", (f) => edit(f, "server/orchestrator.mjs", "if (asked && !out.stopped) {", "if (!out.stopped) {")],
+    ["bees:rotation-recap", (f) => edit(f, "server/context_meter.mjs", "freshNoteLines(all).join(\"\\n\"), recapText]", "freshNoteLines(all).join(\"\\n\")]")],
+    ["bees:rotation-recap", (f) => edit(f, "server/rotation_recap.mjs", "    if (freshAt >= (Number(all[at].at) || 0)) return [];\n", "")],
+    ["bees:rotation-recap", (f) => edit(f, "server/rotation_recap.mjs", "ROTATION_RECAP_MAX_BYTES = 4096;", "ROTATION_RECAP_MAX_BYTES = 40_960;")],
     // CTX-08 (v1.1.1): Queen Bee reads big files in parts and never loads raw transcripts
     ["bees:queen-read-limits", (f) => edit(f, "server/orchestrator.mjs", "...(role === \"queen\" ? { queenReads: true } : {}),", "")],
     ["bees:queen-read-limits", (f) => edit(f, "server/orchestrator.mjs", "transcriptRead: reads?.transcript(res) === true, ", "")],

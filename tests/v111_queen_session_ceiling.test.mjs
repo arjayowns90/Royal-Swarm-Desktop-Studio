@@ -153,4 +153,17 @@ test("Compact now on a chat with nothing to fold starts a new Queen session inst
   const compact = async () => { const r = await fetch(`${app.url}/api/threads/${th.id}/compact`, { method: "POST", headers: { "x-hivemind-token": TOKEN, "content-type": "application/json" }, body: "{}" }); assert.equal(r.status, 200); return r.json(); };
   const first = await compact(); assert.deepEqual([first.compacted, first.sessionReset], [false, true]); assert.equal(app.store.cliSessionFor(th.id, "claude"), null); assert.equal(app.store.getMessages(th.id).length, 1);
   const again = await compact(); assert.deepEqual([again.compacted, again.sessionReset], [false, undefined]);
+
+  // the size of the session that is gone leaves the meter at once, and stays away after a reload
+  const reply = app.store.addMessage(th.id, { role: "queen", text: "big", usage: usage(210_000) }); app.store.addMessage(th.id, { role: "worker", text: "bee", usage: usage(90_000) }); app.store.setCliSession(th.id, "claude", "sess-bbbb-2222");
+  assert.equal((await app.orchestrator.threadContext(th.id)).real.windowTokens > 200_000, true);
+  const third = await compact(); assert.equal(third.sessionReset, true); assert.equal(third.real.windowTokens, null); assert.ok(third.usedTokens < 60_000, String(third.usedTokens));
+  const marks = () => app.store.getMessages(th.id).map((m) => m.meta?.sessionRotated || null);
+  assert.deepEqual(marks(), [null, { tokens: 0, ceiling: 0, reason: "manual" }, null]);
+  // a reply that is marked already keeps its own mark, and a mark that cannot be saved does not fail the request
+  app.store.updateMessageMeta(th.id, reply.id, { sessionRotated: { tokens: 210_000, ceiling: 160_000 } }); app.store.setCliSession(th.id, "claude", "sess-cccc-3333");
+  assert.equal((await compact()).sessionReset, true); assert.deepEqual(marks()[1], { tokens: 210_000, ceiling: 160_000 });
+  app.store.addMessage(th.id, { role: "queen", text: "again", usage: usage(50_000) }); app.store.setCliSession(th.id, "claude", "sess-dddd-4444");
+  const save = app.store.updateMessageMeta; app.store.updateMessageMeta = () => { throw new Error("disk full"); };
+  try { assert.equal((await compact()).sessionReset, true); } finally { app.store.updateMessageMeta = save; }
 });

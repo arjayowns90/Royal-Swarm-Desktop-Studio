@@ -15,8 +15,8 @@ import { cleanAppActions, cleanAppLookup } from "./app_actions.mjs";
 import { buildModelCatalog, closestEffort, findCatalogModel, looksLikeAuthError, MODEL_EFFORTS, seatModelBlock, seatModelEntry } from "./discovery.mjs";
 import { formatHardwareContext, isHeavyItem, isGpuItem } from "./hardware.mjs";
 import { NO_EFFORT, probeCodexSubagentFeatures, sentEffort, usageContextTokens } from "./runners.mjs";
-import { computeThreadContext, compactMessages, freshNoteLines, packHistory, historyStart, historyBudgetTokens, cliPromptMaxBytes, fitPromptBytes, clipMiddleBytes, queenHistoryLine, directHistoryLine, contextLimitTokens, queenSessionCeiling, queenSessionOverCeiling, modelContextLimit, estimateTokens, HISTORY_WORKER_CHARS, AUTO_COMPACT_DEFAULT, SYSTEM_TOOLS_TOKENS } from "./context_meter.mjs";
-import { SUGGEST_PROMPT_HINT, extractNextSuggestion, createSuggestionStreamFilter } from "./prompt_suggest.mjs";
+import { computeThreadContext, compactMessages, freshNoteLines, packHistory, historyStart, historyBudgetTokens, cliPromptMaxBytes, fitPromptBytes, clipMiddleBytes, queenHistoryLine, directHistoryLine, contextLimitTokens, realUsage, queenSessionCeiling, queenSessionOverCeiling, modelContextLimit, estimateTokens, HISTORY_WORKER_CHARS, AUTO_COMPACT_DEFAULT, SYSTEM_TOOLS_TOKENS } from "./context_meter.mjs";
+import { HANDOFF_PROMPT_HINT, SUGGEST_PROMPT_HINT, extractHandoff, extractNextSuggestion, createSuggestionStreamFilter } from "./prompt_suggest.mjs";
 import { appendNote, formatNoteEntry, notesStatus } from "./notes_relay.mjs";
 import { pushCheckpoint, patchCheckpoint, git } from "./checkpoints.mjs";
 import { createStreamScrubber } from "./keystore.mjs";
@@ -25,6 +25,7 @@ import { cleanQuickLaunchSuggestions } from "./quick_launch.mjs"; // v1.2.34
 import { extractSteps, createBatchChecklist, resultStatus } from "./step_checklist.mjs"; // v1.2.34
 import { QUEEN_PICTURE_LIMIT, QUEEN_PICTURE_RULE, attachedPicturePaths, createPictureCounter, queenPictureNote, queenPictureRetryNote } from "./queen_pictures.mjs"; // v2.14.0 (CTX-06)
 import { QUEEN_READ_RULE, createReadWatch } from "./queen_reads.mjs"; // v1.1.1 (CTX-08)
+import { HANDOFF_ASK_SHARE, cleanHandoff, rotationRecapLines } from "./rotation_recap.mjs"; // v1.1.1 (CTX-09)
 import { planWave, rawNeeds, waitTargets, launchOrder, formatReaderReports, cleanOwns, cleanNeeds, cleanContract, formatContractSuffix, extractBlockedQuestion, hideQuotedMarks, showQuotedMarks, neutralizeControlMarkers, auditBatchChanges, formatAuditBlock } from "./wave_planner.mjs"; // v1.3.20
 import { parseBatchCommand, buildBatchWave } from "./batch_planner.mjs"; // v2.0.0 Int 5A
 import { createClaimRegistry, createHandoffNoteBoard } from "./handoff_notes.mjs"; // v2.0.0 Int 5A
@@ -653,7 +654,14 @@ export function queenActivityMeta(q, extraSteps = []) {
   if (steps.length) meta.steps = steps;
   // v1.1.1 (CTX-07): the CLI session of this reply is gone, so the Context meter must not count its window
   if (q?.sessionRotated) meta.sessionRotated = q.sessionRotated;
+  if (q?.rotationHandoff) meta.rotationHandoff = q.rotationHandoff; // v1.1.1 (CTX-09)
   return meta;
+}
+/** The steps of a Queen / Direct run for its saved record, without hidden tags (a tag can be spread over several steps). */
+function visibleReplySteps(steps) {
+  if (!Array.isArray(steps) || !steps.map((s) => (["text", "result"].includes(s?.type) && typeof s.text === "string" ? s.text : "")).join("").includes("hmd-")) return steps;
+  const filter = createSuggestionStreamFilter();
+  return steps.map((s) => (typeof s?.text !== "string" ? s : s.type === "text" ? { ...s, text: filter.push(s.text) } : s.type === "result" ? { ...s, text: extractNextSuggestion(s.text).cleanText } : s));
 }
 const dispatchActivitySteps = (dispatch, { proposed = false } = {}) => (Array.isArray(dispatch) ? dispatch : []).map((it) => ({
   kind: "agent",
@@ -747,7 +755,7 @@ export const RECENT_TURNS_KEPT = 6;
  * explicitly triggered skill). The full frame (providers, hardware, delegation rules, user rules, skills, thread index,
  * recent history) is for fresh sessions only. rules = { text, hash } from the user's rule files.
  */
-export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = Infinity, historyLimitTokens = AUTO_COMPACT_DEFAULT, tailTokens = 0, maxPromptBytes = Infinity, tailBytes = 0, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, rulesChanged = true, skillsChanged = true, activeWorkers = null, autoDelegateReads = true, scoutLabel = null, liveBees = null, latestCheckpointId = null, unmergedWorktrees = null, threadId = undefined, now = Date.now(), appIndex = "", openQuestions = [] } = {}) {
+export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = Infinity, historyLimitTokens = AUTO_COMPACT_DEFAULT, tailTokens = 0, maxPromptBytes = Infinity, tailBytes = 0, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, rulesChanged = true, skillsChanged = true, activeWorkers = null, autoDelegateReads = true, scoutLabel = null, liveBees = null, latestCheckpointId = null, unmergedWorktrees = null, threadId = undefined, now = Date.now(), appIndex = "", openQuestions = [], sessionLost = false } = {}) {
   const lines = [];
   const openCards = openQuestionsLine(openQuestions);
   const ext = Array.isArray(extensions) ? extensions : (extensions?.summary || []);
@@ -844,6 +852,7 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
   // v1.3.31: no fixed message-count cap - history is packed newest-first into the thread's Context budget (minus this
   // prompt's real frame, the new message / review tail and the reply reserve), the same packer the Context meter uses.
   // v1.2.15: bee output in the history is clipped (the review digest carries the current batch) - see queenHistoryLine.
+  lines.push(...rotationRecapLines(messages, { force: sessionLost })); // v1.1.1 (CTX-09): what only the old session knew
   const hist = maxHistory > 0 ? (Number.isFinite(maxHistory) ? messages.slice(-maxHistory) : messages) : [];
   if (hist.length && Number.isFinite(maxPromptBytes)) {
     // v2.4.1 (WRK-17): the newest RECENT_TURNS_KEPT turns (since the last compaction) must fit whole. When the static
@@ -2294,7 +2303,8 @@ export class Orchestrator {
     const thread = this.store.getThread?.(threadId) || null;
     const modelHint = this.contextModelHint(thread);
     // v2.4.2 (H3): pack under the active CLI's single-turn byte cap too, exactly like buildQueenContext() does
-    return computeThreadContext({ thread, messages: this.store.getMessages(threadId), skills: inputs.skills, rules: inputs.rules, mcpServers: inputs.mcpServers, autoCompactAt: this.store.getContextSettings?.()?.autoCompactAt ?? "auto", modelHint, historyStyle: thread?.directModel?.providerId ? "direct" : "queen", maxPromptBytes: cliPromptMaxBytes(this.contextRunHint(thread)) });
+    const isDirect = Boolean(thread?.directModel?.providerId); const messages = this.store.getMessages(threadId);
+    return computeThreadContext({ thread, messages, skills: inputs.skills, rules: inputs.rules, mcpServers: inputs.mcpServers, autoCompactAt: this.store.getContextSettings?.()?.autoCompactAt ?? "auto", modelHint, historyStyle: isDirect ? "direct" : "queen", recapText: isDirect ? "" : rotationRecapLines(messages).join("\n"), maxPromptBytes: cliPromptMaxBytes(this.contextRunHint(thread)) });
   }
 
   /** v2.4.2 (H3): { providerId, runner } of the CLI a fresh turn of this thread runs on (its byte cap feeds the meter). */
@@ -2666,7 +2676,7 @@ export class Orchestrator {
       res = { ...res, durationMs: runDurationMs };
       this.safeUpsertWorker({
         id: workerId, status: res.stopped ? "stopped" : (res.ok ? "done" : "failed"), endedAt: Date.now(), ...(res.userStopped ? { stopping: false } : {}),
-        output: (role === "queen" || role === "direct") && typeof res.text === "string" ? extractNextSuggestion(res.text).cleanText : res.text, steps: res.steps, sessionId: res.sessionId || null, error: res.error || (res.ok ? null : (res.stderr || "").slice(-2000)),
+        output: (role === "queen" || role === "direct") && typeof res.text === "string" ? extractNextSuggestion(res.text).cleanText : res.text, steps: role === "queen" || role === "direct" ? visibleReplySteps(res.steps) : res.steps, sessionId: res.sessionId || null, error: res.error || (res.ok ? null : (res.stderr || "").slice(-2000)),
         ...(res.usage ? { usage: res.usage } : {}),
         ...(act ? { lastActivityAt: act.lastActivityAt, lastActivityText: act.lastActivityText } : {}),
       });
@@ -2871,12 +2881,15 @@ export class Orchestrator {
     // v2.14.0 (CTX-06): only the pictures of the user's current message are free; a prompt that names more says so at its end
     const attached = attachedPicturePaths(threadId ? this.store.getMessages?.(threadId) : [], this.store.dataDir);
     let opened = null; // the pictures of a run that was ended for opening too many
+    let sessionLost = false; // v1.1.1 (CTX-09): her session ended without a rotated reply, so the fresh prompt gets the recap at once
+    let asked = false; // was the final run asked for a handoff note?
     const make = async (resuming) => {
-      const p = typeof buildPrompt === "function" ? await buildPrompt({ resuming, runHint }) : prompt;
+      const p = typeof buildPrompt === "function" ? await buildPrompt({ resuming, runHint, sessionLost }) : prompt;
+      asked = resuming === true && Boolean(stored) && (realUsage(this.store.getMessages?.(threadId))?.windowTokens || 0) >= Math.floor(queenSessionCeiling(this.historyLimit(threadId, runHint)) * HANDOFF_ASK_SHARE);
       const cap = cliPromptMaxBytes(runHint);
       const note = opened ? queenPictureRetryNote(opened) : queenPictureNote(p, { attached });
-      if (note) return fitPromptBytes(p, [note, this.suggestionsOn() ? SUGGEST_PROMPT_HINT : ""].filter(Boolean).join("\n\n"), cap);
-      return this.suggestionsOn() ? fitPromptBytes(p, SUGGEST_PROMPT_HINT, cap) : clipMiddleBytes(p, Number.isFinite(cap) ? cap : Infinity, { headShare: 0.3 });
+      const tail = [note, asked ? HANDOFF_PROMPT_HINT : "", this.suggestionsOn() ? SUGGEST_PROMPT_HINT : ""].filter(Boolean).join("\n\n");
+      return tail ? fitPromptBytes(p, tail, cap) : clipMiddleBytes(p, Number.isFinite(cap) ? cap : Infinity, { headShare: 0.3 });
     };
     let pictures = null;
     let reads = null; // v1.1.1 (CTX-08): Claude Code refuses a transcript itself, but reports the call all the same
@@ -2898,6 +2911,7 @@ export class Orchestrator {
       this.emit("orchestrator", { threadId, phase: "resume_fallback", providerId: pick.providerId });
       this.forgetSession(threadId, runner, stored);
       const prevUsage = res.usage;
+      sessionLost = true;
       res = await once(null);
       lastUsage = res.usage;
       const mergedUsage = sumUsage(prevUsage, res.usage);
@@ -2914,6 +2928,7 @@ export class Orchestrator {
           this.store.addMessage(threadId, { role: "system", text: `Queen Bee opened more than ${QUEEN_PICTURE_LIMIT} pictures in one turn, so that run was ended to protect her memory of this chat. She starts again with at most ${QUEEN_PICTURE_LIMIT}; scout bees take the rest.`, meta: { queenPictureLimit: { limit: QUEEN_PICTURE_LIMIT, opened: opened.length } } });
         this.emit("orchestrator", { threadId, phase: "picture_limit", providerId: pick.providerId, limit: QUEEN_PICTURE_LIMIT });
         const prevUsage = res.usage;
+        sessionLost = Boolean(stored);
         res = await once(null);
         lastUsage = res.usage;
         const mergedUsage = sumUsage(prevUsage, res.usage);
@@ -2934,6 +2949,10 @@ export class Orchestrator {
       ? await this.rotateFullSession({ threadId, project, runner, sessionId: res.sessionId, providerId: pick.providerId, runHint, transcriptRead: reads?.transcript(res) === true, windowTokens: sessionWindowTokens(lastUsage) }) : null;
     const sessionRotated = rotated || (continuity ? dropped : null);
     const out = { ...res, providerId: pick.providerId, durationMs: Date.now() - t0, ...(session ? { session } : {}), ...(sessionRotated ? { sessionRotated } : {}), ...(pick.warning ? { warning: pick.warning } : {}), ...(tierInfo ? { queenTier: tierInfo.tier, queenModel: tierInfo.label, tierReason: tierInfo.reason } : {}) };
+    if (asked && !out.stopped) {
+      const h = cleanHandoff(extractHandoff(out.text), { scrub: this.scrub });
+      if (h) out.rotationHandoff = h;
+    }
     if (typeof out.text === "string")
       out.text = out.stopped ? extractNextSuggestion(out.text).cleanText : this.takeSuggestion(threadId, out.text);
     if (out.stopped && !out.error) out.error = "stopped";
@@ -5540,7 +5559,7 @@ export class Orchestrator {
     // (ctxFor.commit), so a failed or stopped run never marks rules as "already sent"
     const sessionsOf = () => Object.values(this.store.getThread(threadId)?.cliSessions || {}).filter(Boolean);
     // v1.3.31: tailTokens = the new message / review tail appended after this context (default: a full review digest)
-    const ctxFor = async ({ resuming = false, excludeIds = null, runHint = null, tailTokens = Math.ceil(REVIEW_TOTAL_CHARS / 4) + 1_000, tailBytes = REVIEW_TOTAL_CHARS + 4096 } = {}) => {
+    const ctxFor = async ({ resuming = false, sessionLost = false, excludeIds = null, runHint = null, tailTokens = Math.ceil(REVIEW_TOTAL_CHARS / 4) + 1_000, tailBytes = REVIEW_TOTAL_CHARS + 4096 } = {}) => {
       let hardware = null;
       if (!resuming) { try { hardware = (await this.getHardware?.()) || null; } catch { hardware = null; } }
       // v1.2.15: a resumed session only gets rules / skills again when they changed since they were last sent to it
@@ -5575,7 +5594,7 @@ export class Orchestrator {
         rules, rulesChanged, skillsChanged, activeWorkers: this.activeWorkerCount(threadId),
         autoDelegateReads: this.autoDelegateReads(), scoutLabel: this.scoutLabel(),
         liveBees: this.liveBeesSnapshot({ threadId }), latestCheckpointId: latestCp, unmergedWorktrees, appIndex,
-        openQuestions: this.openQuestions(threadId).map((q) => q.question),
+        openQuestions: this.openQuestions(threadId).map((q) => q.question), sessionLost,
       });
     };
     ctxFor.commit = (q) => {
@@ -5590,8 +5609,8 @@ export class Orchestrator {
     };
     // v1.2.5: the prompt is built per attempt: a resumed CLI session gets no pasted history, a fresh one the handoff.
     let lastContext = null;
-    const queenPrompt = (tail) => async ({ resuming, runHint = null }) => {
-      lastContext = await ctxFor({ resuming, runHint, tailTokens: estimateTokens(tail), tailBytes: Buffer.byteLength(String(tail || ""), "utf8") });
+    const queenPrompt = (tail) => async ({ resuming, runHint = null, sessionLost = false }) => {
+      lastContext = await ctxFor({ resuming, runHint, sessionLost, tailTokens: estimateTokens(tail), tailBytes: Buffer.byteLength(String(tail || ""), "utf8") });
       return fitPromptBytes(lastContext, tail, this.queenPromptBytes(runHint));
     };
     const unavailable = (q) => (q.stopped ? "Queen Bee stopped — switching to your next message." : `Queen Bee unavailable: ${q.error || "run failed"}`);
@@ -5842,13 +5861,13 @@ export class Orchestrator {
     // v2.6.2: a Studio job reviews outside a chat turn, so no "done" follows her run
     return this.runQueen({
       threadId, turn, project, onHandle,
-      buildPrompt: async ({ resuming, runHint }) => {
+      buildPrompt: async ({ resuming, runHint, sessionLost }) => {
         let telemetry = null;
         try { telemetry = await this.getTelemetry(); } catch { telemetry = null; }
         const head = buildQueenContext({
           protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, thread, threadId, resuming, messages: resuming ? [] : this.store.getMessages(threadId), board: null,
           historyLimitTokens: this.historyLimit(threadId, runHint), tailTokens: estimateTokens(tail), maxPromptBytes: cliPromptMaxBytes(runHint), tailBytes: Buffer.byteLength(tail, "utf8"),
-          rulesChanged: false, skillsChanged: false, activeWorkers: 0, liveBees: [], openQuestions: this.openQuestions(threadId).map((q) => q.question),
+          rulesChanged: false, skillsChanged: false, activeWorkers: 0, liveBees: [], openQuestions: this.openQuestions(threadId).map((q) => q.question), sessionLost,
         });
         return fitPromptBytes(head, tail, this.queenPromptBytes(runHint));
       },
@@ -6463,9 +6482,9 @@ export class Orchestrator {
     const msgId = this.postWorkerResult(threadId, result);
     this.emit("orchestrator", { threadId, phase: "review", failureReview: true, workerId: result.workerId });
     const excludeIds = new Set(msgId ? [msgId] : []);
-    const ctxBuild = typeof context === "function" ? ({ resuming, runHint }) => context({ resuming, runHint, excludeIds }) : async () => String(context || "");
+    const ctxBuild = typeof context === "function" ? ({ resuming, runHint, sessionLost }) => context({ resuming, runHint, sessionLost, excludeIds }) : async () => String(context || "");
     const tier = chooseQueenTier({ kind: "failure_review", text: userText, enabled: this.fastCoordinatorOn() });
-    const rv = await this.runQueen({ threadId, turn, project, tier, buildPrompt: async ({ resuming, runHint }) => this.reviewPrompt({ context: await ctxBuild({ resuming, runHint }), userText, results: [result], failurePending: pending, maxBytes: this.queenPromptBytes(runHint) }) });
+    const rv = await this.runQueen({ threadId, turn, project, tier, buildPrompt: async ({ resuming, runHint, sessionLost }) => this.reviewPrompt({ context: await ctxBuild({ resuming, runHint, sessionLost }), userText, results: [result], failurePending: pending, maxBytes: this.queenPromptBytes(runHint) }) });
     if (turn?.stopped || (rv.stopped && !rv.text)) return;
     if (typeof context?.commit === "function") context.commit(rv);
     if (!rv.text) {
@@ -6563,7 +6582,7 @@ export class Orchestrator {
     }
     this.emit("orchestrator", { threadId, phase: "review" });
     // v1.2.15: the review resumes the Queen's session with the compact delta header (never the full ~15 KB frame again)
-    const ctxBuild = typeof context === "function" ? ({ resuming, runHint }) => context({ resuming, runHint, excludeIds: batchIds }) : async ({ resuming }) => {
+    const ctxBuild = typeof context === "function" ? ({ resuming, runHint, sessionLost }) => context({ resuming, runHint, sessionLost, excludeIds: batchIds }) : async ({ resuming }) => {
       if (!resuming) return String(context || "");
       let telemetry = null;
       try { telemetry = await this.getTelemetry(); } catch { telemetry = null; }
@@ -6600,8 +6619,8 @@ export class Orchestrator {
     const reviewTier = chooseQueenTier({ kind: "review", text: userText, enabled: this.fastCoordinatorOn(), results: allUnstopped, reworkRound });
     const rv = await this.runQueen({
       threadId, turn, project, tier: reviewTier,
-      buildPrompt: async ({ resuming, runHint }) => this.reviewPrompt({
-        context: await ctxBuild({ resuming, runHint }), userText, results: reviewTargets, userStopped: userStoppedCount, queenStopped: queenStoppedCount,
+      buildPrompt: async ({ resuming, runHint, sessionLost }) => this.reviewPrompt({
+        context: await ctxBuild({ resuming, runHint, sessionLost }), userText, results: reviewTargets, userStopped: userStoppedCount, queenStopped: queenStoppedCount,
         autoRework: canAutoRework, reworkRound, earlyReviewed, earlyFailed, checkpointDiffStat: results?.checkpointDiffStat || null,
         audit: results?.audit || null, unmergedWorktrees, maxBytes: this.queenPromptBytes(runHint),
       }),

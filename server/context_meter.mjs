@@ -432,7 +432,7 @@ export const clampPct = (used, limit) => Math.min(100, Math.round((Math.max(0, u
  * `usedTokens` and `needsCompact` stay honest when a 400 KB thread runs on claude (180 KB) or qwen (64 KB);
  * `byteTrimmed` = how many older messages ONLY the byte cap drops (the widget warns; never hidden behind a green meter).
  */
-export function computeThreadContext({ thread = null, messages = null, skills = [], rules = [], mcpServers = [], autoCompactAt = "auto", systemPrompt = null, modelHint = null, historyStyle = "queen", maxPromptBytes = Infinity, frameBytes = null } = {}) {
+export function computeThreadContext({ thread = null, messages = null, skills = [], rules = [], mcpServers = [], autoCompactAt = "auto", systemPrompt = null, modelHint = null, historyStyle = "queen", maxPromptBytes = Infinity, frameBytes = null, recapText = "" } = {}) {
   const all = Array.isArray(messages) ? messages : (Array.isArray(thread?.messages) ? thread.messages : []);
   const setting = autoCompactAt === "auto" ? "auto" : (() => { try { return normalizeAutoCompact(autoCompactAt); } catch { return "auto"; } })();
   const autoResolvedTokens = resolveAutoCompact("auto", modelHint || {});
@@ -463,7 +463,8 @@ export function computeThreadContext({ thread = null, messages = null, skills = 
     skills: skillTokens,
   };
   // v2.12.0 (CTX-05): the pinned Fresh Start note is part of every fresh prompt's frame and shows up under Messages
-  const noteText = freshNoteLines(all).join("\n");
+  // v1.1.1 (CTX-09): and so is the recap of a Queen session that was given up (rotation_recap.mjs)
+  const noteText = [freshNoteLines(all).join("\n"), recapText].filter(Boolean).join("\n");
   const noteTokens = estimateTokens(noteText);
   const frameTokens = Object.values(fixed).reduce((a, b) => a + b, 0) + noteTokens;
   // one render pass, then a cheap cost-only pack per budget (the live limit + every preset)

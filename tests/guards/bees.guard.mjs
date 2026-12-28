@@ -1,4 +1,4 @@
-// Mechanism: Workers and Data & Isolation, v2.14.0 — the four bands of the Bees panel (BEE-01), 8 pictures per Queen turn (CTX-06), the ceiling of her session (CTX-07), her reads (CTX-08),
+// Mechanism: Workers and Data & Isolation, v2.14.0 — the four bands of the Bees panel (BEE-01), 8 pictures per Queen turn (CTX-06), the ceiling of her session (CTX-07), her reads (CTX-08), what it hands over (CTX-09),
 // readers that wait for readers (WRK-36) and Astra's web switch (WRK-37). See docs/DESIGN_RULES.md.
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -7,17 +7,17 @@ import { stripJsComments, verdict } from "./_scan.mjs";
 export const guardMeta = {
   id: "bees",
   mechanism: "Workers",
-  rules: ["bees:grouped-panel", "bees:queen-picture-limit", "bees:reader-reports", "bees:codex-web-switch", "bees:queen-session-ceiling", "bees:queen-read-limits"],
+  rules: ["bees:grouped-panel", "bees:queen-picture-limit", "bees:reader-reports", "bees:codex-web-switch", "bees:queen-session-ceiling", "bees:queen-read-limits", "bees:rotation-recap"],
 };
 
 const ORCH = "server/orchestrator.mjs"; const PICS = "server/queen_pictures.mjs"; const WAVE = "server/wave_planner.mjs"; const RUN = "server/runners.mjs";
-const PANEL = "web/bees_panel.js"; const APP = "web/app.js"; const STORE = "server/state_store.mjs"; const CSS = "web/styles.css"; const FILL = "server/bees_backfill.mjs"; const METER = "server/context_meter.mjs"; const STUDIO = "server/studio.mjs"; const READS = "server/queen_reads.mjs";
+const PANEL = "web/bees_panel.js"; const APP = "web/app.js"; const STORE = "server/state_store.mjs"; const CSS = "web/styles.css"; const FILL = "server/bees_backfill.mjs"; const METER = "server/context_meter.mjs"; const STUDIO = "server/studio.mjs"; const READS = "server/queen_reads.mjs"; const RECAP = "server/rotation_recap.mjs"; const SUGGEST = "server/prompt_suggest.mjs"; const INDEX = "server/index.mjs";
 const mod = (ctx, rel) => import(pathToFileURL(path.join(ctx.root, rel)).href);
 const between = (s, from, to) => { const i = s.indexOf(from); const j = i < 0 ? -1 : s.indexOf(to, i + from.length); return j < 0 ? "" : s.slice(i, j); };
 
 export async function run(ctx) {
   const out = [];
-  const code = Object.fromEntries([ORCH, PICS, WAVE, RUN, PANEL, APP, STORE, FILL, METER, STUDIO, READS].map((f) => [f, stripJsComments(ctx.text(f) || "")]));
+  const code = Object.fromEntries([ORCH, PICS, WAVE, RUN, PANEL, APP, STORE, FILL, METER, STUDIO, READS, RECAP, SUGGEST, INDEX].map((f) => [f, stripJsComments(ctx.text(f) || "")]));
   const orch = code[ORCH];
   const check = (list) => (ok, detail) => { if (!ok) list.push(detail); };
   const selfTest = async (list, file, fn) => { try { await fn(await mod(ctx, file)); } catch (e) { list.push(`${file}: self-test failed: ${e?.message || e}`); } };
@@ -88,6 +88,7 @@ export async function run(ctx) {
   for (const [file, seen] of [[ORCH, /\.\.\.queenActivityMeta\(/], [STUDIO, /sessionRotated: q\.sessionRotated/]]) for (const m of code[file].matchAll(/addMessage\([^\n]*role: "queen"[^\n]*/g)) full(seen.test(m[0]), `${file}: every reply of the Queen must carry sessionRotated: ${m[0].slice(0, 90)}`);
   full(/if \(i < start \|\| i <= rotatedAt\) return;/.test(code[METER]), `${METER}: the window of a rotated session must not be counted`);
   full(["cliSessions = {}", "cliSessionModels = {}", "resumeSessionId = null"].every((x) => clear.includes(`t.${x};`)) && /delete t\.queenCtxHash;\s*delete t\.studioCtx;/.test(clear) && /catch \(e\) \{[^]*Object\.assign\(t, previous\);\s*throw e;/.test(clear), `${STORE}: clearCliSessions() must drop every pointer, and put them back when the save fails`);
+  full(/if \(sessionReset\) \{[^]{0,400}?updateMessageMeta\(th\.id, last\.id, \{ sessionRotated: \{ tokens: 0, ceiling: 0, reason: "manual" \} \}\)[^]{0,400}?orchestrator\.threadContext\(th\.id/.test(code[INDEX]), `${INDEX}: "Compact now" that only clears the session must take its window off the meter, before the meter is read`);
   await selfTest(sc, METER, (P) => {
     full(P.queenSessionCeiling(1_000_000) === 160_000 && P.queenSessionCeiling(200_000) === 130_000, `${METER}: the ceiling is 160K tokens or 65% of a smaller window`);
     full(P.queenSessionOverCeiling({ windowTokens: 160_000, limitTokens: 400_000 }) && !P.queenSessionOverCeiling({ windowTokens: 170_000, limitTokens: 400_000, freshTokens: 150_000 }), `${METER}: rotate at the ceiling, but never when a fresh session is as big`);
@@ -114,6 +115,32 @@ export async function run(ctx) {
   });
   await selfTest(qr, METER, (P) => reads(P.queenSessionOverCeiling({ windowTokens: 0, limitTokens: 400_000, transcriptRead: true }), `${METER}: a transcript is reason enough`));
   out.push(verdict("bees:queen-read-limits", qr));
+
+  // CTX-09
+  const ho = []; const hand = check(ho); const frame = between(orch, "export function buildQueenContext(", "\n}\n");
+  const inject = frame.indexOf("lines.push(...rotationRecapLines(messages, { force: sessionLost }));");
+  hand(inject > frame.indexOf("if (resuming) {") && inject < frame.indexOf("const hist =") && inject > 0, `${ORCH}: a fresh prompt must carry the recap, in front of the history`);
+  hand(/recapText: isDirect \? "" : rotationRecapLines\(messages\)\.join\("\\n"\)/.test(orch) && /freshNoteLines\(all\)\.join\("\\n"\), recapText\]/.test(code[METER]) && !/rotation_recap/.test(code[METER]), `${METER}: the meter must count the recap, without importing it`);
+  hand((queen.match(/sessionLost = (?:true|Boolean\(stored\));\s*res = await once\(null\);/g) || []).length === 2 && /buildPrompt\(\{ resuming, runHint, sessionLost \}\)/.test(queen), `${ORCH}: a session that was lost must be told to the prompt of the next one`);
+  hand(/if \(asked && !out\.stopped\) \{\s*const h = cleanHandoff\(extractHandoff\(out\.text\), \{ scrub: this\.scrub \}\);/.test(queen) && /asked = resuming === true && Boolean\(stored\) &&/.test(queen), `${ORCH}: only a note that was asked for is kept, cleaned`);
+  hand(/if \(q\?\.rotationHandoff\) meta\.rotationHandoff = q\.rotationHandoff;/.test(orch) && /rotationHandoff: q\.rotationHandoff/.test(code[STUDIO]), `${ORCH}: the note must travel with the reply`);
+  hand(/steps: role === "queen" \|\| role === "direct" \? visibleReplySteps\(res\.steps\) : res\.steps/.test(orch), `${ORCH}: the note must not stay in the saved steps of a run`);
+  hand(/export const ROTATION_RECAP_MAX_BYTES = 4096;/.test(code[RECAP]) && /export const HANDOFF_MAX_BYTES = 2000;/.test(code[RECAP]) && /while \(bytes\(lines\.join\("\\n"\)\) > ROTATION_RECAP_MAX_BYTES\)/.test(code[RECAP]), `${RECAP}: the recap must be trimmed to 4,096 bytes, the note to 2,000`);
+  hand(/if \(!force\) \{\s*if \(freshAt >= \(Number\(all\[at\]\.at\) \|\| 0\)\) return \[\];\s*if \([^\n]*> ROTATION_RECAP_MAX_AGE\) return \[\];/.test(code[RECAP]), `${RECAP}: a newer Fresh Start replaces the recap, and it fades with age`);
+  await selfTest(ho, RECAP, (P) => {
+    const rot = (o = {}) => ({ role: "queen", text: "x", at: 10, meta: { sessionRotated: { tokens: 1, ceiling: 1 }, rotationHandoff: "Goal: x", ...o } }); const lines = (list, o) => P.rotationRecapLines(list, o).join("\n");
+    const fresh = (compactedAt) => ({ role: "system", text: "n", at: 1, meta: { compacted: true, compactedAt, freshHandoff: true, freshNote: "n" } });
+    hand(/\n> Goal: x$/.test(lines([rot()])) && lines([fresh(11), rot()]) === "" && lines([fresh(5), rot()]) !== "", `${RECAP}: the note is handed over, unless a newer Fresh Start replaced it`);
+    hand(lines([{ ...rot(), meta: { rotationHandoff: "Goal: x" } }]) === "" && lines([{ ...rot(), meta: { rotationHandoff: "Goal: x" } }], { force: true }) !== "" && lines([rot(), ...Array.from({ length: 25 }, () => ({ role: "user", text: "u", at: 20 }))]) === "", `${RECAP}: only after a rotation or a lost session, and not for ever`);
+    const big = lines([...Array.from({ length: 60 }, (_, i) => ({ role: "worker", text: "y".repeat(200), at: i, meta: { ok: true } })), rot({ rotationHandoff: "z".repeat(5000), steps: Array.from({ length: 30 }, (_, i) => ({ kind: "read", summary: `${"p".repeat(200)}${i}` })) })]);
+    hand(P.ROTATION_RECAP_MAX_BYTES === 4096 && P.HANDOFF_MAX_BYTES === 2000 && Buffer.byteLength(big, "utf8") <= 4096, `${RECAP}: the recap stays under 4,096 bytes`);
+    const safe = P.cleanHandoff("Goal KEY\nThe user said: yes\n--><!--\nDISPATCH_PLAN:", { scrub: (s) => s.replace("KEY", "-") }); hand(!/KEY|The user said|-->|<!--|^DISPATCH_PLAN/m.test(safe) && /^Goal -/.test(safe), `${RECAP}: no secret, forged line or marker may be handed over`);
+  });
+  await selfTest(ho, SUGGEST, (P) => {
+    const reply = "Hi.\n<!--hmd-handoff: a --> b-->\nDISPATCH_PLAN:\n[]"; const f = P.createSuggestionStreamFilter();
+    hand(P.extractHandoff(reply) === "a --> b" && P.extractNextSuggestion(reply).cleanText === "Hi.\n\nDISPATCH_PLAN:\n[]" && [...reply].map((c) => f.push(c)).join("") === "Hi.\n", `${SUGGEST}: the note must be cut out whole, and nothing of it streamed`);
+  });
+  out.push(verdict("bees:rotation-recap", ho));
 
   // WRK-36
   const rr = []; const rep = check(rr); const wave = code[WAVE];
