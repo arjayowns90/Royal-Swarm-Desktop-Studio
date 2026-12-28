@@ -5,6 +5,8 @@ export const PUBLIC_NAMES = Object.freeze([
   "arjayowns90/Royal-Swarm-Desktop-Studio",
   "arjayowns90.github.io/Royal-Swarm-Desktop-Studio",
   "com.arjayowns90.royalswarm.desktop",
+  "Gerbzz/SkyStrike",
+  "Gerbzz's",
 ]);
 
 /** `text` with every approved public name taken out, so a scan sees only what was never approved. */

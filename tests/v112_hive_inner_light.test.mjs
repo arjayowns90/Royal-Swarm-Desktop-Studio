@@ -312,7 +312,7 @@ describe("sparks are embers spat out of the openings, never pins stuck on a slab
   test("staggered: the embers of one hole leave one after the other, in different directions and at different speeds", () => flaws(DRAWING, { use: (api) => {
     for (const { list } of thrown(api)) {
       assert.ok(list.length >= 3 && list.length <= 5, `${list.length} embers`);
-      list.forEach((s, i) => { if (i) assert.ok(s.wait - list[i - 1].wait >= 0.0139, "never two at once"); });
+      list.forEach((s, i) => { if (i) assert.ok(s.wait - list[i - 1].wait >= 0.0059, "never two at once"); });
       assert.equal(new Set(list.map((s) => Math.hypot(s.vx, s.vy).toFixed(3))).size, list.length);
     }
     api.sparks.length = 0; api.sparkHole(13);

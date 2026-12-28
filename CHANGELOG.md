@@ -2,6 +2,14 @@
 
 All notable changes to Royal-Swarm Desktop Studio (RSDS). Build files are on the GitHub releases page.
 
+## v1.1.2
+
+**Splash screen lightning & glow fix**
+
+- **Every layer seam lights up intensely:** restored full-hive electric bluish-white glow across all 8 layer seams and all 26 hive openings during every strike instead of confining the glow to a few localized spots.
+- **Overpowering bluish-white power surge:** the warm orange ambient glow briefly yields during each lightning strike while the wide electric aura, bloom, seam spill light, and porcelain floor reflection surge bright bluish-white, snapping straight back to warm honey-gold between strikes (without darkening the honey slabs or dulling the crown).
+- **Faster, more energetic lightning:** shortened stroke, restrike, leader-hop, flurry-gap, and spark timings and re-jittered live bolts every frame so flashes snap with sharp high-voltage energy.
+
 ## v1.1.1
 
 **Finished Bees keeps all your bees**

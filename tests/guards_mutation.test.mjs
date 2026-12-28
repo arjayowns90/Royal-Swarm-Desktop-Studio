@@ -80,17 +80,15 @@ describe("permanent guard suite", () => {
     ["artwork:inside-light-behind-front", (f) => edit(f, "web/splash.js", "  out.clip(frontAir, \"evenodd\");\n  out.lineJoin", "  out.lineJoin")],
     ["artwork:inside-light-behind-front", (f) => edit(f, "web/splash.js", "    drawFront();\n", "")],
     ["artwork:inside-light-behind-front", (f) => edit(f, "web/splash.js", "out.fill(tipDiscs[i]);", "out.fill(tipDiscs[i]); out.stroke(tipDiscs[i]);")],
-    ["artwork:inside-light-behind-front", (f) => edit(f, "web/splash.js", "  keepLit(ink);\n", "")],
-    ["artwork:inside-light-behind-front", (f) => edit(f, "web/splash.js", "lay(ink, wallCut, 0.94 * flash, \"source-atop\");", "lay(ink, wallCut, 0.94 * flash);")],
-    // ART-02 (v1.1.1): a flash only adds light
-    ["artwork:flash-only-adds-light", (f) => edit(f, "web/splash.html", "--flash: 0; }", "--flash: 0; --duck: calc(1 - var(--flash) * .88); }")],
+    ["artwork:inside-light-behind-front", (f) => edit(f, "web/splash.js", "  drawWalls(lx, ly, flashLevel);\n", "  keepLit(ink);\n  drawWalls(lx, ly, flashLevel);\n")],
+    ["artwork:inside-light-behind-front", (f) => edit(f, "web/splash.js", "lay(ink, wallCut, 0.38 * flash, \"source-atop\");", "lay(ink, wallCut, 0.38 * flash);")],
+    // ART-02 (v1.1.2): a flash overpowers the warm glow with bright bluish-white power and never darkens the slabs
+    ["artwork:flash-only-adds-light", (f) => edit(f, "web/splash.html", "--duck: calc(1 - var(--flash) * .94); }", "}")],
     ["artwork:flash-only-adds-light", (f) => edit(f, "web/splash.js", "const TIP_GLOW = 9;", "const SLAB_DIM = 0.3; const TIP_GLOW = 9;")],
-    ["artwork:flash-only-adds-light", (f) => edit(f, "web/splash.js", "const ca = 0.1 + 0.12 * pulse;", "const ca = (0.1 + 0.12 * pulse) * (1 - 0.88 * flashLevel);")],
-    ["artwork:flash-only-adds-light", (f) => edit(f, "web/splash.js", "clamp(0.26 + 0.16 * pulse, 0, 0.92)", "clamp((0.26 + 0.16 * pulse) * (1 - 0.75 * flash), 0, 0.92)")],
     ["artwork:flash-only-adds-light", (f) => edit(f, "web/splash.js", "crownGlints(crownT, crownLevel);", "crownGlints(crownT, crownLevel * (1 - 0.88 * flashLevel));")],
     ["artwork:flash-only-adds-light", (f) => edit(f, "web/splash.js", "  lay(mist, haze);\n", "  lay(out, haze);\n")],
     ["artwork:flash-only-adds-light", (f) => edit(f, "web/splash.js", "lay(g, mist, SPILL_GAIN, \"lighter\");", "lay(g, mist, SPILL_GAIN);")],
-    ["artwork:flash-only-adds-light", (f) => edit(f, "web/splash.js", "  keepLit(ink);\n", "  dusk(ink, lx, ly, flashLevel);\n  keepLit(ink);\n")],
+    ["artwork:flash-only-adds-light", (f) => edit(f, "web/splash.js", "  drawWalls(lx, ly, flashLevel);\n", "  dusk(ink, lx, ly, flashLevel);\n  drawWalls(lx, ly, flashLevel);\n")],
     // GPU-13 (v2.12.2): decorations stand still while another window is in front, and no idle layers
     ["gpu_css:quiet-when-unfocused", (f) => edit(f, "web/honeycomb_head.js", "canDraw() && !s.blurred;", "canDraw();")],
     ["gpu_css:quiet-when-unfocused", (f) => edit(f, "web/honeycomb_head.js", "    if (canRun()) drawNow(); // one fresh", "    // one fresh")],

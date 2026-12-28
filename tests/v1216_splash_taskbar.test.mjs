@@ -57,7 +57,7 @@ const hero = rule(BASE_CSS, ".hero");
 const HERO_H = Number(/^([\d.]+)px$/.exec(hero.height)[1]);
 const HERO_W = (HERO_H * 998) / 919;
 const HERO_UP = Number(/^calc\(50% - ([\d.]+)px\)$/.exec(hero.top)[1]);
-const GLOWS = [".halo", ".glow", ".seams", ".flashbloom"];
+const GLOWS = [".halo", ".glow", ".elecaura", ".seams", ".flashbloom"];
 
 /** Visible extent of a glow layer in window px: its gradient reaches alpha 0 at `lastStop` of closest-side. */
 function glowGap(sel, winW, winH, override = {}) {
@@ -122,7 +122,7 @@ describe("BUG 1: the splash glow never touches a window border or its own box", 
   test("a small monitor (window clamped to 1366 x 728): the tighter @media glow still never reaches the border", () => {
     const media = MEDIA_SMALL;
     assert.ok(media.length > 30, "@media (max-height: 800px) rule");
-    for (const sel of [".halo", ".glow"]) {
+    for (const sel of [".halo", ".glow", ".elecaura"]) {
       const { gaps } = glowGap(sel, 1366, 728, rule(media, sel));
       for (const [side, gap] of Object.entries(gaps)) assert.ok(gap >= 0, `${sel} ${side}: ${gap.toFixed(1)} px`);
     }

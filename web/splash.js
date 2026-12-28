@@ -210,15 +210,15 @@ function drawFloorReflection(sec, pulse, flash, liveBursts) {
   const w = floorLayer.width, h = floorLayer.height;
   fl.globalCompositeOperation = "source-over";
   fl.clearRect(0, 0, w, h);
-  // 1. mirrored glowing tower in the glossy porcelain
+  // 1. mirrored glowing tower in the glossy porcelain (yields to the electric strike surge)
   if (reflectBmp) {
-    fl.globalAlpha = clamp(0.2 + 0.12 * pulse, 0, 0.75);
+    fl.globalAlpha = clamp((0.2 + 0.12 * pulse) * (1 - 0.8 * flash), 0, 0.75);
     fl.drawImage(reflectBmp, 0.27 * w, 0.668 * h, 0.46 * w, (reflectBmp.height / IMG_H) * h);
     fl.globalAlpha = 1;
   }
-  // 2. warm golden light pool cast by the hive, breathing with its pulse; a burst never dims it (ART-02), it is
-  //    mirrored in blue-white by step 4
-  const a = clamp(0.26 + 0.16 * pulse, 0, 0.92);
+  // 2. warm golden light pool cast by the hive, breathing with its pulse; yields on a burst so the blazing
+  //    bluish-white floor surge in step 4 completely overpowers the orange reflection
+  const a = clamp((0.26 + 0.16 * pulse) * (1 - 0.88 * flash), 0, 0.92);
   fl.save();
   fl.translate(0.5 * w, 0.668 * h);
   fl.scale(1, 0.4);
@@ -250,13 +250,15 @@ function drawFloorReflection(sec, pulse, flash, liveBursts) {
   if (flash > 0.02) {
     fl.save();
     fl.translate(0.5 * w, 0.668 * h);
-    fl.scale(1, 0.4);
-    const bp = fl.createRadialGradient(0, 0, 0, 0, 0, 0.5 * w);
-    bp.addColorStop(0, `rgba(147,197,253,${(0.78 * flash).toFixed(3)})`); bp.addColorStop(0.3, `rgba(59,130,246,${(0.6 * flash).toFixed(3)})`);
-    bp.addColorStop(0.65, `rgba(37,99,235,${(0.28 * flash).toFixed(3)})`); bp.addColorStop(1, "rgba(79,70,229,0)");
+    fl.scale(1, 0.44);
+    const bp = fl.createRadialGradient(0, 0, 0, 0, 0, 0.56 * w);
+    bp.addColorStop(0, `rgba(244,249,255,${(0.92 * flash).toFixed(3)})`);
+    bp.addColorStop(0.28, `rgba(147,197,253,${(0.84 * flash).toFixed(3)})`);
+    bp.addColorStop(0.6, `rgba(59,130,246,${(0.52 * flash).toFixed(3)})`);
+    bp.addColorStop(1, "rgba(79,70,229,0)");
     fl.fillStyle = bp;
     fl.beginPath();
-    fl.arc(0, 0, 0.5 * w, 0, Math.PI * 2);
+    fl.arc(0, 0, 0.56 * w, 0, Math.PI * 2);
     fl.fill();
     fl.restore();
   }
@@ -463,43 +465,15 @@ function near(g, x, y, r, floor) {
   g.globalCompositeOperation = "source-over";
 }
 /**
- * Keeps what is in g only around the holes that burn right now, and in the gaps beside them. Every other hole keeps the gold
- * ember of the picture: half blue over gold is only a dull grey.
- */
-const LIT_REACH = [0.05, 0.11]; // share of the hive's width around a burning hole: full light up to here, none from there on
-function keepLit(g) {
-  wipe(rim);
-  for (const b of bursts) {
-    b.holes.forEach((i, j) => {
-      if (b.lit[j] < 0.02) return;
-      const [x, y] = toScreen(HOLES[i][0], HOLES[i][1]), r = LIT_REACH[1] * hive.w;
-      const c = rim.createRadialGradient(x, y, 0, x, y, r);
-      c.addColorStop(0, "rgba(0,0,0,1)"); c.addColorStop(LIT_REACH[0] / LIT_REACH[1], "rgba(0,0,0,1)"); c.addColorStop(1, "rgba(0,0,0,0)");
-      rim.fillStyle = c;
-      rim.fillRect(x - r, y - r, 2 * r, 2 * r);
-    });
-  }
-  rim.globalCompositeOperation = "destination-out";
-  rim.fillStyle = "#000";
-  HOLES.forEach(([hx, hy], i) => {
-    if (bursts.some((b) => (b.lit[b.holes.indexOf(i)] ?? 0) >= 0.02)) return;
-    const [x, y] = toScreen(hx, hy);
-    rim.beginPath();
-    rim.arc(x, y, 14 * hive.s, 0, Math.PI * 2); // a hole with its rim, but not the gap above or below it
-    rim.fill();
-  });
-  rim.globalCompositeOperation = "source-over";
-  cutTo(g, rim);
-}
-/**
- * The walls stand in front of the light: honey in shadow, blue where the light is near, and a thin lit rim that faces it.
- * All of it lies on the light only ("source-atop"), so an opening that does not burn is never darkened.
+ * The walls stand in front of the light: warm honey depth in the hole bores with a blazing electric blue-white wash
+ * and bright inner rim facing the flash. All of it lies on the light only ("source-atop"), so openings keep depth
+ * without choking the intense bluish-white glow pouring out of every layer seam.
  */
 const RIM_ZOOM = 0.988; // the openings, shrunk towards the light, leave exactly the rims that look at it
 function drawWalls(x, y, flash) {
-  lay(ink, wallCut, 0.94 * flash, "source-atop");
-  const wash = ink.createRadialGradient(x, y, 0, x, y, 0.2 * hive.w);
-  wash.addColorStop(0, eRgba("light", 0.26 * flash)); wash.addColorStop(0.4, eRgba("blue", 0.16 * flash)); wash.addColorStop(1, eRgba("royal", 0));
+  lay(ink, wallCut, 0.38 * flash, "source-atop");
+  const wash = ink.createRadialGradient(x, y, 0, x, y, 0.48 * hive.w);
+  wash.addColorStop(0, eRgba("ice", 0.46 * flash)); wash.addColorStop(0.45, eRgba("light", 0.34 * flash)); wash.addColorStop(1, eRgba("blue", 0.14 * flash));
   ink.globalCompositeOperation = "source-atop";
   ink.fillStyle = wash;
   ink.fillRect(box.x, box.y, box.w, box.h);
@@ -508,7 +482,7 @@ function drawWalls(x, y, flash) {
   lay(rim, openCut);
   rim.globalCompositeOperation = "destination-out";
   rim.drawImage(openCut.canvas, x + (box.x - x) * RIM_ZOOM, y + (box.y - y) * RIM_ZOOM, box.w * RIM_ZOOM, box.h * RIM_ZOOM);
-  tint(rim, x, y, 0.42 * hive.w, [[0, "core", 1], [0.3, "ice", 0.9], [0.6, "light", 0.6], [1, "blue", 0]]);
+  tint(rim, x, y, 0.6 * hive.w, [[0, "core", 1], [0.35, "ice", 0.92], [0.7, "light", 0.68], [1, "blue", 0]]);
   lay(ink, rim, flash, "source-atop");
 }
 /** Breaks a spread of light into shafts: around x, y every direction gets its own strength, new with every call. */
@@ -523,19 +497,18 @@ function shafts(g, x, y) {
   g.globalCompositeOperation = "source-over";
 }
 /**
- * Light that leaks out of the lit openings: rays away from the light at x, y, bloom on the honey, and lit slab edges. It ends
- * up in `mist` and `rim`, white where it is strong and pale blue only where it is weak: added to honey, white makes brighter
- * honey, while a strong blue turns it mauve. addSpill() puts it on the screen.
+ * Light that blasts out of EVERY lit seam and hole: intense bluish-white rays radiating outward, wide whole-hive bloom,
+ * and glowing slab edges. Ends up in `mist` and `rim` and is added onto #fx-canvas by addSpill() (never darkens slabs).
  */
 function spillLight(x, y) {
-  const soft = `blur(${((8 * hive.s * haze.canvas.width) / box.w + 0.8).toFixed(1)}px)`;
+  const soft = `blur(${((10 * hive.s * haze.canvas.width) / box.w + 1.0).toFixed(1)}px)`;
   wipe(mist);
   lay(mist, ink);
-  // rays: the lit openings around the light, smeared away from it
+  // rays: every lit seam and hole smeared radially outward across the whole tower
   let from = rayA, to = rayB;
   wipe(from);
   lay(from, mist);
-  near(from, x, y, 0.3 * hive.w, 0.18);
+  near(from, x, y, 0.62 * hive.w, 0.58);
   for (let k = 0; k < RAY_DOUBLINGS; k++) {
     const far = 2 ** k, s = 1 + RAY_STEP * far;
     wipe(to);
@@ -546,38 +519,38 @@ function spillLight(x, y) {
     [from, to] = [to, from];
   }
   shafts(from, x, y);
-  tint(from, x, y, 0.38 * hive.w, [[0, "ice", 0.6], [0.3, "light", 0.34], [0.7, "light", 0.12], [1, "light", 0]]);
-  // bloom: a wide soft glow around every lit opening
+  tint(from, x, y, 0.62 * hive.w, [[0, "core", 0.9], [0.35, "ice", 0.72], [0.75, "light", 0.34], [1, "light", 0]]);
+  // bloom: wide blinding bluish-white glow streaming from every layer seam and hole
   wipe(haze);
   haze.filter = soft;
   lay(haze, mist, 1, "lighter");
   lay(haze, mist, 1, "lighter");
   haze.filter = "none";
-  // slab edges beside a lit opening
+  // slab edges along every glowing layer seam
   wipe(rim);
   lay(rim, haze, 1, "lighter");
   lay(rim, haze, 1, "lighter");
   cutTo(rim, edgeCut);
-  tint(rim, x, y, 0.45 * hive.w, [[0, "ice", 0.7], [0.3, "light", 0.35], [1, "light", 0]]);
-  tint(haze, x, y, 0.45 * hive.w, [[0, "ice", 0.45], [0.3, "light", 0.3], [1, "light", 0]]);
+  tint(rim, x, y, 0.64 * hive.w, [[0, "core", 0.96], [0.42, "ice", 0.72], [0.8, "light", 0.34], [1, "light", 0]]);
+  tint(haze, x, y, 0.64 * hive.w, [[0, "ice", 0.72], [0.4, "light", 0.48], [0.8, "blue", 0.24], [1, "blue", 0]]);
   // the bolts themselves, seen through the honey or in front of it: here only ever as a wide blur, never as a line
   wipe(veil);
   veil.lineCap = "round";
   veil.lineJoin = "round";
   for (const b of bursts) {
-    veil.strokeStyle = eRgba("ice", 0.55 * b.level);
-    veil.lineWidth = 13 * hive.s + 3;
+    veil.strokeStyle = eRgba("ice", 0.72 * b.level);
+    veil.lineWidth = 15 * hive.s + 3;
     for (const arc of [...b.arcs, ...b.outer]) strokePts(veil, arc.main);
   }
   wipe(mist);
   lay(mist, haze);
   lay(mist, from, 1, "lighter");
   rim.filter = `blur(${(9 * hive.s * dpr).toFixed(1)}px)`;
-  lay(rim, veil, 0.55, "lighter");
+  lay(rim, veil, 0.75, "lighter");
   rim.filter = "none";
 }
-/** ART-02: the light of a strike on the honey is added to the gold light of #fx-canvas, never laid over it. */
-const SPILL_GAIN = 0.85; // the one number to turn if the honey gets too pale or the strike too weak
+/** ART-02: the light of a strike on the honey is added to #fx-canvas with lighter, never darkening the slabs. */
+const SPILL_GAIN = 1.0; // full-power bluish-white glare blasting out of every seam and hole
 function addSpill(g) {
   if (!lightReady || flashLevel < 0.02) return; // the buffers still hold the strike before
   lay(g, mist, SPILL_GAIN, "lighter");
@@ -611,28 +584,28 @@ const ELECTRIC = {
 const eRgba = (c, a) => `rgba(${ELECTRIC[c]},${clamp(a, 0, 1).toFixed(3)})`;
 const bursts = [];
 const sparks = [];
-let nextBurst = 0.5;
+let nextBurst = 0.25;
 let flurryLeft = 0; // snappy strikes still to come in the current rapid-fire flurry
 let flashLevel = 0;
-// v1.2.18 snap-crackle timing (seconds). Real lightning is a hard multi-stroke strobe, not a smooth bell: an instant
-// full-power stroke, a hard dip, an instant restrike, an optional 3rd snap, then a razor-fast drop back to 0.
-const HOP = [0.01, 0.032];          // leader hop between neighboring holes
-const STROKE = [0.025, 0.045];      // 1st stroke at 1.0
-const DIP = [0.018, 0.035];         // hard dip ...
-const DIP_LEVEL = [0.05, 0.18];     // ... down to 5-18 %
-const RESTRIKE = [0.025, 0.05];     // instant restrike ...
-const RESTRIKE_LEVEL = [0.85, 1];   // ... at 85-100 %
-const SNAP3 = [0.02, 0.035];        // optional 3rd quick snap ...
-const SNAP3_LEVEL = [0.6, 0.9];     // ... at 60-90 %
-const TAIL = [0.045, 0.08];         // razor-fast drop to 0
-const REJITTER = [0.016, 0.022];    // regenerate every live bolt every 1-2 frames
-const FLURRY_GAP = [0.1, 0.22];     // strike -> strike inside a flurry (2-3 strikes in ~0.3-0.7 s)
-const BREATH = [0.5, 1.1];          // warm honey-gold breath after a flurry's last strike ends
-const SPARK_LIFE = [0.15, 0.36];
-const SPARK_GRAVITY = 620;          // px / s^2: embers are thrown out, slow down and fall away
-const SPARK_SPEED = [150, 470];     // px / s
-const SPARK_STAGGER = [0.014, 0.05]; // s from one ember of an opening to its next: never a burst in one frame
-const SPARK_TRAIL = [0.05, 0.12];   // s of its own path that an ember still glows along: a young one still hangs on its opening
+// High-energy snap-crackle lightning timing (seconds): violent, razor-fast multi-stroke strobe — instant full-power
+// flash, hard dark dip, instant restrike, optional 3rd quick snap, razor snap-off back to 0 in rapid-fire flurries.
+const HOP = [0.005, 0.016];         // razor-fast leader hop between neighboring holes
+const STROKE = [0.016, 0.028];      // 1st stroke at 1.0
+const DIP = [0.012, 0.022];         // hard dip ...
+const DIP_LEVEL = [0.04, 0.14];     // ... down to 4-14 %
+const RESTRIKE = [0.016, 0.032];    // instant restrike ...
+const RESTRIKE_LEVEL = [0.88, 1];   // ... at 88-100 %
+const SNAP3 = [0.012, 0.024];       // optional 3rd quick snap ...
+const SNAP3_LEVEL = [0.68, 0.94];   // ... at 68-94 %
+const TAIL = [0.022, 0.042];        // razor-fast drop to 0
+const REJITTER = [0.010, 0.016];    // regenerate every live bolt every frame
+const FLURRY_GAP = [0.055, 0.13];   // strike -> strike inside a rapid-fire flurry
+const BREATH = [0.35, 0.78];        // brisk warm honey-gold breath after a flurry's last strike ends
+const SPARK_LIFE = [0.09, 0.22];
+const SPARK_GRAVITY = 740;          // px / s^2: embers snap out fast and arc downward
+const SPARK_SPEED = [240, 620];     // px / s
+const SPARK_STAGGER = [0.006, 0.018]; // s from one ember of an opening to its next: fast crackle, never two at once
+const SPARK_TRAIL = [0.035, 0.085]; // s of its own path that an ember still glows along: a young one still hangs on its opening
 // cable-snap arcs: ~35 % of bursts that light a lower-tier hole also snap a branching arc down onto the braided cable
 // bundle below the hive (normalized [0.50, 0.56] -> [0.50, 0.68])
 const CABLE_SNAP_CHANCE = 0.35;
@@ -885,12 +858,9 @@ function updateBursts(dt) {
     }
   }
 }
-// v1.2.18 full-core seam surge: a lit hole drives ALL 9 seams. The seam directly above and directly below it (n = 0)
-// surge at 100 %, and the energy cascades through every other seam of the tower by how many seams lie between
-// (SEAM_CASCADE[n]: 80 % -> 40 %). The whole inner hive flashes blue, brightest beside the sparking holes.
-// Returns one { e, x } per seam: e = energy (0 when idle, so the seams stay honey-gold), x = normalized x of the
-// strongest hole. The live crackle flicker is added at draw time.
-const SEAM_CASCADE = [1, 0.8, 0.68, 0.58, 0.5, 0.44, 0.4];
+// Full-core seam surge: a lit hole drives ALL 9 seams intensely so EVERY line between every layer of the hive
+// blasts bright bluish-white light (100 % right beside the hole, cascading 92 % -> 68 % through every other seam).
+const SEAM_CASCADE = [1, 0.92, 0.86, 0.8, 0.76, 0.72, 0.68];
 // ==== Drawing the electricity — seams, pockets, bolts and the flood of light ====
 function seamFlashes(list) {
   const out = SEAMS.map(() => ({ e: 0, x: 0.5 }));
@@ -1011,41 +981,42 @@ function drawBolt(g, arc, AL, corona = true) {
     g.strokeStyle = eRgba("core", 0.97 * AL); g.lineWidth = 1.4; strokePts(g, br);
   }
 }
-// The inside of the hive is lit for the split second of every strike: royal blue, and bright blue around the bolt. Painted
-// everywhere, because `ink` is cut to the burning zone (keepLit) and to the openings afterwards. Each gap gets the energy
-// of its seam, re-jittered every frame, so it stays live plasma and never a flat neon strip.
-const FLOOD_ALPHA = [0.78, 0.98];
+// The ENTIRE inside of the hive surges blazing electric bluish-white on every strike: every line between every layer
+// (all 8 gaps) and every hole blasts intense electric blue -> bright sky blue -> white-hot bluish-white core, re-jittered
+// every frame so it crackles with live high-voltage energy.
+const FLOOD_ALPHA = [0.84, 0.99];
 function drawHiveFlood(flashes, flash) {
   if (flash < 0.02) return;
   const top = Math.max(1e-6, ...flashes.map((f) => f.e));
-  ink.fillStyle = eRgba("royal", flash * FLOOD_ALPHA[1]);
+  ink.fillStyle = eRgba("blue", flash * FLOOD_ALPHA[1]);
   ink.fillRect(box.x, box.y, box.w, box.h);
   ink.lineJoin = "round";
   ink.lineCap = "round";
   flashes.forEach((f, i) => {
     if (!i) return; // the front edge of the lid
     const near = clamp(f.e / top, 0, 1), a = flash * (FLOOD_ALPHA[0] + (FLOOD_ALPHA[1] - FLOOD_ALPHA[0]) * near);
-    const groove = crackle(seamContour(i).map(([x, y]) => edgeClampPt(toScreen(x, y), 5)), 0.5 + 0.6 * hive.s);
-    ink.strokeStyle = eRgba("blue", a * near); ink.lineWidth = 10 * hive.s + 4; strokePts(ink, groove);
-    ink.strokeStyle = eRgba("light", a * near * near); ink.lineWidth = 2.4 * hive.s + 0.8; strokePts(ink, groove);
+    const groove = crackle(seamContour(i).map(([x, y]) => edgeClampPt(toScreen(x, y), 5)), 0.45 + 0.55 * hive.s);
+    ink.strokeStyle = eRgba("blue", a); ink.lineWidth = 11 * hive.s + 4; strokePts(ink, groove);
+    ink.strokeStyle = eRgba("light", a * (0.78 + 0.22 * near)); ink.lineWidth = 7.2 * hive.s + 2.4; strokePts(ink, groove);
+    ink.strokeStyle = eRgba("ice", a * (0.86 + 0.14 * near)); ink.lineWidth = 4.0 * hive.s + 1.4; strokePts(ink, groove);
+    ink.strokeStyle = eRgba("core", a * (0.78 + 0.22 * near)); ink.lineWidth = 1.9 * hive.s + 0.7; strokePts(ink, groove);
   });
   ink.lineCap = "butt";
 }
-/** A burning hole looks into a lit room: the light lies deep inside, off-centre and white-hot. All others keep their ember. */
+/** Every hole across the hive blazes bluish-white during a strike, with active sparking holes burning blinding white-hot. */
 function drawHoleLamps(lx, ly, flash) {
   HOLES.forEach(([x, y, face], i) => {
     const [hx, hy] = toScreen(x, y);
     const own = Math.max(0, ...bursts.map((b) => b.lit[b.holes.indexOf(i)] ?? 0)); // a hole the bolt runs through
-    if (own < 0.02) return;
-    const heat = flash * Math.max(0.9 * own, Math.exp(-Math.hypot(lx - hx, ly - hy) / (0.1 * hive.w))) * rand(0.86, 1);
+    const heat = flash * Math.max(0.76, 0.96 * own, Math.exp(-Math.hypot(lx - hx, ly - hy) / (0.28 * hive.w))) * rand(0.88, 1);
     const far = Math.hypot(lx - hx, ly - hy) || 1, [, dx, dy] = BORE_SHIFT[face + 1];
     const cx = hx + (dx + (1.6 * (lx - hx)) / far) * hive.s, cy = hy + (dy + (1.6 * (ly - hy)) / far) * hive.s;
-    const r = (face === 0 ? 11 : 9.5) * hive.s;
+    const r = (face === 0 ? 12 : 10.5) * hive.s;
     const g = ink.createRadialGradient(cx, cy, 0, cx, cy, r);
-    g.addColorStop(0, eRgba(heat > 0.3 ? "core" : "light", 0.9 * heat));
-    g.addColorStop(heat > 0.45 ? 0.34 : 0.2, eRgba(heat > 0.45 ? "core" : "blue", 0.8 * heat));
-    g.addColorStop(0.62, eRgba(heat > 0.45 ? "light" : "royal", 0.8 * heat));
-    g.addColorStop(1, eRgba("royal", 0));
+    g.addColorStop(0, eRgba("core", 0.98 * heat));
+    g.addColorStop(own >= 0.02 ? 0.42 : 0.28, eRgba(own >= 0.02 ? "core" : "ice", 0.92 * heat));
+    g.addColorStop(0.68, eRgba("light", 0.86 * heat));
+    g.addColorStop(1, eRgba("blue", 0));
     ink.fillStyle = g;
     ink.beginPath();
     ink.arc(cx, cy, r, 0, Math.PI * 2);
@@ -1054,7 +1025,7 @@ function drawHoleLamps(lx, ly, flash) {
 }
 const leadBurst = () => bursts.reduce((a, b) => (b.level > a.level ? b : a)); // the brightest one
 /** Where the light of a burst is right now: it runs along the holes it has reached, back and forth, fast. */
-const CORE_HOP = 0.045; // s from one hole to the next
+const CORE_HOP = 0.022; // s from one hole to the next
 function lightAt(b) {
   const way = b.holes.filter((_, j) => b.t >= b.at[j]).map((h) => HOLES[h]);
   const last = way.length - 1;
@@ -1068,19 +1039,20 @@ function cutCrownFrom(g) {
 }
 function drawLight(sec, pulse, dt) {
   fx.globalCompositeOperation = "lighter";
+  // Warm orange/gold glow yields during a strike so the blazing electric bluish-white surge completely overpowers it
+  const warm = 1 - 0.92 * (lightReady ? flashLevel : 0);
   // hive core glow (screen-blended over the tower by the #fx-canvas)
   const [cx, cy] = toScreen(TOWER_CENTER[0], TOWER_CENTER[1]);
   const cr = edgeSafe(cx, cy, 0.34 * hive.w);
   const core = fx.createRadialGradient(cx, cy, 0, cx, cy, cr);
-  // ART-02: the gold light is as strong during a strike as before it
-  const ca = 0.1 + 0.12 * pulse;
+  const ca = (0.1 + 0.12 * pulse) * warm;
   core.addColorStop(0, `rgba(255,224,102,${ca.toFixed(3)})`); core.addColorStop(0.5, `rgba(255,168,34,${(ca * 0.55).toFixed(3)})`); core.addColorStop(1, "rgba(255,115,0,0)");
   fx.fillStyle = core;
   fx.beginPath();
   fx.arc(cx, cy, cr, 0, Math.PI * 2);
   fx.fill();
   // seam bloom
-  const sa = 0.1 + 0.16 * pulse;
+  const sa = (0.1 + 0.16 * pulse) * warm;
   for (const [x, y] of SEAMS) {
     const [sx, sy] = toScreen(x, y);
     fx.save();
@@ -1099,7 +1071,7 @@ function drawLight(sec, pulse, dt) {
     const [hx, hy] = toScreen(x, y);
     const r = edgeSafe(hx, hy, (face === 0 ? 16 : 11) * hive.s);
     const g = fx.createRadialGradient(hx, hy, 0, hx, hy, r);
-    g.addColorStop(0, `rgba(255,224,102,${(0.16 + 0.14 * pulse).toFixed(3)})`); g.addColorStop(1, "rgba(255,168,34,0)");
+    g.addColorStop(0, `rgba(255,224,102,${((0.16 + 0.14 * pulse) * warm).toFixed(3)})`); g.addColorStop(1, "rgba(255,168,34,0)");
     fx.fillStyle = g;
     fx.beginPath();
     fx.arc(hx, hy, r, 0, Math.PI * 2);
@@ -1177,7 +1149,6 @@ function drawInside(lx, ly) {
     });
   }
   ink.lineCap = "butt";
-  keepLit(ink);
   drawWalls(lx, ly, flashLevel);
 }
 /** The cable-snap arcs: they come out from under the hive, behind its slabs and honey, and strike the cables. */

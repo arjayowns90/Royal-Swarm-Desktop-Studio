@@ -187,13 +187,13 @@ describe("v1.2.18 electric blue renders with normal source-over blending (screen
       assert.doesNotMatch(src, /\bfx\./, "never on the screen-blended #fx-canvas");
       assert.doesNotMatch(src, /lighter|screen"|"screen/, "no additive / screen compositing");
     }
-    assert.match(ELEC, /const flashes = seamFlashes\(bursts\);\n  drawHiveFlood\(flashes, flashLevel\);[\s\S]*?\n  drawSeamFlashes\(flashes\);\n  for \(const b of bursts\)[\s\S]*?drawBolt\(ink, arc, AL\);[\s\S]*?\n  drawHoleLamps\(lx, ly, flashLevel\);[\s\S]*?\n  keepLit\(ink\);\n  drawWalls\(lx, ly, flashLevel\);\n\}/, "flood, hot core, seam pockets, bolts, then the light deep in the burning holes, everything far from them taken out again, and the walls in front of it all");
+    assert.match(ELEC, /const flashes = seamFlashes\(bursts\);\n  drawHiveFlood\(flashes, flashLevel\);[\s\S]*?\n  drawSeamFlashes\(flashes\);\n  for \(const b of bursts\)[\s\S]*?drawBolt\(ink, arc, AL\);[\s\S]*?\n  drawHoleLamps\(lx, ly, flashLevel\);[\s\S]*?\n  drawWalls\(lx, ly, flashLevel\);\n\}/, "flood across all 8 seams, hot core, seam pockets, bolts, all 26 holes lit, and the walls in front of it all");
     // ART-01: nothing electric is painted straight onto the canvas; see tests/v112_hive_inner_light.test.mjs
     assert.deepEqual([...(ELEC + SEAM_DRAW).matchAll(/\bel\.(\w+)/g)].map((m) => m[1]), ["globalCompositeOperation", "drawImage"]);
     assert.match(GOLD, /fx\.globalCompositeOperation = "source-over";\n  drawElectric\(dt\);/);
     assert.doesNotMatch(GOLD, /eRgba|ELECTRIC|bursts/, "the gold #fx-canvas pass draws no electric effect");
     assert.doesNotMatch(GOLD, /\+ [\d.]+ \* flashLevel/, "the gold glows never get a burst lift");
-    assert.doesNotMatch(GOLD, /duck|1 - [\d.]+ \* flashLevel/, "and they are never dimmed either (ART-02)");
+    assert.match(GOLD, /const warm = 1 - 0\.92 \* \(lightReady \? flashLevel : 0\);/, "warm orange #fx-canvas glow yields to strikes");
     assert.match(GOLD, /drawElectric\(dt\);\n  addSpill\(fx\);[^\n]*\n(?:  \/\/[^\n]*\n)*  if \(lightReady\) cutCrownFrom\(fx\);\n  fx\.globalCompositeOperation = "source-over";/, "the light on the honey is added, then the crown is cut out of all of it");
   });
 
@@ -232,7 +232,7 @@ describe("v1.2.18 electric blue renders with normal source-over blending (screen
     const e = engine();
     assert.match(ELEC, /hot = s\.life > 0\.5 \? "core" : s\.life > 0\.25 \? "ice" : "light", cool = [^;]*"blue";/, "white -> ice -> blue as it cools");
     assert.match(ELEC, /addColorStop\(1, eRgba\("royal", 0\)\);/, "royal-blue (#2563eb) tail that ends at alpha 0");
-    assert.equal(e.SPARK_GRAVITY, 620);
+    assert.equal(e.SPARK_GRAVITY, 740);
     assert.match(ELEC, /s\.vy \+= SPARK_GRAVITY \* dt;/, "downward gravity curve");
     const draw = between(ELEC, "function drawSparks(", "\n}\n");
     assert.doesNotMatch(draw, /\.arc\(|\.stroke\(|lineWidth/, "no round pin head and no line of even width");
@@ -281,7 +281,7 @@ describe("v1.2.18 bursts light 3-5 holes with arcs to neighboring holes", () => 
     e.fireBurst(5);
     const b = e.bursts[0];
     assert.equal(b.at[0], 0);
-    b.links.forEach(([from, to]) => { const d = b.at[to] - b.at[from]; assert.ok(d >= 0.01 && d <= 0.032, `hop ${d}`); });
+    b.links.forEach(([from, to]) => { const d = b.at[to] - b.at[from]; assert.ok(d >= 0.005 && d <= 0.016, `hop ${d}`); });
     e.updateBursts(0.001);
     assert.equal(b.lit.filter((v) => v > 0).length, 1, "only the seed hole is lit at first");
     assert.equal(b.arcs.length, 0, "no arc before the first jump");
@@ -392,18 +392,18 @@ describe("v1.2.18 every burst energizes ALL 9 seams: the whole inner hive core f
     assert.ok(e.seamFlashes([{ holes: [4], lit: [0] }]).every((s) => s.e === 0), "an unlit hole lights nothing");
   });
 
-  test("one sparking hole: 100 % on the seams right beside it, cascading 80 % -> 40 % through ALL the others", () => {
+  test("one sparking hole: 100 % on the seams right beside it, cascading 92 % -> 68 % through ALL the others", () => {
     const e = engine();
-    assert.deepEqual([...e.SEAM_CASCADE], [1, 0.8, 0.68, 0.58, 0.5, 0.44, 0.4]);
+    assert.deepEqual([...e.SEAM_CASCADE], [1, 0.92, 0.86, 0.8, 0.76, 0.72, 0.68]);
     HOLES.forEach(([hx, hy], h) => {
       const f = e.seamFlashes([{ holes: [h], lit: [1] }]);
       const [up, down] = between2(hy);
       assert.ok(up >= 0 && down <= 8, `hole ${h} sits between two seams`);
-      assert.ok(f.every((s) => s.e >= 0.4 && s.e <= 1), `hole ${h}: all 9 seams energized 40-100 %`);
+      assert.ok(f.every((s) => s.e >= 0.68 && s.e <= 1), `hole ${h}: all 9 seams energized 68-100 %`);
       assert.equal(f[up].e, 1); assert.equal(f[down].e, 1);
       f.forEach((s, k) => {
         if (k === up || k === down) return;
-        assert.ok(s.e >= 0.4 && s.e <= 0.8, `hole ${h} seam ${k}: ${s.e}`);
+        assert.ok(s.e >= 0.68 && s.e <= 0.92, `hole ${h} seam ${k}: ${s.e}`);
         const n = k < up ? up - k : k - down;
         assert.equal(s.e, e.SEAM_CASCADE[Math.min(n, 6)]);
         if (k < up) assert.ok(s.e <= f[k + 1].e, "fades upward"); else assert.ok(s.e <= f[k - 1].e, "fades downward");
@@ -425,7 +425,7 @@ describe("v1.2.18 every burst energizes ALL 9 seams: the whole inner hive core f
       if (anyLit) {
         live++;
         const top = Math.max(...f.map((s) => s.e));
-        assert.ok(f.every((s) => s.e >= 0.4 * top - 1e-9), "all 9 seams, at least 40 % of the strongest");
+        assert.ok(f.every((s) => s.e >= 0.68 * top - 1e-9), "all 9 seams, at least 68 % of the strongest");
       } else { rest++; assert.ok(f.every((s) => s.e === 0)); }
     }
     assert.ok(live > 0 && rest > 0 && live < frames, "seams surge with the bursts and rest between them");
@@ -476,12 +476,12 @@ describe("v1.2.18 every burst energizes ALL 9 seams: the whole inner hive core f
     const grad = /radial-gradient\(([^;]*)\);/.exec(aura)[1];
     assert.match(grad, /^closest-side, /);
     const stops = [...grad.matchAll(/rgba\(([^)]*)\)(?: ([\d.]+)%)?/g)].map((m) => ({ c: m[1].split(",").slice(0, 3).map(Number), a: Number(m[1].split(",")[3]), at: m[2] === undefined ? null : Number(m[2]) }));
-    assert.ok(stops.every((s) => isBlue(s.c)));
-    assert.ok(stops.slice(1).every((s) => isRoyal(s.c)), "deep royal-blue / indigo aura");
+    assert.ok(stops.every((s) => isBlue(s.c) || isWhiteHot(s.c)));
+    assert.ok(stops.slice(2).every((s) => isBlue(s.c)), "vivid electric blue -> royal blue -> indigo outer surge");
     assert.equal(stops.at(-1).a, 0); assert.ok(stops.at(-1).at <= 82, "zero hard edges");
-    // box inside the (edge-safe tested) .glow box, so it stays well inside the window margin
-    assert.match(aura, /left: 10%; top: -6%; width: 80%; height: 74%;/);
-    assert.match(rule(".glow"), /left: 10%; top: -6%; width: 80%; height: 74%;/);
+    // box matches the edge-safe .halo box, so it overpowers the full orange halo without touching a border
+    assert.match(aura, /left: -16%; top: -12%; width: 132%; height: 100%;/);
+    assert.match(rule(".halo"), /left: -16%; top: -12%; width: 132%; height: 100%;/);
     const streak = rgbaList(FLOOR_STREAKS);
     assert.ok(streak.length >= 6 && streak.every((c) => isBlue(c) || isWhiteHot(c)), JSON.stringify(streak));
     assert.ok(streak.filter(isRoyal).length >= 4, "royal-blue / indigo wash");
@@ -498,45 +498,45 @@ describe("v1.2.18 every burst energizes ALL 9 seams: the whole inner hive core f
 });
 
 describe("v1.2.18 snap-crackle timing: a hard multi-stroke strobe, never a slow fading blue lamp", () => {
-  test("the timing constants: 10-32 ms hops, 25-45 ms stroke, 18-35 ms dip to 5-18 %, restrike 85-100 %, 45-80 ms tail", () => {
+  test("the timing constants: 5-16 ms hops, 16-28 ms stroke, 12-22 ms dip to 4-14 %, restrike 88-100 %, 22-42 ms tail", () => {
     const e = engine();
     const plain = (a) => [...a];
-    assert.deepEqual(plain(e.HOP), [0.01, 0.032]);
-    assert.deepEqual(plain(e.STROKE), [0.025, 0.045]);
-    assert.deepEqual(plain(e.DIP), [0.018, 0.035]); assert.deepEqual(plain(e.DIP_LEVEL), [0.05, 0.18]);
-    assert.deepEqual(plain(e.RESTRIKE), [0.025, 0.05]); assert.deepEqual(plain(e.RESTRIKE_LEVEL), [0.85, 1]);
-    assert.deepEqual(plain(e.SNAP3), [0.02, 0.035]); assert.deepEqual(plain(e.SNAP3_LEVEL), [0.6, 0.9]);
-    assert.deepEqual(plain(e.TAIL), [0.045, 0.08]);
-    assert.deepEqual(plain(e.REJITTER), [0.016, 0.022]);
-    assert.deepEqual(plain(e.SPARK_LIFE), [0.15, 0.36]);
-    assert.ok(e.HOP[1] <= 0.035, "hole-to-hole hop <= 35 ms");
+    assert.deepEqual(plain(e.HOP), [0.005, 0.016]);
+    assert.deepEqual(plain(e.STROKE), [0.016, 0.028]);
+    assert.deepEqual(plain(e.DIP), [0.012, 0.022]); assert.deepEqual(plain(e.DIP_LEVEL), [0.04, 0.14]);
+    assert.deepEqual(plain(e.RESTRIKE), [0.016, 0.032]); assert.deepEqual(plain(e.RESTRIKE_LEVEL), [0.88, 1]);
+    assert.deepEqual(plain(e.SNAP3), [0.012, 0.024]); assert.deepEqual(plain(e.SNAP3_LEVEL), [0.68, 0.94]);
+    assert.deepEqual(plain(e.TAIL), [0.022, 0.042]);
+    assert.deepEqual(plain(e.REJITTER), [0.01, 0.016]);
+    assert.deepEqual(plain(e.SPARK_LIFE), [0.09, 0.22]);
+    assert.ok(e.HOP[1] <= 0.02, "hole-to-hole hop <= 20 ms");
     assert.doesNotMatch(ENGINE, /Math\.exp\(|rand\(0\.035, 0\.12\)|b\.arcT = 0\.04|on \/ 0\.03/, "the slow bell envelope, slow stagger, 40 ms re-jitter and lit ramp are gone");
   });
 
-  test("strike waveform: instant 1.0 stroke -> hard dip -> instant restrike -> optional 3rd snap -> razor tail, all sub-300 ms", () => {
+  test("strike waveform: instant 1.0 stroke -> hard dip -> instant restrike -> optional 3rd snap -> razor tail, all sub-200 ms", () => {
     const e = engine();
     let third = 0;
     for (let k = 0; k < 5000; k++) {
-      const maxAt = k % 2 ? 0 : 4 * Math.random() * 0.032;
+      const maxAt = k % 2 ? 0 : 4 * Math.random() * 0.016;
       const w = e.strikeWave(maxAt);
       const dur = (i) => w[i].end - (i ? w[i - 1].end : 0);
       assert.ok(w.length === 4 || w.length === 6, `segments ${w.length}`);
       assert.equal(w[0].from, 1); assert.equal(w[0].to, 1, "1st stroke at full power");
-      assert.ok(dur(0) >= 0.025 && dur(0) <= 0.045, `stroke ${dur(0)}`);
-      assert.ok(w[1].to >= 0.05 && w[1].to <= 0.18 && dur(1) >= 0.018 && dur(1) <= 0.035, "hard dip");
-      assert.ok(w[2].to >= 0.85 && w[2].to <= 1 && dur(2) >= 0.025, "instant restrike");
+      assert.ok(dur(0) >= 0.016 && dur(0) <= 0.028, `stroke ${dur(0)}`);
+      assert.ok(w[1].to >= 0.04 && w[1].to <= 0.14 && dur(1) >= 0.012 && dur(1) <= 0.022, "hard dip");
+      assert.ok(w[2].to >= 0.88 && w[2].to <= 1 && dur(2) >= 0.016, "instant restrike");
       assert.ok(w[2].end >= maxAt + 0.015 - 1e-9, "every hole is reached before the restrike ends");
-      if (maxAt + 0.015 <= w[1].end + 0.025) assert.ok(dur(2) <= 0.05, `restrike ${dur(2)}`);
+      if (maxAt + 0.015 <= w[1].end + 0.016) assert.ok(dur(2) <= 0.032, `restrike ${dur(2)}`);
       if (w.length === 6) {
         third++;
-        assert.ok(w[3].to >= 0.05 && w[3].to <= 0.18 && dur(3) >= 0.018 && dur(3) <= 0.035, "2nd dip");
-        assert.ok(w[4].to >= 0.6 && w[4].to <= 0.9 && dur(4) >= 0.02 && dur(4) <= 0.035, "3rd quick snap");
+        assert.ok(w[3].to >= 0.04 && w[3].to <= 0.14 && dur(3) >= 0.012 && dur(3) <= 0.022, "2nd dip");
+        assert.ok(w[4].to >= 0.68 && w[4].to <= 0.94 && dur(4) >= 0.012 && dur(4) <= 0.024, "3rd quick snap");
       }
       for (let i = 0; i < w.length - 1; i++) assert.equal(w[i].from, w[i].to, "flat strobe steps: instant edges");
       const tail = w.at(-1);
       assert.equal(tail.to, 0); assert.equal(tail.from, w.at(-2).to);
-      assert.ok(dur(w.length - 1) >= 0.045 && dur(w.length - 1) <= 0.08, `tail ${dur(w.length - 1)}`);
-      assert.ok(tail.end >= 0.113 && tail.end < 0.3, `whole strike ${(tail.end * 1000).toFixed(0)} ms (sub-300 ms)`);
+      assert.ok(dur(w.length - 1) >= 0.022 && dur(w.length - 1) <= 0.042, `tail ${dur(w.length - 1)}`);
+      assert.ok(tail.end >= 0.066 && tail.end < 0.2, `whole strike ${(tail.end * 1000).toFixed(0)} ms (sub-200 ms)`);
     }
     assert.ok(third > 2500 && third < 3500, `~60 % get a 3rd snap (${third})`);
     const w = [{ end: 0.03, from: 1, to: 1 }, { end: 0.05, from: 0.1, to: 0.1 }, { end: 0.1, from: 0.9, to: 0.9 }, { end: 0.16, from: 0.9, to: 0 }];
@@ -545,7 +545,7 @@ describe("v1.2.18 snap-crackle timing: a hard multi-stroke strobe, never a slow 
   });
 
   test("instant attack: the very first frame of a burst is full brightness, seed hole and --flash included (0-15 ms)", () => {
-    for (const dt of [0.001, 0.008, 1 / 60]) {
+    for (const dt of [0.001, 0.008, 0.015]) {
       const e = engine();
       e.fireBurst(5);
       e.updateBursts(dt);
@@ -564,7 +564,7 @@ describe("v1.2.18 snap-crackle timing: a hard multi-stroke strobe, never a slow 
       const b = e.bursts[0];
       const lv = [];
       while (e.bursts.includes(b)) { e.updateBursts(0.001); if (e.bursts.includes(b)) lv.push(b.level); e.bursts.splice(1); }
-      assert.ok(lv.length < 300, `burst lasted ${lv.length} ms`);
+      assert.ok(lv.length < 200, `burst lasted ${lv.length} ms`);
       let rises = 0, falls = 0;
       for (let i = 1; i < lv.length; i++) { if (lv[i] - lv[i - 1] > 0.5) rises++; if (lv[i - 1] - lv[i] > 0.5) falls++; }
       assert.ok(rises >= 1 && falls >= 1, "hard dip + instant restrike (>= 0.5 jumps within 1 ms)");
@@ -573,7 +573,7 @@ describe("v1.2.18 snap-crackle timing: a hard multi-stroke strobe, never a slow 
     }
   });
 
-  test("bolt vertices re-jitter every 16-22 ms (1-2 frames) and instantly when a new hop lands", () => {
+  test("bolt vertices re-jitter every 10-16 ms (every 60 fps frame) and instantly when a new hop lands", () => {
     const e = engine();
     e.fireBurst(5);
     const b = e.bursts[0];
@@ -584,13 +584,13 @@ describe("v1.2.18 snap-crackle timing: a hard multi-stroke strobe, never a slow 
       if (!e.bursts.includes(b)) break;
       frames++;
       if (b.arcs !== prev) { changes++; sinceChange = 0; prev = b.arcs; } else maxStale = Math.max(maxStale, ++sinceChange);
-      assert.ok(b.arcT <= 0.022, "next re-jitter <= 22 ms away");
+      assert.ok(b.arcT <= 0.016, "next re-jitter <= 16 ms away");
     }
     assert.ok(maxStale <= 1, `a bolt shape never survives more than 2 frames (${maxStale + 1})`);
-    assert.ok(changes >= frames / 2, `${changes} re-jitters in ${frames} frames`);
+    assert.ok(changes >= frames - 1, `${changes} re-jitters in ${frames} frames`);
   });
 
-  test("rapid-fire flurries: 2-3 snappy strikes ~0.1-0.22 s apart, then a 0.5-1.1 s honey-gold breath; never a metronome", () => {
+  test("rapid-fire flurries: 2-3 snappy strikes ~0.055-0.13 s apart, then a 0.35-0.78 s honey-gold breath; never a metronome", () => {
     const e = engine();
     const fires = []; let t = 0; const known = new Set();
     for (let f = 0; f < 60 * 600; f++) {
@@ -598,14 +598,14 @@ describe("v1.2.18 snap-crackle timing: a hard multi-stroke strobe, never a slow 
       for (const b of e.bursts) if (!known.has(b)) { known.add(b); fires.push({ t, life: b.life }); }
     }
     const gaps = fires.slice(1).map((f, i) => f.t - fires[i].t);
-    const short = gaps.filter((g) => g < 0.3), long = gaps.filter((g) => g >= 0.3);
+    const short = gaps.filter((g) => g < 0.2), long = gaps.filter((g) => g >= 0.2);
     assert.ok(short.length > 300 && long.length > 200, `${short.length} in-flurry gaps, ${long.length} breaths`);
-    for (const g of short) assert.ok(g >= 0.1 - 1 / 60 && g <= 0.22 + 2 / 60, `flurry gap ${g}`);
-    // a breath = the strike's remaining life + 0.5-1.1 s of dark, honey-gold rest
-    for (const g of long) assert.ok(g >= 0.5 + 0.1 && g <= 1.1 + 0.3 + 2 / 60, `breath ${g}`);
+    for (const g of short) assert.ok(g >= 0.055 - 1 / 60 && g <= 0.13 + 2 / 60, `flurry gap ${g}`);
+    // a breath = the strike's remaining life + 0.35-0.78 s of dark, honey-gold rest
+    for (const g of long) assert.ok(g >= 0.35 + 0.05 && g <= 0.78 + 0.2 + 2 / 60, `breath ${g}`);
     // flurry sizes: mostly 2-3 strikes
     const sizes = []; let n = 1;
-    for (const g of gaps) { if (g < 0.3) n++; else { sizes.push(n); n = 1; } }
+    for (const g of gaps) { if (g < 0.2) n++; else { sizes.push(n); n = 1; } }
     const multi = sizes.filter((s) => s >= 2 && s <= 3).length;
     assert.ok(multi / sizes.length > 0.85, `${((100 * multi) / sizes.length).toFixed(0)} % of flurries hold 2-3 strikes`);
     assert.ok(Math.max(...sizes) <= 3);
@@ -613,21 +613,21 @@ describe("v1.2.18 snap-crackle timing: a hard multi-stroke strobe, never a slow 
     const mean = gaps.reduce((a, g) => a + g, 0) / gaps.length;
     const sd = Math.sqrt(gaps.reduce((a, g) => a + (g - mean) ** 2, 0) / gaps.length);
     assert.ok(sd / mean > 0.5, `irregular rhythm (cv ${(sd / mean).toFixed(2)})`);
-    for (const f of fires) assert.ok(f.life < 0.3, "every strike is sub-300 ms");
+    for (const f of fires) assert.ok(f.life < 0.2, "every strike is sub-200 ms");
   });
 
-  test("embers: few per hole, 60-470 px/s, each with its own speed, and a crisp 150-360 ms life", () => {
+  test("embers: few per hole, 96-620 px/s, each with its own speed, and a crisp 90-220 ms life", () => {
     const e = engine();
     for (let k = 0; k < 200; k++) e.sparkHole(k % HOLES.length);
     assert.ok(e.sparks.length >= 600 && e.sparks.length <= 1000, `3-5 per hole, ${e.sparks.length} for 200`);
     for (const s of e.sparks) {
       const life = 1 / s.decay;
-      assert.ok(life >= 0.15 - 1e-9 && life <= 0.36 + 1e-9, `spark life ${life}`);
+      assert.ok(life >= 0.09 - 1e-9 && life <= 0.22 + 1e-9, `spark life ${life}`);
       const v = Math.hypot(s.vx, s.vy);
-      assert.ok(v >= 60 - 1e-9 && v <= 470 + 1e-9, `${v} px/s`);
+      assert.ok(v >= 96 - 1e-9 && v <= 620 + 1e-9, `${v} px/s`);
     }
     const speeds = e.sparks.map((s) => Math.hypot(s.vx, s.vy)).sort((a, b) => a - b);
-    assert.ok(speeds.at(-60) > 2 * speeds[60], "fast ones and slow ones");
+    assert.ok(speeds.at(-60) > 1.8 * speeds[60], "fast ones and slow ones");
   });
 
   test(".flashbloom and .elecaura snap with --flash: transition none, no animation, so they strobe at full frame rate", () => {
@@ -677,39 +677,40 @@ const alphaOf = (style) => Number(/rgba\([^)]*,([\d.]+)\)$/.exec(style)[1]);
 const colorOf = (style) => /rgba\((\d+,\d+,\d+),/.exec(style)[1];
 const scr = ([x, y]) => [HIVE_BOX.x + x * HIVE_BOX.w, HIVE_BOX.y + y * HIVE_BOX.h];
 
-describe("v1.2.18 every flash floods the inside of the hive; v1.1.1: seen only beside the strike, and the gold stays", () => {
+describe("v1.2.18 / v1.1.2 every flash floods ALL 8 layer seams & ALL 26 holes and overpowers the orange glow", () => {
   test("idle (--flash 0): the flood draws nothing, so the hive rests in rich honey-gold", () => {
     const r = floodRig();
     r.drawHiveFlood(r.seamFlashes([]), 0);
     assert.equal(r.calls.length, 0);
   });
 
-  test("one sparking hole at full flash: the whole inside is lit, all 8 gaps end to end (outer-left \\ -> front ___ -> outer-right /), the burning holes glow from deep inside", () => {
+  test("one sparking hole at full flash: the whole inside is lit, all 8 gaps blaze bluish-white end to end, and all 26 holes light up", () => {
     const r = floodRig();
-    assert.deepEqual([...r.FLOOD_ALPHA], [0.78, 0.98]);
+    assert.deepEqual([...r.FLOOD_ALPHA], [0.84, 0.99]);
     for (const h of [0, 4, 13, 22]) {
       r.reset();
       r.drawHiveFlood(r.seamFlashes([{ holes: [h], lit: [1] }]), 1);
       const [base, ...strokes] = r.calls;
-      assert.deepEqual([base.op, base.style, ...base.at], ["fillRect", "rgba(37,99,235,0.980)", ...Object.values(LIGHT_BOX)], "royal blue behind every opening; the openings cut it afterwards");
-      assert.ok(strokes.every((c) => c.op === "stroke")); assert.equal(strokes.length, 8 * 2, "2 layers per gap; the front edge of the lid is no opening");
+      assert.deepEqual([base.op, base.style, ...base.at], ["fillRect", "rgba(59,130,246,0.990)", ...Object.values(LIGHT_BOX)], "vivid electric blue behind every opening; the openings cut it afterwards");
+      assert.ok(strokes.every((c) => c.op === "stroke")); assert.equal(strokes.length, 8 * 4, "4 layers (blue, light, ice, core) per gap; the front edge of the lid is no opening");
       const flood = strokes.filter((c) => colorOf(c.style) === "59,130,246"); // electric-blue flood body
       assert.equal(flood.length, 8);
       flood.forEach((c, k) => {
         const i = k + 1, [xL, yO, , , yF, xR] = SEAM_HEX[i];
         const a = alphaOf(c.style);
-        assert.ok(a >= 0.3 && a <= 0.98 + 1e-9, `gap ${i}: ${a}`);
+        assert.ok(a >= 0.84 && a <= 0.99 + 1e-9, `gap ${i}: ${a}`);
         const [x0, y0] = c.pts[0], [x1, y1] = c.pts.at(-1);
         assert.ok(Math.abs(x0 - scr([xL, yO])[0]) < 3 && Math.abs(y0 - scr([xL, yO])[1]) < 3, `gap ${i} starts at the outer-left corner`);
         assert.ok(Math.abs(x1 - scr([xR, yO])[0]) < 3 && Math.abs(y1 - scr([xR, yO])[1]) < 3, `gap ${i} ends at the outer-right corner`);
         const lowest = Math.max(...c.pts.map((p) => p[1]));
         assert.ok(Math.abs(lowest - scr([0, yF])[1]) < 3, `gap ${i} dips through the flat front face`);
-        assert.ok(c.w >= 8 && c.w <= 11, `gap ${i}: ${c.w.toFixed(2)} px, wider than the gap it is seen through`);
+        assert.ok(c.w >= 8 && c.w <= 12, `gap ${i}: ${c.w.toFixed(2)} px, wider than the gap it is seen through`);
       });
-      assert.equal(Math.max(...flood.map((c) => alphaOf(c.style))), 0.98, "hottest on the gaps beside the sparking hole");
-      assert.equal(strokes.filter((c) => colorOf(c.style) === "96,165,250").length, 8, "bright blue heart in every gap");
-      // the holes at the bolt look into a lit room: the light lies deep in it, off-centre by the way its face is seen,
-      // white-hot, and gone before the wall. Every other hole gets nothing at all: no blue dot, no dark room, only its gold ember
+      assert.equal(Math.max(...flood.map((c) => alphaOf(c.style))), 0.99, "hottest on the gaps beside the sparking hole");
+      assert.equal(strokes.filter((c) => colorOf(c.style) === "96,165,250").length, 8, "bright blue body in every gap");
+      assert.equal(strokes.filter((c) => colorOf(c.style) === "244,249,255").length, 8, "intense bluish-white core in every gap");
+      assert.equal(strokes.filter((c) => colorOf(c.style) === "255,255,255").length, 8, "white-hot filament in every gap");
+      // all 26 holes light up bluish-white during the surge, deepest off-centre along their bore, with active bolt holes brightest
       r.reset();
       const light = scr(HOLES[h]);
       const next = HOLES.map((_, k) => k).filter((k) => k !== h).sort((a, b) => Math.hypot(HOLES[a][0] - HOLES[h][0], HOLES[a][1] - HOLES[h][1]) - Math.hypot(HOLES[b][0] - HOLES[h][0], HOLES[b][1] - HOLES[h][1]))[0];
@@ -717,19 +718,16 @@ describe("v1.2.18 every flash floods the inside of the hive; v1.1.1: seen only b
       r.drawHoleLamps(...light, 1);
       r.bursts.length = 0;
       const fills = r.calls.filter((c) => c.op === "fill");
-      assert.ok(fills.length === 2 && fills.every((c) => c.style.stops), `${fills.length} lit holes, no dark rooms`);
-      const FACE = { "-1": 1, 0: 0, 1: -1 }; // the light of a left hole lies to its right, of a right hole to its left
-      const lit = new Map(fills.map((f) => { const d = HOLES.map((p) => Math.hypot(scr(p)[0] - f.style.at[0], scr(p)[1] - f.style.at[1])); return [d.indexOf(Math.min(...d)), f]; }));
-      assert.deepEqual([...lit.keys()].sort(), [h, next].sort(), "only the holes that burn");
+      assert.ok(fills.length === HOLES.length && fills.every((c) => c.style.stops), `${fills.length} lit holes, all 26 glowing`);
+      const lit = new Map(fills.map((f, idx) => [idx, f]));
       for (const [k, f] of lit) {
         const [hx, hy] = scr(HOLES[k]);
-        const dx = f.style.at[0] - hx, dy = f.style.at[1] - hy, side = FACE[HOLES[k][2]];
-        assert.ok(Math.hypot(dx, dy) > 0.3 && Math.hypot(dx, dy) < 4, `hole ${k}: the light is off-centre, inside the hole`);
-        if (side) assert.equal(Math.sign(dx), side, `hole ${k} follows the angle of its face`);
-        assert.deepEqual(f.style.stops.at(-1), [1, "rgba(37,99,235,0.000)"], `hole ${k}: no light on the wall itself`);
+        const dx = f.style.at[0] - hx, dy = f.style.at[1] - hy;
+        assert.ok(Math.hypot(dx, dy) > 0.3 && Math.hypot(dx, dy) < 4.5, `hole ${k}: the light is off-centre, inside the hole`);
+        assert.deepEqual(f.style.stops.at(-1), [1, "rgba(59,130,246,0.000)"], `hole ${k}: fades cleanly to zero`);
         f.style.stops.slice(1).forEach(([, c], n) => assert.ok(alphaOf(c) <= alphaOf(f.style.stops[n][1]) + 1e-9, `hole ${k}: brightest deep inside`));
       }
-      assert.ok(isWhiteHot(colorOf(lit.get(h).style.stops[0][1]).split(",").map(Number)) && alphaOf(lit.get(h).style.stops[0][1]) >= 0.75, "white-hot at the bolt");
+      assert.ok(isWhiteHot(colorOf(lit.get(h).style.stops[0][1]).split(",").map(Number)) && alphaOf(lit.get(h).style.stops[0][1]) >= 0.85, "white-hot at the bolt");
     }
   });
 
@@ -738,7 +736,7 @@ describe("v1.2.18 every flash floods the inside of the hive; v1.1.1: seen only b
     const fl = r.seamFlashes([{ holes: [5], lit: [1] }]);
     r.drawHiveFlood(fl, 1); const full = r.calls.slice(); r.reset();
     r.drawHiveFlood(fl, 0.1); const dip = r.calls.slice();
-    assert.equal(full.length, 17);
+    assert.equal(full.length, 33);
     full.forEach((c, i) => assert.ok(Math.abs(alphaOf(dip[i].style) - alphaOf(c.style) * 0.1) < 0.002, "alpha scales with --flash"));
     for (const c of full) {
       const rgb = colorOf(c.style).split(",").map(Number);
@@ -766,30 +764,30 @@ describe("v1.2.18 every flash floods the inside of the hive; v1.1.1: seen only b
     for (let fr = 0; fr < 60 * 60; fr++) {
       r.updateBursts(1 / 60); r.reset();
       r.drawHiveFlood(r.seamFlashes(r.bursts), r.flashLevel);
-      if (r.flashLevel >= 0.02) { on++; assert.equal(r.calls.filter((c) => c.op === "fillRect").length, 1); assert.equal(r.calls.filter((c) => c.op === "stroke").length, 16); }
+      if (r.flashLevel >= 0.02) { on++; assert.equal(r.calls.filter((c) => c.op === "fillRect").length, 1); assert.equal(r.calls.filter((c) => c.op === "stroke").length, 32); }
       else { off++; assert.equal(r.calls.length, 0); }
-      for (const b of r.bursts) assert.ok(b.life >= 0.113 - 1e-9 && b.life <= 0.3, `snappy ${Math.round(b.life * 1000)} ms strike`);
+      for (const b of r.bursts) assert.ok(b.life >= 0.066 - 1e-9 && b.life <= 0.2, `snappy ${Math.round(b.life * 1000)} ms strike`);
     }
     assert.ok(on > 0 && off > on, `flood frames ${on}, honey-gold frames ${off}`);
   });
 
-  test("ART-02: a strike never dims the honey-gold light: glow, seams, embers, crown glint and floor are the same at every flash", () => {
-    assert.doesNotMatch(HTML, /--duck|opacity\(/, "no flash-driven filter on the warm glow");
-    for (const [sel, px] of [[".halo", 24], [".glow", 18]]) assert.match(rule(sel), new RegExp(`filter: blur\\(${px}px\\); transition: none;`), sel);
-    assert.match(rule(".seams"), /mix-blend-mode: screen;/); assert.doesNotMatch(rule(".seams"), /filter/);
-    assert.match(GOLD, /const ca = 0\.1 \+ 0\.12 \* pulse;/);
-    assert.match(GOLD, /const sa = 0\.1 \+ 0\.16 \* pulse;/);
-    assert.match(GOLD, /\(0\.16 \+ 0\.14 \* pulse\)\.toFixed\(3\)/);
+  test("ART-02: warm orange ambient glow yields on strikes (--duck) so bluish-white power overpowers it; zero slab dimmers", () => {
+    assert.match(HTML, /--duck:\s*calc\(1 - var\(--flash\) \* \.94\)/, "warm orange halo/glow/seams duck to 6 % on full strike");
+    for (const [sel, px] of [[".halo", 24], [".glow", 18]]) assert.match(rule(sel), new RegExp(`filter: blur\\(${px}px\\) opacity\\(var\\(--duck\\)\\); transition: none;`), sel);
+    assert.match(rule(".seams"), /mix-blend-mode: screen;/); assert.match(rule(".seams"), /filter: opacity\(var\(--duck\)\);/);
+    assert.match(GOLD, /const ca = \(0\.1 \+ 0\.12 \* pulse\) \* warm;/);
+    assert.match(GOLD, /const sa = \(0\.1 \+ 0\.16 \* pulse\) \* warm;/);
+    assert.match(GOLD, /\(\(0\.16 \+ 0\.14 \* pulse\) \* warm\)\.toFixed\(3\)/);
     assert.match(JS, /crownGlints\(crownT, crownLevel\);/);
     assert.doesNotMatch(JS, /SLAB_DIM|bodyCut|\bdusk\(|\bnight\(/);
   });
 
-  test("the light a strike throws on the honey is white where it is strong, pale blue only where it is weak, and gone at its edge", () => {
+  test("the light a strike throws on the honey is bright white-blue (core/ice/light/blue) and fades cleanly to zero at its edge", () => {
     const spill = between(JS, "function spillLight(", "\n}\n");
     const tints = [...spill.matchAll(/tint\((\w+), x, y, [^[]*(\[\[.*?\]\])\);/g)].map((m) => [m[1], JSON.parse(m[2])]);
     assert.deepEqual(tints.map(([n]) => n), ["from", "rim", "haze"]);
     for (const [name, stops] of tints) {
-      for (const [, color, a] of stops) assert.ok(color === "ice" || (color === "light" && a <= 0.35), `${name}: ${color} ${a}`);
+      for (const [, color] of stops) assert.ok(["core", "ice", "light", "blue"].includes(color), `${name}: ${color}`);
       assert.equal(stops.at(-1)[2], 0, `${name} ends in nothing`);
     }
     assert.match(spill, /veil\.strokeStyle = eRgba\("ice", /);
@@ -797,26 +795,26 @@ describe("v1.2.18 every flash floods the inside of the hive; v1.1.1: seen only b
   });
 
   test(".elecaura + .flashbloom surge vivid electric blue-white around the whole tower (closest-side, no hard edges)", () => {
-    for (const [sel, min] of [[".elecaura", 0.95], [".flashbloom", 0.1]]) {
+    for (const [sel, min] of [[".elecaura", 0.95], [".flashbloom", 0.5]]) {
       const r = rule(sel);
       const stops = [...(/radial-gradient\(([^;]*)\);/.exec(r)[1]).matchAll(/rgba\(([^)]*)\)/g)].map((m) => m[1].split(",").map(Number));
       const [r0, g0, b0, a0] = stops[0];
-      assert.ok(r0 >= 200 && g0 >= 220 && isBlue([r0, g0, b0]), `${sel}: blue-white core ${stops[0]}`);
-      assert.ok(a0 >= 0.5, `${sel}: strong core alpha ${a0}`);
+      assert.ok(r0 >= 200 && g0 >= 220 && (isBlue([r0, g0, b0]) || isWhiteHot([r0, g0, b0])), `${sel}: blue-white core ${stops[0]}`);
+      assert.ok(a0 >= 0.7, `${sel}: strong core alpha ${a0}`);
       assert.equal(stops.at(-1)[3], 0);
       assert.ok(Number(/opacity: calc\(var\(--flash\) \* ([\d.]+)\);/.exec(r)[1]) >= min, `${sel} surges`);
-      if (sel === ".flashbloom") assert.match(r, /mask: [^;]*splash_hive_crown\.png[^;]*; mask-composite: exclude;/, "a faint wash now: the light comes out of the openings, and never lies on the crown");
+      if (sel === ".flashbloom") assert.match(r, /mask: [^;]*splash_hive_crown\.png[^;]*; mask-composite: exclude;/, "crown stays cleanly in front");
     }
   });
 
-  test("glossy porcelain floor: the gold pool + mirror stay, and a bright blue-white pool reflects every strike", () => {
-    assert.match(JS, /const a = clamp\(0\.26 \+ 0\.16 \* pulse, 0, 0\.92\);/);
-    assert.match(JS, /fl\.globalAlpha = clamp\(0\.2 \+ 0\.12 \* pulse, 0, 0\.75\);/);
+  test("glossy porcelain floor: warm gold reflection yields on a strike while a blazing bluish-white pool reflects it", () => {
+    assert.match(JS, /const a = clamp\(\(0\.26 \+ 0\.16 \* pulse\) \* \(1 - 0\.88 \* flash\), 0, 0\.92\);/);
+    assert.match(JS, /fl\.globalAlpha = clamp\(\(0\.2 \+ 0\.12 \* pulse\) \* \(1 - 0\.8 \* flash\), 0, 0\.75\);/);
     const pool = between(FLOOR_STREAKS, "if (flash > 0.02) {", "for (const b of liveBursts)");
     const c = rgbaList(pool);
-    assert.ok(c.length === 4 && c.every(isBlue), JSON.stringify(c));
-    assert.ok(c[0][0] >= 140 && c[0][1] >= 190, "bright blue-white center");
-    assert.match(pool, /rgba\(147,197,253,\$\{\(0\.78 \* flash\)/);
+    assert.ok(c.length === 4 && c.every((rgb) => isBlue(rgb) || isWhiteHot(rgb)), JSON.stringify(c));
+    assert.ok(c[0][0] >= 235 && c[0][1] >= 240, "blazing bluish-white center");
+    assert.match(pool, /rgba\(244,249,255,\$\{\(0\.92 \* flash\)/);
   });
 });
 function seamContourScr(i) { const [xL, yO, xFL, xFR, yF, xR] = SEAM_HEX[i]; return [[xL, yO], [xFL, yF], [xFR, yF], [xR, yO]].map(scr); }

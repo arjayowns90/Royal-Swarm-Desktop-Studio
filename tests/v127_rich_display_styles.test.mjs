@@ -850,16 +850,16 @@ describe("v1.2.7 dynamic splash page (web/splash.html + web/splash.js)", () => {
   test("internal electric flashes shine out through the drilled holes (v1.2.18: royal-blue Tesla flares, arcs + sparks on the normal-blended #elec-canvas)", () => {
     assert.match(html, /<canvas id="fx-canvas"><\/canvas>/); assert.match(html, /#fx-canvas \{ mix-blend-mode: screen; \}/); assert.match(html, /<canvas id="elec-canvas"><\/canvas>/);
     for (const re of [/function fireBurst\(/, /function updateBursts\(/, /const sparks = \[\]/, /function jagged\(/, /rgba\(255,248,216,/, /core: "255,255,255"/, /const el = elecCanvas\.getContext\("2d"\)/, /b\.arcs\.push\(makeBolt\(/, /stage\.style\.setProperty\("--flash"/]) assert.match(js, re);
-    // v1.2.18: rapid-fire flurries (2-3 strikes 0.1-0.22 s apart, then a 0.5-1.1 s breath); reduced motion stays calm
+    // High-energy rapid-fire flurries (2-3 strikes 0.055-0.13 s apart, then a 0.35-0.78 s breath); reduced motion stays calm
     assert.match(js, /if \(REDUCED\) nextBurst = rand\(1\.6, 3\.2\);/, "reduced motion: a calm burst every 1.6-3.2 s");
-    assert.match(js, /const FLURRY_GAP = \[0\.1, 0\.22\];/); assert.match(js, /const BREATH = \[0\.5, 1\.1\];/);
+    assert.match(js, /const FLURRY_GAP = \[0\.055, 0\.13\];/); assert.match(js, /const BREATH = \[0\.35, 0\.78\];/);
     assert.match(js, /nextBurst = flurryLeft > 0 \? rand\(\.\.\.FLURRY_GAP\) : [^;]*rand\(\.\.\.BREATH\);/, "bursts keep firing in snappy flurries");
   });
   test("animated dripping honey: drops form, swell, stretch strands, and fall onto pools with ripple rings", () => {
     for (const re of [/const HONEY_G = \d+;/, /function drawDrop\(/, /phase === "form"/, /phase === "fall"/, /d\.thread/, /ripples\.push\(/, /ctx\.ellipse\(px, py, rr, rr \* 0\.36/, /rgba\(255,255,255,\.92\)/]) assert.match(js, re);
   });
   test("live specular golden floor-tile reflection clipped to the irregular tile floor, breathing with the pulse and flaring with every burst", () => {
-    for (const re of [/function buildFloorMask\(/, /function buildReflection\(/, /function drawFloorReflection\(sec, pulse, flash, liveBursts\)/, /fl\.globalCompositeOperation = "destination-in";\s*fl\.drawImage\(floorMask/, /clamp\(0\.26 \+ 0\.16 \* pulse, 0, 0\.92\)/, /tile-highlight glints/, /drawFloorReflection\(sec, pulse, flashLevel, bursts\)/]) assert.match(js, re);
+    for (const re of [/function buildFloorMask\(/, /function buildReflection\(/, /function drawFloorReflection\(sec, pulse, flash, liveBursts\)/, /fl\.globalCompositeOperation = "destination-in";\s*fl\.drawImage\(floorMask/, /clamp\(\(0\.26 \+ 0\.16 \* pulse\) \* \(1 - 0\.88 \* flash\), 0, 0\.92\)/, /tile-highlight glints/, /drawFloorReflection\(sec, pulse, flashLevel, bursts\)/]) assert.match(js, re);
   });
   test("fast pixel bees on / off every edge with subtle trails + close camera flybys", () => {
     assert.match(js, /this\.dur = clamp\(len \/ \(rand\(180, 360\) \* travelScale\(\)\)/); /* v1.2.17: scaled to the full-monitor splash */ assert.match(js, /class Zoomer/); assert.match(js, /const maxLen = 38 \+ 20 \* b\.depth/);
