@@ -61,7 +61,7 @@ describe("instant commands", () => {
   test("\"open <address>\" is a link at once, exactly as it was typed; a task around a good link is left to the AI", () => {
     for (const [s, url] of [["open https://example.com", "https://example.com"], ["Go to HTTPS://Example.com/Some/Path?Q=A", "HTTPS://Example.com/Some/Path?Q=A"], ["please open https://example.com/a.", "https://example.com/a"], ["Can you open https://example.com please?", "https://example.com"], ['open "https://example.com/x"', "https://example.com/x"], [`open https://example.com/${"a".repeat(400)}`, `https://example.com/${"a".repeat(400)}`],
       ["open javascript:alert(1)", "javascript:alert(1)"], ["open http://127.0.0.1/", "http://127.0.0.1/"], ["open //example.com", "//example.com"], ["go to localhost:4789", "localhost:4789"], ["open 192.168.1.1", "192.168.1.1"], ["open file:///C:/x", "file:///C:/x"]]) assert.deepEqual(act(s), { type: "open_url", url }, s);
-    for (const s of ["open https://example.com and click the first link", "open the settings", "open notepad", "go to the next page", "open D:\\Games", "open", "should I open https://example.com?"]) assert.equal(D.instantMatch(s), null, s);
+    for (const s of ["open https://example.com and click the first link", "open the settings", "open notepad", "go to the next page", "open C:\\Games", "open", "should I open https://example.com?"]) assert.equal(D.instantMatch(s), null, s);
     assert.deepEqual(act("go to tab 3"), { type: "press", combo: "ctrl+3" }); assert.deepEqual(act("go back"), { type: "press", combo: "alt+left" });
   });
   test("questions and free text are left to the AI, and a match costs well under a millisecond", () => {

@@ -243,7 +243,7 @@ const POLITE = "(?:(?:please|hey royal sky,?|royal sky,?|can you|could you) )+";
 /** "open" or "go to" and something that looks like an address: a scheme (a single letter is a drive, not a scheme), "//", this PC, or an IP address. */
 const LINK_RE = new RegExp(`^(?:${POLITE})?(?:open|go to) ["'\`<]?((?:[a-z][a-z0-9+.-]+:|//|localhost(?=[/\\s]|$)|\\d{1,3}(?:\\.\\d{1,3}){3}(?=[:/\\s]|$)|\\[[0-9a-f:.]+\\])\\S*)(\\s[\\s\\S]*)?$`, "i");
 /**
- * "open https://example.com" -> { url, alone }, else null. The address stays exactly as it was typed, also an unsafe one:
+ * "open <address>" -> { url, alone }, else null. The address stays exactly as it was typed, also an unsafe one:
  * whether it may open is decided by royal_sky_safety.mjs. `alone` = false: more words follow, so it is a task around a link.
  */
 export function linkRequest(text) {

@@ -112,12 +112,14 @@ compatible tools and does not imply endorsement.
 
 ## 7. SkyStrike: the model for Royal-Sky
 
-Royal-Sky (new in v1.1.0) is inspired by [`Gerbzz/SkyStrike`](https://github.com/Gerbzz/SkyStrike) v0.3.0 and follows
-several of its designs: the one-command-per-line language, the instant commands, the numbered controls, the comparison
-of a 240 x 108 pixel area before a click, the blackout of password fields before encoding, the double-Esc stop, input in
-batches of 32 characters, and workflows with fields. Royal-Swarm's code was written for this app in its own structure
-(a Node.js server, a Tauri shell and a web page). No logo, icon, picture, sound or speech model of SkyStrike or
-ProWebDevSolutions is included, and there is no connection to them or endorsement by them.
+Built directly on [Gerbzz/SkyStrike](https://github.com/Gerbzz/SkyStrike) (MIT) — Royal-Sky is based directly on Gerbzz's work, adapted with minor tweaks and integrated into RSDS.
+
+Royal-Sky (new in v1.1.0) follows several designs of SkyStrike v0.3.0: the one-command-per-line language, the instant
+commands, the numbered controls, the comparison of a 240 x 108 pixel area before a click, the blackout of password
+fields before encoding, the double-Esc stop, input in batches of 32 characters, and workflows with fields. Royal-Swarm's
+code was written for this app in its own structure (a Node.js server, a Tauri shell and a web page). No logo, icon,
+picture, sound or speech model of SkyStrike or ProWebDevSolutions is included, and there is no connection to them or
+endorsement by them.
 
 SkyStrike is under the MIT License:
 
