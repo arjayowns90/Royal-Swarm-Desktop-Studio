@@ -36,14 +36,17 @@ RSDS is the clean third-generation relaunch of the original multi-CLI studio eng
   3 or 5 rounds with the models you pick. HC and QRC end with **Shared-Plan Co-Editing**: every seat signs the same text.
 - **Parallel Check and Live QA.** Several models check one frozen commit at the same time, a hidden browser tests the
   running app, and their findings become one list. A fix starts only when you ask for it.
-- **Real activity monitoring.** Every 10 minutes the app looks at what a bee really did: files, commands, tests and
-  pictures. A working bee goes on for hours; one that only talks or polls is ended with the true reason.
+- **Real activity monitoring.** The app looks at what a run really did: worker bees every 10 minutes (files, commands,
+  tests and pictures), Queen Bee, Leads and councils every 2 minutes (new thinking counts too). There is no arbitrary
+  default time limit: real work goes on for hours, and a run that is stuck is ended with the true reason.
 - **Smart Routing commands.** `/review`, `/research`, `/image` and `/chart` pick a model that can do that job. Ordinary
   words never start anything.
 - **Usage-aware protocols.** Weekly and 5-hour bars track each plan against its pace. Set a model to Burn, Normal or
   Save, and switch all work between Full Tilt, Normal, Wind Down and End Now, by hand or on a timer.
 
 ### Royal-Sky: your other Windows programs, by voice or typing
+
+Built directly on [Gerbzz/SkyStrike](https://github.com/Gerbzz/SkyStrike) (MIT) — Royal-Sky is based directly on Gerbzz's work, adapted with minor tweaks and integrated into RSDS.
 
 - **Say it, check it, approve it.** Royal-Sky clicks, types, scrolls and opens web pages for you. Short commands such as
   "scroll down" or "click 11" need no AI; a free sentence becomes a list of steps from an AI you are signed in to.

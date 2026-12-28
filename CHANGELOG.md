@@ -27,6 +27,27 @@ All notable changes to Royal-Swarm Desktop Studio (RSDS). Build files are on the
 
 - **Small headings are pills:** the headings in Live Usage, Model Controls and Bees, and Imported Chats on the left, now stay readable on any background picture.
 
+**Faster turns and less context bloat**
+
+- **Small edits get small checks:** a routine edit runs the checks of what it changed, with at most 4 full-window proof shots, and only when the task asks for visual proof.
+- **Simple tasks stay simple:** test files and docs no longer make a task count as hard, and bees on other tools are no longer told about skills that only work in Antigravity.
+- **Queen Bee reads big files in parts:** raw chat transcripts of the command-line tools stay out of her session. If one gets in all the same, the next turn starts a fresh session.
+- **A full session is replaced cleanly:** a Queen session that grew too big is not resumed again. The new one starts from your chat, with a short recap of what the old one knew: her notes, the files she read and what her bees reported. Your messages are never touched.
+- **Compact now works at once:** the context meter drops right away, also when there is nothing left to shorten in the chat itself.
+
+**No arbitrary time limits on Queen Bee, Leads or councils**
+
+- **Work decides, not a clock:** the default time limits are gone. Every 2 minutes the app checks for new reads, results, answer text or thinking, also when the model hides its thinking.
+- **Loops still end:** 5 checks that find only repeated steps or text, with no new work between them, stop the run. So does an hour of nothing but status messages. The limit for a run that goes silent stays.
+- **No wrong guesses:** when the app cannot measure whether a silent run is still busy, it waits one more time instead of calling it idle.
+- **Your saved setting:** a Queen and Lead limit of 900 seconds, the old default, is switched to 0 (off) once. Any other number stays, and so does 900 if you pick it again.
+
+**Upgraded splash screen**
+
+- **Cleaner picture:** the back fold of the crimson carpet is repaired and runs to a clean point, and the names on the tiles are tucked under it.
+- **The gold stays:** the warm honey-gold glow keeps its strength under every lightning strike. A strike only adds light.
+- **Deeper holes, new lightning:** holes that light up show deep, shaded walls. Thin bolts jump from hole to hole and around the crown to its tips, and never cross the gold band or the rubies.
+
 ## v1.1.0
 
 **Royal-Sky: control your other Windows programs by voice or typing, one approved step at a time**
@@ -53,15 +74,14 @@ All notable changes to Royal-Swarm Desktop Studio (RSDS). Build files are on the
 
 **Under the hood**
 - Four new design rules (SKY-01 to SKY-04), each with an automatic check. The marks are drawn inside the app window: there is no second window over your screen.
-- Inspired by SkyStrike (MIT) and the projects it builds on. See THIRD_PARTY_LICENSES.md, section 7.
+- Built directly on Gerbzz/SkyStrike (MIT) — Royal-Sky is based directly on Gerbzz's work, adapted with minor tweaks and integrated into RSDS. See THIRD_PARTY_LICENSES.md, section 7.
 
 ## v1.0.0
 
 **First release of Royal-Swarm Desktop Studio: the clean third-generation relaunch of the original multi-CLI studio engine**
 
-**New name, new license**
+**New name**
 - **Royal-Swarm Desktop Studio (RSDS):** new name, new splash picture with the regal crown and the crimson carpet, and a new home on GitHub.
-- **Free software:** the app is now under the GNU General Public License v3 (GPL-3.0-only).
 - **Your data comes along:** the first start copies chats, settings, keys, attachments, notes, Browser sign-ins and the newest backups from Hivemind Desktop. The copy happens once. From the old folder, only files whose copy was checked one by one are removed, and only after the copied database passed its full check. Everything that was not copied stays there: bee worktrees, older backups, AI models. A file that was locked is copied at the next start. If anything is in doubt, the old folder stays exactly as it was.
 - **Replaces Hivemind Desktop by itself:** the setup closes the old app, removes it with its shortcuts, keeps your Start with Windows choice, and opens the new app after a silent update.
 - **Light on the crown:** on the start screen a soft champagne glint wanders over the crown and its rubies. It is off with reduced motion.
