@@ -72,12 +72,12 @@ describe("rounds and turns", () => {
     }
     assert.deepEqual([1, 3, 5].map((r) => councilTurns(r, 4)), [4, 16, 24]);
   });
-  test("each council sends its own efforts and time limit", async () => {
+  test("each council sends its own efforts and silence limit, and no fixed time", async () => {
     for (const [kind, efforts, minutes] of [["fac", ["medium", "medium", "medium", "medium"], 15], ["hc", ["high", "high", "high", "high"], 30], ["qrc", ["max", "max", "max", "xhigh"], 60]]) {
       const h = council();
       await h.run({ kind, userConfirmed: true });
       assert.deepEqual(h.of("1").map((c) => c.effort), efforts, kind);
-      assert.ok(h.calls.every((c) => c.limits.maxRunMs === minutes * 60_000 && c.limits.stallMs === minutes * 60_000), kind);
+      assert.ok(h.calls.every((c) => c.limits.stallMs === minutes * 60_000 && !("maxRunMs" in c.limits)), kind);
     }
   });
   test("FAC: the Queen combines the answers, and the text says that nobody signed it", async () => {
@@ -329,7 +329,7 @@ describe("the council service", () => {
   test("each seat runs its own model, effort and limits, read-only, with a strict effort", async () => {
     const h = service(); const r = await h.done({ kind: "hc" }); assert.equal(r.status, "done"); assert.equal(h.calls.length, 16);
     assert.deepEqual(h.calls.slice(0, 4).map((c) => [c.provider.id, c.model, c.effort]), [["codex", "gpt-6.3-astra", "high"], ["fable", "claude-fable-5-2", "high"], ["claude", "claude-opus-5-6", "high"], ["gemini", "gemini-4-neon", "high"]]);
-    assert.ok(h.calls.every((c) => c.readOnly && c.strictEffort && c.role === "council" && c.limits.maxRunMs === 1_800_000));
+    assert.ok(h.calls.every((c) => c.readOnly && c.strictEffort && c.role === "council" && c.limits.stallMs === 1_800_000 && c.limits.maxRunMs === undefined));
     const live = h.events.filter((e) => e.type === "council_update"); assert.ok(live.length > 16); assert.ok(live.every((e) => e.run.result.rounds.every((x) => x.outputs.every((o) => !("text" in o)))), "answers are not pushed over and over");
   });
   test("a code check always carries the whole frozen change, and the job's builder sits out", async () => {
@@ -353,9 +353,9 @@ describe("the council service", () => {
     for (const [f, why] of [["../x", /not found|not a file/], [".env", /passwords or keys/], ["pic.png", /not a text file/], ["none.md", /not found/]]) assert.throws(() => chosenFiles(dir, [f]), why);
   });
   test("a seat that times out or runs dry keeps its text; the reason is plain", async () => {
-    const h = service({ answer: (o) => (o.provider.id === "fable" ? { ok: false, timedOut: true, stallKind: "deadline", text: "so far", error: "timed out" } : o.provider.id === "gemini" ? { ok: false, text: "", rateLimits: [{ status: "rejected" }], error: "429" } : { ok: true, text: "fine" }) });
+    const h = service({ answer: (o) => (o.provider.id === "fable" ? { ok: false, timedOut: true, stallKind: "no_progress", text: "so far", error: "stalled: going in circles for 10m (15 repeated steps with the same result)" } : o.provider.id === "gemini" ? { ok: false, text: "", rateLimits: [{ status: "rejected" }], error: "429" } : { ok: true, text: "fine" }) });
     const r = await h.done({ kind: "fac" }); const by = Object.fromEntries(r.result.rounds[0].outputs.map((o) => [o.seat, o]));
-    assert.deepEqual([by.fable.status, by.fable.text, by.neon.status], ["partial", "so far", "failed"]); assert.match(by.fable.error, /15 minutes/); assert.match(by.neon.error, /out of quota/); assert.equal(r.status, "needs_user_decision");
+    assert.deepEqual([by.fable.status, by.fable.text, by.neon.status], ["partial", "so far", "failed"]); assert.match(by.fable.error, /going in circles for 10m/); assert.doesNotMatch(by.fable.error, /minutes/); assert.match(by.neon.error, /out of quota/); assert.equal(r.status, "needs_user_decision");
   });
 });
 
@@ -419,7 +419,7 @@ describe("the screens", () => {
     const labels = (rounds, o = {}) => councilProgress({ status: "running", result: { steps: roundPlan(rounds), rounds: [], ...o } }).map((s) => s.label);
     assert.deepEqual(labels(1), ["Round 1", "Queen Bee"]); assert.deepEqual(labels(3), ["Round 1", "Round 2", "Round 3, Pass A", "Round 3, Pass B"]); assert.equal(labels(5).length, 6); assert.equal(labels(5).at(-1), "Round 5, Pass B");
     const html = councilRunHtml({ id: "r", topic: XSS, status: "running", result: { kind: "hc", stage: "code_check", roundsTotal: 3, turns: 12, turnsUsed: 5, steps: roundPlan(3), rounds: [{ round: "1", outputs: [] }, { round: "2", outputs: [{ seat: "a", status: "running" }] }], seats: [{ id: "a", label: "A" }, { id: "b", label: "B" }], excluded: [{ id: "c", label: "C", reason: "built this code", builder: true }], seatStates: { a: { status: "running" }, b: { status: "timed_out", error: "late" } } } });
-    assert.match(html, /turn 5 of 12/); assert.match(html, /class="active" data-round="2"/); assert.match(html, /data-seat-state="running">A · Working/); assert.match(html, /data-seat-state="timed_out" data-tip="late">B · Timed out/); assert.match(html, /C · Sits out \(built this\)/); assert.match(html, /data-council-stop/); assert.doesNotMatch(html, /<img/);
+    assert.match(html, /turn 5 of 12/); assert.match(html, /class="active" data-round="2"/); assert.match(html, /data-seat-state="running">A · Working/); assert.match(html, /data-seat-state="timed_out" data-tip="late">B · Stopped early/); assert.match(html, /C · Sits out \(built this\)/); assert.match(html, /data-council-stop/); assert.doesNotMatch(html, /<img/);
   });
   test("an objection stands beside the answer; a split needs a pick first; a decision is shown afterwards", async () => {
     const h = council({ B: (s) => (s === "opus" ? patchB({}, { status: "DISSENT", reason: "no rollback" }) : patchB()) }); const r = await h.run(); const run = h.engine.getRun(r.runId);

@@ -39,6 +39,8 @@ const topFn = (src, name) => {
   return close < 0 ? "" : blockAfter(src, close);
 };
 const mod = (ctx, rel) => import(pathToFileURL(path.join(ctx.root, rel)).href);
+/** The module as the scanned text has it, so a mutated copy is judged by what it does. Only for a file that imports nothing but node: modules. */
+const modText = (ctx, rel) => import(`data:text/javascript;base64,${Buffer.from(ctx.text(rel) || "", "utf8").toString("base64")}`);
 
 export async function run(ctx) {
   const out = [];
@@ -349,7 +351,7 @@ export async function run(ctx) {
   const runners = stripJsComments(ctx.text(RUN) || ""); const store = stripJsComments(ctx.text(STORE) || "");
   const safetyOf = (src) => between(src, "export const DEFAULT_SAFETY = Object.freeze({", "});").replace(/\s+/g, "");
   for (const [rel, src] of [[RUN, runners], [STORE, store]]) {
-    must(/\bqueenMaxSec:[1-9]\d+/.test(safetyOf(src)), `${rel}: DEFAULT_SAFETY must have queenMaxSec, on by default`);
+    must(/\bqueenMaxSec:0,/.test(safetyOf(src)), `${rel}: DEFAULT_SAFETY must have queenMaxSec: 0: a fixed time never ends a Queen or Lead that thinks, the 2-minute check does`);
     must(/\bworkerMaxSec:0,/.test(safetyOf(src)), `${rel}: DEFAULT_SAFETY must have workerMaxSec: 0: a fixed time never ends a bee that works, the activity check does`);
   }
   must(safetyOf(runners) === safetyOf(store), `${RUN} and ${STORE}: the two DEFAULT_SAFETY copies must be identical`);
@@ -399,6 +401,35 @@ export async function run(ctx) {
   must(!/hung/.test(/export const deadlineError = [^\n]*/.exec(watch)?.[0] || "hung"), `${WATCH}: a time limit must not be reported as a hang`);
   must(/activityCheckMs: activityCheckMsFor\(role\), onActivityCheck: noteCheck,/.test(methodBody(code, "runProvider")), `${ORCH}: runProvider() must check worker bees and show each check`);
   must(/if \(savedSettings\.workerLimitV2122 !== true\) \{\s*if \(saved && this\.state\.settings\.safety\.workerMaxSec === 1800\)/.test(store) && /\n {4}this\.state\.settings\.workerLimitV2122 = true;/.test(store) && /\|\| workerLimitMoved \|\|/.test(store), `${STORE}: only the old 1800 s default is switched off, once`);
+  // v1.1.1: Queen, Lead, council and read-only reviewers are judged by their thinking, never by a clock
+  must(/if \(role === "direct"\) return 0;\s*if \(role === "council"\) return 0;/.test(watch), `${WATCH}: a council has no run ceiling, so the Queen's limit never ends a seat`);
+  must(/if \(savedSettings\.queenLimitV111 !== true\) \{\s*if \(saved && this\.state\.settings\.safety\.queenMaxSec === 900\)/.test(store) && /\n {4}this\.state\.settings\.queenLimitV111 = true;/.test(store) && /\|\| queenLimitMoved \|\|/.test(store), `${STORE}: only the old 900 s default is switched off, once`);
+  const probeFn = between(runners, "export async function sampleProcessTreeActivity(", "\n}\n"); const provRun = methodBody(code, "runProvider");
+  must(/if \(-not \$a\) \{ Write-Output 'UNKNOWN'; exit 0 \}/.test(probeFn) && /if \(-not \$b\) \{ Write-Output 'UNKNOWN'; exit 0 \}/.test(probeFn), `${RUN}: a process query that failed must print UNKNOWN, never IDLE`);
+  must(/if \(res\?\.ok === false\) return null;/.test(probeFn) && /\? false : null;/.test(probeFn) && /catch \{\s*return null;/.test(probeFn) && /const unknown = busy === null;\s*const again = unknown && stallUnknown;\s*stallUnknown = unknown;\s*if \(busy \|\| \(unknown && !again\)\)/.test(spawnFn) && spawnFn.includes("; process activity could not be measured"), `${RUN}: a failed measurement is not an idle process: one more window, then the end with that reason`);
+  must(/if \(resetExtensions\) \{ stallExtensions = 0; stallUnknown = false; \}/.test(spawnFn) && (spawnFn.match(/activity\?\.noteOutput\(\);/g) || []).length === 2, `${RUN}: every output starts the silence over and is reported to the activity tracker`);
+  must(/createActivityTracker\(\{ thinker: activityThinker \}\)/.test(localFn) && /onActivityCheck, watchTickMs, activityThinker \}\)/.test(startFn), `${RUN}: a local Queen or council seat must be judged as a thinker too`);
+  must(/createActivityTracker\(\{ thinker: activityThinker \}\)/.test(startFn) && /\bactivityThinker = false\b/.test(startFn) && /checkActivity, maxStallExtensions, lastTool:/.test(startFn), `${RUN}: startRun() must pass on the thinker mode (off unless asked for) and the limit of silence windows`);
+  must(/thinks && readOnly === true\s*\? \{ activityThinker: true, activityCheckMs: activityCheckMsFor\(role, readOnly\), maxStallExtensions: thinkerStallExtensions\(stallTimeoutMs\) \}\s*: thinks \? \{ activityCheckMs: ACTIVITY_CHECK_SEC \* 1000 \}/.test(provRun) && /onActivityCheck: noteCheck, \.\.\.thinkerLimits, \.\.\.councilPoll,/.test(provRun) && /role === "council" && limits\?\.stallMs > 0 \? \{ pollStallMs: limits\.stallMs \}/.test(provRun), `${ORCH}: only a read-only Queen, Lead, council seat or reviewer is judged as a thinker, with at most 60 silent minutes`);
+  try {
+    const W = await modText(ctx, WATCH); let n = 0;
+    const tokens = () => ({ type: "system", subtype: "thinking_tokens", estimated_tokens: 50, estimated_tokens_delta: 50, uuid: `u${++n}` });
+    const read = () => { const id = `r${++n}`; return [{ type: "assistant", message: { content: [{ type: "tool_use", id, name: "Read", input: { file_path: "a.js" } }] } }, { type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "same" }] } }]; };
+    /** The verdict of each look; looks = what arrives before it. */
+    const play = (looks, o = { thinker: true }, before = []) => { const t = W.createActivityTracker(o); for (const e of before) t.observe(e); const m = W.createActivityMonitor({ tracker: t }); return looks.map((evs, i) => { for (const e of evs) t.observe(e); return m.check({ elapsedMs: (i + 1) * 120_000 }).verdict; }); };
+    const all = (list, v) => list.every((x) => x === v); const times = (k, fn) => Array.from({ length: k }, fn); const ping = () => [{ type: "system", subtype: "hook_started" }]; const loop = () => [...read(), ...read(), ...read(), tokens()];
+    const replay = tokens();
+    must(all(play(times(40, () => [tokens()])), "active") && play([[replay], [replay]])[1] === "waiting", `${WATCH}: growing thinking tokens are work, each event once (Fable shows nothing else while it thinks)`);
+    const plain = W.createActivityTracker(); plain.observe(tokens()); plain.observe({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "words\n" } } });
+    must(plain.thinker === false && plain.snapshot().softEvents === 0 && play([[tokens()], [tokens()]], {}).join() === "quiet,stalled", `${WATCH}: thinking alone is no work for a bee that edits files`);
+    const spun = play(times(5, loop), undefined, read());
+    must(spun[0] === "repeating", `${WATCH}: three repeated tool steps outrank new thinking`);
+    must(spun.join() === "repeating,repeating,repeating,repeating,stalled", `${WATCH}: five looks in circles end a thinker, not one fewer or more`);
+    must(all(play(times(40, () => [])), "waiting") && play([loop(), [], loop(), [], loop(), [], loop(), [], []], undefined, read()).at(-1) === "waiting", `${WATCH}: a silent look is waiting, never one more step in circles`);
+    const noisy = play(times(30, ping)); must(all(noisy.slice(0, 29), "waiting") && noisy[29] === "stalled", `${WATCH}: 60 minutes of output without any work end a thinker`);
+    must([15, 30, 60].map((min) => W.thinkerStallExtensions(min * 60_000)).join() === "3,1,0", `${WATCH}: a silent thinker gets 60 minutes in total, whatever its limit`);
+    must(["queen", "lead", "council"].every((r) => W.activityCheckMsFor(r) === 120_000) && W.activityCheckMsFor("reviewer", true) === 120_000 && W.activityCheckMsFor("reviewer") === 600_000 && W.activityCheckMsFor("worker", true) === 600_000 && W.activityCheckMsFor("direct") === 0, `${WATCH}: thinkers are looked at every 2 minutes, worker bees every 10, Direct chat never`);
+  } catch (e) { must(false, `${WATCH}: thinker self-test failed: ${e?.message || e}`); }
   must(/\bmanage_task\b/.test(watch) && /if \(d > 0 && d <= sleepGapMs\) awake \+= d;/.test(watch), `${WATCH}: must know agy's manage_task polls and never count sleep as run time`);
   out.push(verdict("workers:run-watchdogs", wd));
 
@@ -556,11 +587,16 @@ export async function run(ctx) {
   fits(/const fit = evidenceFit\(/.test(runC) && runC.indexOf("const fit = evidenceFit(") < runC.indexOf("await round("), `${CO}: evidence that does not fit is refused before any quota is spent`);
   fits(prompts.length > 500 && !/(?<!runId)\.slice\(|\bclip\(|substring\(|oneLine\([^)]*text/.test(prompts), `${CO}: a prompt never holds a shortened report`);
   fits(/if \(!signal\?\.aborted\) persist\(\);\s*\}\)\);/.test(runC) && /history\.push\(entry\);[^]*?persist\(\);\s*await Promise\.all/.test(runC), `${CO}: every answer is saved when it arrives, so a restart loses none`);
-  fits(/const limits = |limits: \{ maxRunMs: seat\.turnMs, stallMs: seat\.turnMs \}/.test(runC), `${CO}: each council brings its own time limit`);
+  fits(/limits: \{ stallMs: seat\.quietMs \}/.test(runC) && /limits: \{ stallMs: COUNCIL_META\[kind\]\.quietMs \}/.test(runC) && !/\bturnMs\b|\bmaxRunMs\b/.test(runC), `${CO}: each council brings its own silence limit and no fixed time`);
+  const presets = stripJsComments(ctx.text("server/council_presets.mjs") || "");
+  fits([["fac", 15], ["hc", 30], ["qrc", 60]].every(([k, min]) => new RegExp(`\\b${k}: Object\\.freeze\\(\\{[^\\n]*\\bquietMs: ${min} \\* MIN \\}\\)`).test(presets)) && !/\bturnMs\b/.test(presets), "server/council_presets.mjs: quietMs is 15, 30 and 60 minutes");
+  const qaSrc = stripJsComments(ctx.text("server/parallel_qa_service.mjs") || ""); const csSrc = stripJsComments(ctx.text("server/council_service.mjs") || "");
+  fits(/const limits = \{ stallMs: COUNCIL_META\[o\.kind\]\.quietMs \};/.test(qaSrc) && !/\bmaxRunMs\b|\bminutesPerTurn\b/.test(qaSrc + csSrc), "server/parallel_qa_service.mjs and server/council_service.mjs: a live test has a silence limit only, and no card promises minutes");
+  fits(/error: late \? r\.error \|\| "stopped: no output or progress"/.test(csSrc), "server/council_service.mjs: a seat that was stopped shows the real reason");
   try {
     const C = await mod(ctx, CO); const P = await mod(ctx, "server/council_presets.mjs"); const seats = P.defaultCouncil().presets.hc.seats;
     fits(C.evidenceFit({ seats, rounds: 3, evidence: "x".repeat(20_000) }).ok && !C.evidenceFit({ seats, rounds: 3, evidence: "x".repeat(190_000) }).ok, `${CO}: evidenceFit() must know the limit`);
-    fits(["fac", "hc", "qrc"].map((k) => P.COUNCIL_META[k].turnMs / 60_000).join() === "15,30,60", "server/council_presets.mjs: 15, 30 and 60 minutes per turn");
+    fits(["fac", "hc", "qrc"].map((k) => P.COUNCIL_META[k].quietMs / 60_000).join() === "15,30,60", "server/council_presets.mjs: 15, 30 and 60 silent minutes per turn");
   } catch (e) { cf.push(`${CO}: self-test failed: ${e?.message || e}`); }
   out.push(verdict("workers:council-reports-fit", cf));
 

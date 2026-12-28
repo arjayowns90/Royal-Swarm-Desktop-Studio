@@ -199,7 +199,7 @@ export const DEFAULT_SAFETY = Object.freeze({
   maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxCpuPct: 95, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true,
   useGitWorktrees: true, // v1.2.5 Wave 3: isolated git worktrees for parallel writable bees (safe no-op outside git)
   workerStallSec: 360, queenStallSec: 240, // v1.2.34 silence watchdog: kill a CLI run with no output for this long (0 = off)
-  workerMaxSec: 0, queenMaxSec: 900, // v2.8.3 (WRK-24) hard run ceiling in awake time (0 = off: a worker is judged by its real work); same values in state_store.mjs
+  workerMaxSec: 0, queenMaxSec: 0, // v2.8.3 (WRK-24) hard run ceiling in awake time (0 = off: a run is judged by its real work, a Queen or Lead also by new thinking); same values in state_store.mjs
 });
 let safety = { ...DEFAULT_SAFETY };
 // Anthropic API key from the encrypted key store (server memory only; never logged, never persisted in plain text).
@@ -476,7 +476,9 @@ const STALL_ACTIVITY_MIN_MS = 10_000;
 /**
  * v1.3.33: check whether `rootPid` or any descendant process is actively consuming CPU or disk I/O
  * across two samples 500 ms apart. Runs ONLY when a real silence timer expires (>= 10 s).
- * Zero console flash on Windows (uses execHiddenAsync + psHiddenArgs); bounded timeout; fails closed (false).
+ * Zero console flash on Windows (uses execHiddenAsync + psHiddenArgs); bounded timeout.
+ * v1.1.1: true = busy, false = idle (also a tree that is gone), null = it could not be measured. A failed measurement is no proof
+ * of an idle process: execHiddenAsync() never rejects, and a failed process query leaves the command itself successful.
  */
 export async function sampleProcessTreeActivity(rootPid, { execImpl = execHiddenAsync, platform = process.platform, sampleMs = 500 } = {}) {
   const pid = Number(rootPid);
@@ -496,17 +498,19 @@ export async function sampleProcessTreeActivity(rootPid, { execImpl = execHidden
     `  foreach ($p in $all) { if ($set.Contains([int]$p.ProcessId)) { $cnt++; $cpu += [decimal]$p.KernelModeTime + [decimal]$p.UserModeTime; $io += [decimal]$p.ReadTransferCount + [decimal]$p.WriteTransferCount } }`,
     `  return @{ cnt = $cnt; cpu = $cpu; io = $io }`,
     `}`,
-    `$a = Get-TreeTotals $root; if (-not $a -or $a.cnt -eq 0) { Write-Output 'IDLE'; exit 0 }`,
+    `$a = Get-TreeTotals $root; if (-not $a) { Write-Output 'UNKNOWN'; exit 0 }; if ($a.cnt -eq 0) { Write-Output 'IDLE'; exit 0 }`,
     `Start-Sleep -Milliseconds ${wait}`,
-    `$b = Get-TreeTotals $root; if (-not $b -or $b.cnt -eq 0) { Write-Output 'IDLE'; exit 0 }`,
+    `$b = Get-TreeTotals $root; if (-not $b) { Write-Output 'UNKNOWN'; exit 0 }; if ($b.cnt -eq 0) { Write-Output 'IDLE'; exit 0 }`,
     `$dCpuMs = ($b.cpu - $a.cpu) / 10000; $dIo = $b.io - $a.io`,
     `if ($dCpuMs -ge 50 -or $dIo -ge 4096) { Write-Output 'ACTIVE' } else { Write-Output 'IDLE' }`,
   ].join("; ");
   try {
     const res = await execImpl("powershell.exe", psHiddenArgs(["-Command", script]), { timeout: wait + 6000 });
-    return /\bACTIVE\b/.test(String(res?.stdout || ""));
+    if (res?.ok === false) return null;
+    const said = String(res?.stdout || "");
+    return /\bACTIVE\b/.test(said) ? true : /\bIDLE\b/.test(said) ? false : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -533,6 +537,7 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
   let stallDueAt = 0;
   let onStall = null;
   let stallExtensions = 0;
+  let stallUnknown = false; // v1.1.1: the last look at the process tree could not measure it
   let exitTimer = null;
   let resultTimer = null;
   let childExited = false;
@@ -573,7 +578,7 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
     if (!inChunk) killIfPolling(); // inside a chunk: read it to the end first, its result or progress may be right behind
   };
   const alive = ({ resetExtensions = false } = {}) => {
-    if (resetExtensions) stallExtensions = 0;
+    if (resetExtensions) { stallExtensions = 0; stallUnknown = false; }
     if (!stallMs || finished()) return;
     stallDueAt = Date.now() + stallMs;
     if (stallTimer) stallTimer.refresh(); else stallTimer = setTimeout(() => onStall?.(), stallMs);
@@ -590,6 +595,7 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
     if (settled || killing)
       return; // a stalled run is already being killed: drop anything its dying process still prints
     alive({ resetExtensions: true });
+    activity?.noteOutput();
     buf += chunk;
     let i;
     inChunk = true;
@@ -605,6 +611,7 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
   child.stderr.on("data", (c) => {
     if (settled || killing) return;
     alive({ resetExtensions: true });
+    activity?.noteOutput();
     onStderr?.(c);
   });
   child.stdin.on("error", () => { /* child exited before reading stdin */ });
@@ -656,19 +663,22 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
       if (probe && stallExtensions < maxExt && child.pid) {
         // Remembered first: output that arrives while the probe runs moves this time, and that proves the bee is alive.
         const dueBeforeProbe = stallDueAt;
-        let busy = false;
-        try { busy = Boolean(await probe(child.pid)); } catch { busy = false; }
+        let busy = null; // null = not measured
+        try { busy = await probe(child.pid); } catch { busy = null; }
         if (finished() || stallDueAt !== dueBeforeProbe) return;
-        if (busy) {
+        const unknown = busy === null;
+        const again = unknown && stallUnknown; // one failed measurement gets one more window, a second in a row does not
+        stallUnknown = unknown;
+        if (busy || (unknown && !again)) {
           stallExtensions++;
           try {
-            onStallExtend?.({ extensions: stallExtensions, elapsedSec: Math.round((Date.now() - rec.startedAt) / 1000) });
+            onStallExtend?.({ extensions: stallExtensions, elapsedSec: Math.round((Date.now() - rec.startedAt) / 1000), ...(unknown ? { unknown: true } : {}) });
           } catch { /* ignore */ }
           alive();
           return;
         }
       }
-      await terminateRun("silence", `stalled: no output for ${Math.round(stallMs / 100) / 10}s`);
+      await terminateRun("silence", `stalled: no output for ${Math.round(stallMs / 100) / 10}s${stallUnknown ? "; process activity could not be measured" : ""}`);
     };
     let nextCheck = checkMs;
     let checking = false;
@@ -1424,7 +1434,7 @@ export function createStreamParser(kind, { activity = null } = {}) {
 /** Default startup grace before the first token from a cold-loading local model (ms). */
 export const LOCAL_FIRST_TOKEN_GRACE_MS = 180_000;
 
-export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, system, signal, onEvent, fetchImpl = globalThis.fetch, stallTimeoutMs = 0, firstTokenGraceMs = null, maxRunMs = 0, activityCheckMs = 0, onActivityCheck = null, watchTickMs = null, now = Date.now } = {}) {
+export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, system, signal, onEvent, fetchImpl = globalThis.fetch, stallTimeoutMs = 0, firstTokenGraceMs = null, maxRunMs = 0, activityCheckMs = 0, onActivityCheck = null, watchTickMs = null, activityThinker = false, now = Date.now } = {}) {
   const base = String(baseUrl).replace(/\/+$/, "");
   const messages = [...(system ? [{ role: "system", content: system }] : []), { role: "user", content: String(prompt || "") }];
   const isOllama = localKind === "ollama";
@@ -1461,7 +1471,7 @@ export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, s
   let endKind = "deadline";
   let endError = "";
   // v2.12.2 (WRK-24): a local model has no tools here, its text is its work: a loop that repeats the same lines is no progress
-  const activity = createActivityTracker();
+  const activity = createActivityTracker({ thinker: activityThinker });
   const checkMs = Number.isFinite(activityCheckMs) && activityCheckMs > 0 ? activityCheckMs : 0;
   const monitor = createActivityMonitor({ tracker: activity });
   if (maxMs || checkMs) {
@@ -1538,6 +1548,7 @@ export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, s
       if (next.done) break;
       if (!gotFirstChunk) gotFirstChunk = true;
       if (stallMs) arm(stallMs);
+      activity.noteOutput();
       buf += dec.decode(next.value, { stream: true });
       let i;
       while ((i = buf.indexOf("\n")) >= 0) {
@@ -1593,8 +1604,10 @@ export function resolveReadOnly(readOnly, provider = {}) {
  * while the run waits for a slot, the Claude cooldown or a CLI update. A stopped-by-watchdog run also has
  * { timedOut, stallKind: "silence" | "poll" | "deadline" | "no_progress", lastTool? }.
  * v2.12.2 activityCheckMs (0 = off): the regular look at the bee's real work; onActivityCheck gets { active, text, summary, … }.
+ * v1.1.1 activityThinker: this run only reads and thinks, so new thinking counts as work (see createActivityMonitor);
+ * maxStallExtensions: how many more silence windows a busy process tree may get.
  */
-export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, maxRunMs = 0, pollStallMs = null, pollStreakMin = 3, watchTickMs = null, activityCheckMs = 0, onActivityCheck = null, checkActivity = null, firstTokenGraceMs = null, browserScope = null, browserTabKey = null, imageWorkerId = null, accountEnv = null, checkPermission = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [], maxTurns = 0, noTools = false, queenReads = false } = {}) {
+export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, maxRunMs = 0, pollStallMs = null, pollStreakMin = 3, watchTickMs = null, activityCheckMs = 0, onActivityCheck = null, activityThinker = false, maxStallExtensions = STALL_MAX_EXTENSIONS, checkActivity = null, firstTokenGraceMs = null, browserScope = null, browserTabKey = null, imageWorkerId = null, accountEnv = null, checkPermission = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [], maxTurns = 0, noTools = false, queenReads = false } = {}) {
   if (!provider) throw new Error("provider required");
   // v1.2.6 explicit per-run model override (Direct model chat): strictly validated, never a flag-looking value.
   if (model != null && model !== "" && !isValidModelId(model)) throw new Error("invalid model id");
@@ -1617,7 +1630,7 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
         try {
           rec.kind = "local";
           changed();
-          const r = await runLocal({ baseUrl: provider.baseUrl, localKind: provider.localKind, model: m, prompt, system, signal: abort.signal, onEvent, fetchImpl, stallTimeoutMs, firstTokenGraceMs, maxRunMs, activityCheckMs, onActivityCheck, watchTickMs });
+          const r = await runLocal({ baseUrl: provider.baseUrl, localKind: provider.localKind, model: m, prompt, system, signal: abort.signal, onEvent, fetchImpl, stallTimeoutMs, firstTokenGraceMs, maxRunMs, activityCheckMs, onActivityCheck, watchTickMs, activityThinker });
           return { ok: true, code: 0, stopped: false, timedOut: false, stallKind: null, ...r, sessionId: null, stderr: "", providerId: provider.id, model: m };
         } catch (e) {
           const isStalled = Boolean(e?.stalled) && !abort.signal.aborted;
@@ -1634,7 +1647,7 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   // v1.2.33: one shared builder (prompt over stdin, or a temp prompt file for long Copilot / Aider / OpenCode prompts)
   const { args, stdinText, parserKind, promptFile } = buildRunInvocation({ provider, fullPrompt, model: m, effort: eff, readOnly: ro, resume, addDirs, cwd, web, noSubagents, readOnlyDirs, disableFeatures, configDir: sanitizeAccountEnv(accountEnv).CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || null, maxTurns, noTools, queenReads });
   const cleanupPrompt = () => promptFile?.cleanup();
-  const activity = createActivityTracker();
+  const activity = createActivityTracker({ thinker: activityThinker });
   const parser = createStreamParser(parserKind, { activity });
   const rawLines = [];
   let stderr = "";
@@ -1658,8 +1671,8 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
     let lastEventAt = Date.now();
     handle = spawnTracked(provider.binPath, runArgs, {
       cwd, env, stdinText, providerId: provider.id, kind: provider.runner, label: provider.label, runId, stallTimeoutMs, maxRunMs, pollStallMs, pollStreakMin, watchTickMs, workerId: imageWorkerId,
-      activity, activityCheckMs, onActivityCheck, checkActivity, lastTool: () => parser.lastTool(),
-      onStallExtend: ({ elapsedSec }) => onEvent?.({ type: "status", text: `Running long command (${Math.max(1, Math.round(elapsedSec / 60))}m)` }),
+      activity, activityCheckMs, onActivityCheck, checkActivity, maxStallExtensions, lastTool: () => parser.lastTool(),
+      onStallExtend: ({ elapsedSec, unknown }) => onEvent?.({ type: "status", text: `${unknown ? "Still waiting, the process could not be measured" : "Running long command"} (${Math.max(1, Math.round(elapsedSec / 60))}m)` }),
       onLine: (line) => {
         if (parserKind === "text") {
           rawLines.push(line);

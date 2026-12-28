@@ -12,10 +12,11 @@ export const RECOMMEND_CHOICES = Object.freeze(["small", "normal", "any", "never
 export const MIN_COUNCIL_SEATS = 2;
 export const MAX_COUNCIL_SEATS = 12;
 const MIN = 60_000;
+/** quietMs: how long a seat may be silent. No fixed time ends a seat that still thinks or reads (WRK-24). */
 export const COUNCIL_META = Object.freeze({
-  fac: Object.freeze({ name: "Fast Action Council", short: "FAC", effort: "medium", rounds: 1, recommend: "small", turnMs: 15 * MIN }),
-  hc: Object.freeze({ name: "High Council", short: "HC", effort: "high", rounds: 3, recommend: "normal", turnMs: 30 * MIN }),
-  qrc: Object.freeze({ name: "Queen's Royal Council", short: "QRC", effort: "max", rounds: 5, recommend: "never", turnMs: 60 * MIN }),
+  fac: Object.freeze({ name: "Fast Action Council", short: "FAC", effort: "medium", rounds: 1, recommend: "small", quietMs: 15 * MIN }),
+  hc: Object.freeze({ name: "High Council", short: "HC", effort: "high", rounds: 3, recommend: "normal", quietMs: 30 * MIN }),
+  qrc: Object.freeze({ name: "Queen's Royal Council", short: "QRC", effort: "max", rounds: 5, recommend: "never", quietMs: 60 * MIN }),
 });
 /** The default team. Neon has no Max, so its top level is Extra. */
 const DEFAULT_TEAM = Object.freeze([
@@ -187,7 +188,7 @@ export function resolveCouncil({ kind = "hc", stage = "planning", council = null
     else if (known) reason = providerBlock(p, quotaBlocked) || modelBlock(p, model) || pictureBlock(stage, p);
     if (!reason && s.effort && entry?.efforts.length && !entry.efforts.includes(s.effort)) reason = `has no ${EFFORT_NAMES[s.effort]} effort`;
     if (reason) out.push({ id: s.id, label, reason, builder: reason === "built this code" });
-    else seats.push({ id: s.id, provider: s.provider, model, label, effort: entry && !entry.efforts.length ? null : s.effort || entry?.defaultEffort || null, turnMs: meta.turnMs });
+    else seats.push({ id: s.id, provider: s.provider, model, label, effort: entry && !entry.efforts.length ? null : s.effort || entry?.defaultEffort || null, quietMs: meta.quietMs });
   }
   // two seats of one model keep apart by their number, so nobody mixes up their answers
   const count = new Map();

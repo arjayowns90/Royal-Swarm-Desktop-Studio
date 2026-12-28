@@ -57,7 +57,12 @@ describe("v1.3.33 activity-aware stall watchdog & failover visibility", () => {
   test("4. sampleProcessTreeActivity parses ACTIVE/IDLE cleanly and uses zero-flash hidden PowerShell", async () => {
     assert.equal(await sampleProcessTreeActivity(1234, { platform: "win32", execImpl: async () => ({ stdout: "ACTIVE\r\n" }) }), true);
     assert.equal(await sampleProcessTreeActivity(1234, { platform: "win32", execImpl: async () => ({ stdout: "IDLE\r\n" }) }), false);
-    assert.equal(await sampleProcessTreeActivity(1234, { platform: "win32", execImpl: async () => { throw new Error("boom"); } }), false);
+    assert.equal(await sampleProcessTreeActivity(1234, { platform: "win32", execImpl: async () => { throw new Error("boom"); } }), null, "not measured is not idle");
+    for (const res of [{ ok: false, stdout: "" }, { ok: false, stdout: "IDLE" }, { stdout: "UNKNOWN\r\n" }, { ok: true, stdout: "" }, { ok: true, stdout: "Get-CimInstance : Access denied" }, null])
+      assert.equal(await sampleProcessTreeActivity(1234, { platform: "win32", execImpl: async () => res }), null, JSON.stringify(res));
+    for (const [pid, platform] of [[0, "win32"], [-1, "win32"], ["x", "win32"], [1234, "linux"]]) assert.equal(await sampleProcessTreeActivity(pid, { platform, execImpl: async () => ({ stdout: "ACTIVE" }) }), false);
+    let script = ""; await sampleProcessTreeActivity(1234, { platform: "win32", execImpl: async (f, args) => { script = args.join(" "); return { stdout: "IDLE" }; } });
+    assert.equal((script.match(/if \(-not \$[ab]\) \{ Write-Output 'UNKNOWN'; exit 0 \}/g) || []).length, 2, "a failed process query says so"); assert.equal((script.match(/\.cnt -eq 0\) \{ Write-Output 'IDLE'; exit 0 \}/g) || []).length, 2, "a process that is gone is idle");
     const src = fs.readFileSync(path.join(ROOT, "server", "runners.mjs"), "utf8");
     assert.match(src, /execImpl\("powershell\.exe",\s*psHiddenArgs\(/);
   });

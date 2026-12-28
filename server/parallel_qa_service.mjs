@@ -79,7 +79,7 @@ export function createParallelQaService({ studio, engine, turn, queenSeat, queen
       kind, name: code.name, short: code.short, stage: "live_test", rounds: code.rounds, turns: parts.length * code.turns + (problem ? 0 : liveTurns(live.seats)), queenSummary: code.queenSummary,
       seats: seats.map((s) => ({ id: s.id, label: s.label, cli: p[s.provider]?.label || s.provider, provider: s.provider, model: s.model, effort: s.effort })),
       out: [...code.out.map((o) => (judging.has(o.id) ? { ...o, reason: "built this code, so it only takes part in the live test", builder: false } : o)), ...live.out.filter((o) => !code.out.some((c) => c.id === o.id)).map((o) => ({ ...o, reason: `${o.reason}, so it only checks code` }))],
-      canStart: !problem, problem, ultraNote: null, minutesPerTurn: COUNCIL_META[kind].turnMs / 60_000, parts: parts.length, frozen: prep.frozen.hash, uncommitted: prep.frozen.uncommitted, canFix: prep.canFix,
+      canStart: !problem, problem, ultraNote: null, parts: parts.length, frozen: prep.frozen.hash, uncommitted: prep.frozen.uncommitted, canFix: prep.canFix,
       note: `Frozen commit ${prep.frozen.hash.slice(0, 10)}. ${parts.length > 1 ? `The change is checked in ${parts.length} parts. ` : ""}Problems that only one model found get one more turn each time.${prep.canFix ? " After the fix pass only what failed runs again." : ""}${prep.frozen.uncommitted ? ` ${prep.frozen.uncommitted} unsaved ${prep.frozen.uncommitted === 1 ? "file is" : "files are"} not part of it.` : ""}`,
     };
   }
@@ -101,7 +101,7 @@ export function createParallelQaService({ studio, engine, turn, queenSeat, queen
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "hmd-qa-")));
     const save = () => engine.saveRun(run);
     const count = async (r) => { const x = await r; run.result.turnsUsed++; return x; };
-    const limits = { maxRunMs: COUNCIL_META[o.kind].turnMs, stallMs: COUNCIL_META[o.kind].turnMs };
+    const limits = { stallMs: COUNCIL_META[o.kind].quietMs };
     const seatTurn = ({ seat, prompt, cwd, task }) => {
       const provider = providersNow()[seat.provider];
       if (!provider) return Promise.resolve({ ok: false, error: "its CLI is not available any more" });

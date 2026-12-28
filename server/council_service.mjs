@@ -5,7 +5,7 @@ import { createCouncilEngine } from "./council.mjs";
 import { git } from "./checkpoints.mjs";
 import { changeSize, chosenFiles, workingChange } from "./council_evidence.mjs";
 import { mockupPictures, mockupText, pictureFolder, releaseEvidence } from "./council_stage_evidence.mjs";
-import { COUNCIL_KINDS, COUNCIL_META, COUNCIL_STAGES, councilModels, recommendCouncil } from "./council_presets.mjs";
+import { COUNCIL_KINDS, COUNCIL_STAGES, councilModels, recommendCouncil } from "./council_presets.mjs";
 import { cliPromptMaxBytes } from "./context_meter.mjs";
 import { classifyWorkerFailure } from "./orchestrator.mjs";
 import { createParallelQaService } from "./parallel_qa_service.mjs";
@@ -71,12 +71,11 @@ export function createCouncilService({ store, orch, studio, emit = () => {}, que
     store.recordDetachedUsage({ projectId, threadId, workerId: r.workerId, provider: provider.id, model: model || provider.model, taskType: "council", durationMs: r.durationMs, usage: r.usage });
     if (r.ok) return { ok: true, text: r.text, finalTurn: r.finalTurn === true };
     const kind = r.failureKind || classifyWorkerFailure(r);
-    const minutes = Math.round((limits?.maxRunMs || 0) / 60_000);
     const late = kind === "timeout" || kind === "stall";
     // v2.13.0: runProvider already removed stored secrets from text and error; what was written before the end is kept
     return {
       ok: false, text: r.text || "", status: late ? "timed_out" : "failed", final: kind === "quota" || r.blocked === true,
-      error: late ? `it did not finish within ${minutes} minutes` : kind === "quota" ? "it ran out of quota" : r.error || "no answer",
+      error: late ? r.error || "stopped: no output or progress" : kind === "quota" ? "it ran out of quota" : r.error || "no answer",
     };
   }
 
@@ -155,7 +154,6 @@ export function createCouncilService({ store, orch, studio, emit = () => {}, que
       kind: picked.kind, name: picked.name, short: picked.short, stage: picked.stage, rounds: picked.rounds, turns: picked.turns, queenSummary: picked.queenSummary,
       seats: picked.seats.map((s) => ({ id: s.id, label: s.label, cli: p[s.provider]?.label || s.provider, provider: s.provider, model: s.model, effort: s.effort })), out: picked.out,
       canStart: picked.canStart && fit.ok, problem: picked.problem || fit.message || null, ultraNote: picked.seats.some((s) => s.effort === "ultra") ? ULTRA_NOTE : null,
-      minutesPerTurn: COUNCIL_META[picked.kind].turnMs / 60_000,
     };
   };
 

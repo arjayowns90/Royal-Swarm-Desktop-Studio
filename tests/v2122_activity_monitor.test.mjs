@@ -186,9 +186,10 @@ describe("a real run", { concurrency: false, timeout: 60_000 }, () => {
 describe("wiring", () => {
   const seat = (sid) => ({ id: sid, label: sid, cli: sid, runner: sid, model: `${sid}-m`, effort: "medium", tier: "flagship", quotaGroup: sid, capabilities: ["queen", "plan", "code", "fix", "test", "review"], defaultPrio: "normal", available: true });
   const state = () => buildRouterState({ providers: { claude: seat("claude"), codex: seat("codex") }, telemetry: {}, priorities: {}, enabled: {}, order: ["claude", "codex"], protocol: "full_tilt", safety: {}, claudeActive: 0 });
-  test("worker bees are checked every 10 minutes; Queen, Lead, council and Direct chat are not", () => {
+  test("worker bees are checked every 10 minutes; Queen, Lead and council every 2; Direct chat never", () => {
     assert.equal(ACTIVITY_CHECK_SEC, 600); for (const r of ["worker", "climb", "buzz", "reviewer"]) assert.deepEqual([activityCheckMsFor(r), runCeilingMs(r, DEFAULT_SAFETY)], [600_000, 0], r);
-    for (const r of ["queen", "lead", "council", "direct"]) assert.equal(activityCheckMsFor(r), 0, r); assert.equal(runCeilingMs("lead", DEFAULT_SAFETY), 900_000);
+    for (const r of ["queen", "lead", "council"]) assert.equal(activityCheckMsFor(r), 120_000, r); assert.equal(activityCheckMsFor("reviewer", true), 120_000); assert.equal(activityCheckMsFor("worker", true), 600_000);
+    assert.equal(activityCheckMsFor("direct"), 0); assert.equal(runCeilingMs("lead", DEFAULT_SAFETY), 0);
   });
   test("a note reaches the bee's record, its live feed, its card and the Queen, and is no sign of life", async () => {
     const dir = tmp("orch"); const store = new StateStore({ dataDir: dir, swarmStatePath: path.join(dir, "b.json") }); store.setProtocol("full_tilt"); const events = []; let live = null; let during = null;

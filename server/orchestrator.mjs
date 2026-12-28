@@ -33,7 +33,7 @@ import { fitRulesSections } from "./extensions.mjs"; // v2.4.2 (H5): priority-or
 import { seatToCli } from "./cli_lock.mjs"; // v2.5.0: the ONE provider-seat -> CLI map (per-CLI skill summaries)
 import { resolveDesignRulesForTask, checkFixGuardGate } from "./design_rules.mjs"; // v2.1.7: per-bee design rules + fix guard gate
 import { NO_POPUP_REMINDER, NO_POPUP_RULES, QUEEN_NO_POPUP_RULE } from "./headless_rules.mjs"; // v2.8.2 (WRK-23)
-import { activityCheckMsFor, hungRunFeedback, runCeilingMs } from "./run_watch.mjs"; // v2.8.3 (WRK-24)
+import { ACTIVITY_CHECK_SEC, activityCheckMsFor, hungRunFeedback, isThinker, runCeilingMs, thinkerStallExtensions } from "./run_watch.mjs"; // v2.8.3 (WRK-24)
 import { replyHasFreshImage } from "./tool_cooldowns.mjs"; // v2.8.4 (HST-12)
 import { productionGateOf } from "./production_gate.mjs";
 import { agyWorktreeNote, deniedFeedback, gitFacts, isToolDenied } from "./tool_denied.mjs"; // v2.12.2 (WRK-30)
@@ -2534,9 +2534,15 @@ export class Orchestrator {
     const webOn = web === true && (provider?.runner === "codex" || provider?.runner === "claude");
     const webRecord = webOn || this.store.getWorker?.(workerId)?.web ? { web: webOn } : {};
     const safety = this.store.getSafety?.() || {};
-    // v2.13.0: a council brings its own two limits, so the Queen's own time limit stays as it is
+    // v2.13.0: a council brings its own silence limit, so the Queen's own limits stay as they are
     const stallTimeoutMs = limits?.stallMs ?? (Number(role === "queen" ? safety.queenStallSec : safety.workerStallSec) || 0) * 1000; // v1.2.34 (0 = off)
-    const maxRunMs = limits?.maxRunMs ?? runCeilingMs(role, safety, { heavy }); // v2.8.3 (WRK-24): counted by the runner from the real start; none for Direct chat
+    const maxRunMs = limits?.maxRunMs ?? runCeilingMs(role, safety, { heavy }); // v2.8.3 (WRK-24): counted by the runner from the real start; none for Direct chat and a council
+    // v1.1.1 (WRK-24): a run that only reads and thinks is judged by its thinking too. One that may write is judged like a worker bee.
+    const thinks = isThinker(role, readOnly);
+    const thinkerLimits = thinks && readOnly === true
+      ? { activityThinker: true, activityCheckMs: activityCheckMsFor(role, readOnly), maxStallExtensions: thinkerStallExtensions(stallTimeoutMs) }
+      : thinks ? { activityCheckMs: ACTIVITY_CHECK_SEC * 1000 } : {};
+    const councilPoll = role === "council" && limits?.stallMs > 0 ? { pollStallMs: limits.stallMs } : {}; // else twice that long
     if (role === "queen" || role === "direct") this.trackQueen(threadId, workerId, true);
     if (role === "worker" || role === "climb" || role === "buzz") this.activeWorkers.add(workerId);
     if (role === "worker" && heavy) this.heavyWorkers.add(workerId);
@@ -2604,7 +2610,7 @@ export class Orchestrator {
         const permCheck = readOnly ? null : (typeof checkPermission === "function" ? checkPermission : this.writablePermissionCheck(threadId, role));
         handle = this.runners.startRun({
           ...(permCheck ? { checkPermission: permCheck } : {}),
-          provider, prompt, cwd, effort, readOnly, stallTimeoutMs, maxRunMs, ...(role === "direct" ? { pollStallMs: 0 } : {}), activityCheckMs: activityCheckMsFor(role), onActivityCheck: noteCheck, ...(resume ? { resume } : {}), ...(hasModel && model ? { model } : {}),
+          provider, prompt, cwd, effort, readOnly, stallTimeoutMs, maxRunMs, ...(role === "direct" ? { pollStallMs: 0 } : {}), activityCheckMs: activityCheckMsFor(role), onActivityCheck: noteCheck, ...thinkerLimits, ...councilPoll, ...(resume ? { resume } : {}), ...(hasModel && model ? { model } : {}),
           ...(runAccount ? { accountEnv: runAccount.env } : {}), // v2.4 Wave C2: pooled account config dir (BG-02 strip stays in runners)
           ...(threadId ? { browserScope: `thread:${threadId}` } : {}), // v2.3 (BRW-04): per-chat agent browser approvals
           ...(workerId ? { browserTabKey: `bee:${workerId}` } : {}), // v2.4.2 (BRW-07): each bee drives its OWN agent tab
@@ -5902,7 +5908,7 @@ export class Orchestrator {
    * writeLock: the project a writer edits directly (no worktree), serialized with every other writer in that folder.
    * explicitModel: did the user choose this model? null = a passed model counts as chosen, unless Royal-Swarm matched it.
    * strictEffort (MOD-06): the user chose this level, so a model without it is refused with the reason, never run lower.
-   * limits: { maxRunMs, stallMs } of a council, instead of the app's own time limits.
+   * limits: { stallMs } of a council, instead of the app's own silence limit; { maxRunMs } only when a caller really wants a fixed end.
    */
   async runJobSeat({ provider, model = null, effort = "high", prompt, cwd, readOnly = true, threadId = null, projectId = null, role = "lead", workerId = null, task = "", record = {}, resume = null, onHandle = null, turn = null, signal = null, writeLock = null, readOnlyDirs = [], skipQuotaOut = false, tieredModel = false, explicitModel = null, strictEffort = false, limits = null }) {
     const id = workerId || `${role}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;

@@ -475,7 +475,7 @@ export function createCouncilEngine({ runSeat, summarize = null, store = null, g
         let r;
         turnsUsed++;
         try {
-          const call = Promise.resolve().then(() => runSeat({ seat: { ...seat }, round: id, stage, prompt, readOnly: true, effort: seat.effort, limits: { maxRunMs: seat.turnMs, stallMs: seat.turnMs }, signal, runId: run.id, projectId, threadId }));
+          const call = Promise.resolve().then(() => runSeat({ seat: { ...seat }, round: id, stage, prompt, readOnly: true, effort: seat.effort, limits: { stallMs: seat.quietMs }, signal, runId: run.id, projectId, threadId }));
           r = await withAbort(call, signal);
           r = typeof r === "string" ? { ok: true, text: r } : { ok: r?.ok !== false, ...r };
           if (r.ok && sawNoPictures(stage, r.text)) r = { ok: false, text: "", final: true, error: "it could not read the pictures" };
@@ -515,7 +515,7 @@ export function createCouncilEngine({ runSeat, summarize = null, store = null, g
         if (summarize) {
           extra = { summary: { label: QUEEN_SUMMARY_LABEL, status: "running", text: "" } };
           persist();
-          try { sum = await withAbort(Promise.resolve().then(() => summarize({ prompt, bytes: bytes(prompt), limits: { maxRunMs: COUNCIL_META[kind].turnMs, stallMs: COUNCIL_META[kind].turnMs }, signal, runId: run.id, projectId, threadId })), signal); } catch (e) {
+          try { sum = await withAbort(Promise.resolve().then(() => summarize({ prompt, bytes: bytes(prompt), limits: { stallMs: COUNCIL_META[kind].quietMs }, signal, runId: run.id, projectId, threadId })), signal); } catch (e) {
             if (e instanceof CouncilCancelled || signal?.aborted) throw new CouncilCancelled("cancelled");
             sum = { ok: false, error: e?.message || String(e) };
           }

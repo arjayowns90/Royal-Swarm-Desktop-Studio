@@ -283,11 +283,12 @@ describe("10a. regular bees", () => {
   });
   test("every role gets its ceiling; Direct chat has none", async () => {
     const S = { ...DEFAULT_SAFETY };
-    for (const r of ["queen", "lead", "council"]) assert.equal(runCeilingMs(r, S, { heavy: true }), 900_000, r);
+    for (const r of ["queen", "lead", "council"]) assert.equal(runCeilingMs(r, S, { heavy: true }), 0, `${r}: no fixed end`);
+    for (const [r, ms] of [["queen", 900_000], ["lead", 900_000], ["council", 0], ["direct", 0]]) assert.equal(runCeilingMs(r, { ...S, queenMaxSec: 900 }, { heavy: true }), ms, `${r}: a limit the user set`);
     for (const r of ["worker", "climb", "buzz"]) { assert.equal(runCeilingMs(r, S), 0, `${r}: no fixed end`); const own = { ...S, workerMaxSec: 1800 }; assert.equal(runCeilingMs(r, own), 1_800_000, r); assert.equal(runCeilingMs(r, own, { heavy: true }), 3_600_000, r); }
     assert.equal(runCeilingMs("worker", { workerMaxSec: 14_400 }, { heavy: true }), 14_400_000); assert.equal(runCeilingMs("worker", { workerMaxSec: 0 }, { heavy: true }), 0); assert.equal(runCeilingMs("direct", S), 0);
     const { orch, calls } = await bees([]); assert.deepEqual([calls[0].maxRunMs, calls[0].activityCheckMs], [0, 600_000]);
-    for (const role of ["queen", "direct"]) { await orch.runProvider({ provider: seat("claude"), prompt: "x", cwd: root, role, workerId: role, threadId: null }); assert.equal(calls.at(-1).maxRunMs, role === "direct" ? 0 : 900_000); assert.equal(calls.at(-1).pollStallMs, role === "direct" ? 0 : undefined, "a Direct chat has no polling limit either"); }
+    for (const role of ["queen", "direct"]) { await orch.runProvider({ provider: seat("claude"), prompt: "x", cwd: root, role, workerId: role, threadId: null }); assert.equal(calls.at(-1).maxRunMs, 0); assert.equal(calls.at(-1).pollStallMs, role === "direct" ? 0 : undefined, "a Direct chat has no polling limit either"); }
   });
 });
 
@@ -352,7 +353,7 @@ describe("11-12. settings and prompt text", () => {
   });
   test("the changelog heading has the form of every other release", () => { assert.match(fs.readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8"), /^## v1\.0\.0$/m); });
   test("both DEFAULT_SAFETY copies agree; ceilings are clamped, 0 is off, junk is refused", () => {
-    assert.deepEqual({ ...runners.DEFAULT_SAFETY }, { ...DEFAULT_SAFETY }); assert.deepEqual([DEFAULT_SAFETY.workerMaxSec, DEFAULT_SAFETY.queenMaxSec], [0, 900]);
+    assert.deepEqual({ ...runners.DEFAULT_SAFETY }, { ...DEFAULT_SAFETY }); assert.deepEqual([DEFAULT_SAFETY.workerMaxSec, DEFAULT_SAFETY.queenMaxSec], [0, 0]);
     const w = (v) => normalizeSafety({ workerMaxSec: v }).workerMaxSec; const q = (v) => normalizeSafety({ queenMaxSec: v }).queenMaxSec;
     assert.deepEqual([0, 1, 300, 3600, 14_400, 99_999].map(w), [0, 300, 300, 3600, 14_400, 14_400]); assert.deepEqual([0, 5, 600, 99_999].map(q), [0, 180, 600, 7200]);
     for (const bad of [-1, "1800", null, NaN, Infinity]) { assert.throws(() => w(bad), /workerMaxSec/); assert.throws(() => q(bad), /queenMaxSec/); }

@@ -11,7 +11,7 @@ import { FORM_STAGES, qaRunHtml, stageAsk, stageFieldsHtml, stageInput, STAGE_NA
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0);
 const icon = (id) => `<svg class="cn-ico" aria-hidden="true"><use href="#i-${id}"/></svg>`;
 const STATUS = { running: ["run", "In session"], done: ["ok", "Done"], needs_user_decision: ["warn", "Needs your decision"], accepted: ["ok", "You accepted"], rejected: ["off", "You rejected"], failed: ["bad", "Failed"], cancelled: ["off", "Cancelled"], interrupted: ["off", "Interrupted"] };
-const SEAT = { skipped: ["off", "Sits out"], running: ["run", "Working"], done: ["ok", "Done"], failed: ["bad", "Failed"], timed_out: ["bad", "Timed out"], partial: ["warn", "Partial answer"] };
+const SEAT = { skipped: ["off", "Sits out"], running: ["run", "Working"], done: ["ok", "Done"], failed: ["bad", "Failed"], timed_out: ["bad", "Stopped early"], partial: ["warn", "Partial answer"] };
 const SIGN = { signed: ["ok", "Signed off"], objected: ["warn", "Objected"], other_text: ["warn", "Wants other wording"], missing: ["bad", "Did not sign"] };
 const SECTION_LABEL = { decision: "Decision", evidence: "Evidence", roadmap: "Roadmap", risks: "Risks" };
 const AGREE = { agreed: ["ok", "Agreed"], majority: ["warn", "Not everybody agrees"], split: ["warn", "Split"], conflict: ["bad", "Conflict"], empty: ["off", "Empty"] };

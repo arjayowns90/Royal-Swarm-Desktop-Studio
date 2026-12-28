@@ -1107,12 +1107,12 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
           ${num("claudeMaxConcurrent", "Claude CLI max concurrent", 1, 10, "1–10 · default 3 on consumer login")}
           ${num("claudeCooldownSec", "Claude CLI cooldown (seconds)", 0, 120, "0–120 · default 5 between headless runs")}
         </div></div>
-        <div class="set-sec" data-subpage="workers"><h3 data-stall-guard>Hang Watchdog</h3><p class="desc">Stops a stuck run automatically: one that goes silent, only waits on a hung command, or does no real work. Every 10 minutes each bee is checked for changed files, new command results, web searches and pictures. A bee that works goes on as long as it needs; two checks in a row without real work end it. The time limits below are extra. Time the PC sleeps does not count. Direct chats have no time limit. 0 turns a setting off.</p>
+        <div class="set-sec" data-subpage="workers"><h3 data-stall-guard>Hang Watchdog</h3><p class="desc">Stops a stuck run automatically: one that goes silent, only waits on a hung command, or does no real work. Every 10 minutes each bee is checked for changed files, new command results, web searches and pictures. A bee that works goes on as long as it needs; two checks in a row without real work end it. Queen, Leads and councils are checked every 2 minutes, and new thinking counts for them too. The time limits below are extra. Time the PC sleeps does not count. Direct chats have no time limit. 0 turns a setting off.</p>
         <div class="grid2">
           ${num("workerStallSec", "Worker Hang Watchdog (seconds)", 0, 3600, "0 = off, or 60–3600 · default 360")}
           ${num("queenStallSec", "Queen Hang Watchdog (seconds)", 0, 1800, "0 = off, or 60–1800 · default 240")}
           ${num("workerMaxSec", "Worker Time Limit (seconds)", 0, 14400, "0 = off (default): the 10-minute check decides · or 300–14400 to end every bee after that time · heavy bees get twice as long, 14400 (4 hours) at most")}
-          ${num("queenMaxSec", "Queen & Lead Time Limit (seconds)", 0, 7200, "0 = off, or 180–7200 · default 900")}
+          ${num("queenMaxSec", "Queen & Lead Time Limit (seconds)", 0, 7200, "0 = off (default), a check every 2 minutes decides. Or 180-7200. Councils are not affected.")}
         </div></div>
         <div class="set-sec" data-subpage="approvals"><h3>Permissions &amp; Approvals</h3>
         <div class="opt-card">

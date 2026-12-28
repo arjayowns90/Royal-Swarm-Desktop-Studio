@@ -29,18 +29,34 @@ export const watchTick = (limitMs, given = null) => (Number.isFinite(given) && g
 
 /** The longest a heavy bee may run: the same ceiling the setting itself has (state_store.mjs RUN_CEILING_RANGES). */
 export const RUN_CEILING_MAX_SEC = 14_400;
-/** Roles that plan, review or answer: they use queenMaxSec. Every other bee uses workerMaxSec. */
+/** Roles that plan, review or answer: they never use workerMaxSec. Queen and Lead use queenMaxSec, a council has no ceiling at all. */
 const QUEEN_ROLES = new Set(["queen", "lead", "council"]);
 /**
  * v2.12.2: how often a bee's real work is looked at, in awake time. It replaces the old fixed 30-minute end of a bee: a bee
  * that works may go on, a bee that did nothing real in two checks in a row is ended.
  */
 export const ACTIVITY_CHECK_SEC = 600;
-/** Milliseconds between two activity checks (0 = none). Queen, Lead, council and Direct chat keep their own limits. */
-export const activityCheckMsFor = (role) => (role === "direct" || QUEEN_ROLES.has(role) ? 0 : ACTIVITY_CHECK_SEC * 1000);
-/** Hard run ceiling in ms (0 = none, the default of a worker). Direct chat never has one: the user watches it and has Stop. */
+/**
+ * v1.1.1: a run that only reads and thinks (Queen, Lead, council seat, read-only reviewer) is looked at more often and by other
+ * rules, because its work is thinking: see createActivityMonitor().
+ */
+export const THINKER_CHECK_SEC = 120;
+/** So many looks that found it going in circles end a thinker: 10 awake minutes. */
+export const THINKER_SPIN_CHECKS = 5;
+/** So many repeated tool steps in one look outrank new thinking: the same file read again and again is a loop, whatever is thought in between. */
+export const THINKER_REPEAT_STEPS = 3;
+/** Output that never holds any work (pings, hooks, status lines) ends a thinker after this long, in awake seconds. */
+export const THINKER_NO_WORK_SEC = 3600;
+/** Is this a run whose work is thinking? A reviewer only when it may not write; a worker bee and Direct chat never. */
+export const isThinker = (role, readOnly = false) => QUEEN_ROLES.has(role) || (role === "reviewer" && readOnly === true);
+/** Milliseconds between two activity checks (0 = none). Direct chat has none: the user watches it and has Stop. */
+export const activityCheckMsFor = (role, readOnly = false) => (role === "direct" ? 0 : (isThinker(role, readOnly) ? THINKER_CHECK_SEC : ACTIVITY_CHECK_SEC) * 1000);
+/** How often a silent thinker that keeps this PC busy may get another silence window: never more than 60 silent minutes in total. */
+export const thinkerStallExtensions = (quietMs) => (quietMs > 0 ? Math.max(0, Math.floor(3_600_000 / quietMs) - 1) : 0);
+/** Hard run ceiling in ms (0 = none, the default). Direct chat never has one: the user watches it and has Stop. A council has none either: its activity check and its silence limit end it. */
 export function runCeilingMs(role, safety = {}, { heavy = false } = {}) {
   if (role === "direct") return 0;
+  if (role === "council") return 0;
   const sec = Number(QUEEN_ROLES.has(role) ? safety?.queenMaxSec : safety?.workerMaxSec) || 0;
   if (sec <= 0) return 0;
   return (heavy && !QUEEN_ROLES.has(role) ? Math.min(sec * 2, RUN_CEILING_MAX_SEC) : sec) * 1000;
@@ -337,6 +353,8 @@ const OVER_RE = /<status>\s*(?:completed|failed|killed)|\bstatus["']?\s*[:=]\s*[
 /** A file of this size that is still being written counts as work in progress; a small edit is over in seconds anyway. */
 const DRAFT_MIN_CHARS = 2000;
 const SEEN_MAX = 20_000;
+/** Streamed text is compared line by line; a longer line in pieces of this size. */
+const SOFT_PIECE = 120;
 
 /** "edit" | "command" | "web" | "media" | "read" | "poll" | "none" | "other" for one tool call. MCP names count by their last part. */
 export function toolKind(name, params = {}) {
@@ -360,8 +378,11 @@ const many = (n, one, more = `${one}s`) => `${n} ${n === 1 ? one : more}`;
  * output of a running command. Text, thinking, plans, waiting, a step repeated with the same answer and a refused or failed
  * edit, read or search never count. A CLI without events (plain text) reports lines through observeText(); there a line it
  * never printed before is the only sign there is.
+ * v1.1.1: thinker = true is for a run that only reads and thinks. New thinking and answer text then count too, but apart from
+ * the work above (softEvents, softRepeats, thinkingTokens), in a set of their own, so a long answer never pushes an old read
+ * out of memory. events says that anything at all arrived. Only hashes and counts are kept, never a thought.
  */
-export function createActivityTracker() {
+export function createActivityTracker({ thinker = false } = {}) {
   const n = Object.fromEntries(COUNTS.map((k) => [k, 0]));
   const seen = new Set();
   const open = new Map(); // call id -> { kind, key, name, params }
@@ -373,6 +394,9 @@ export function createActivityTracker() {
   let auto = 0;
   const fresh = (sig) => { if (seen.has(sig)) return false; if (seen.size >= SEEN_MAX) seen.clear(); seen.add(sig); return true; };
   const hit = (k, by = 1) => { n[k] += by; n.progressEvents++; };
+  const softN = { softEvents: 0, softRepeats: 0, thinkingTokens: 0, events: 0 };
+  const softSeen = new Set();
+  const softFresh = (sig) => { if (softSeen.has(sig)) return false; if (softSeen.size >= SEEN_MAX) softSeen.clear(); softSeen.add(sig); return true; };
   const pathsOf = (params, name) => {
     if (Array.isArray(params?.changes)) return params.changes.map((c) => c?.path).filter((p) => typeof p === "string" && p);
     const p = Object.entries(params || {}).find(([k, v]) => typeof v === "string" && v && FILE_KEYS.has(snake(k)))?.[1];
@@ -499,14 +523,86 @@ export function createActivityTracker() {
     else if (call.kind === "command" || call.kind === "poll") advance(call, t.output);
   };
 
+  // ---- what a thinker thinks and writes (never called for a bee that works on files)
+  /** One line or piece of text. repeats = false: this text may be the second copy of a stream, so an old line in it means nothing. */
+  const softPiece = (text, repeats = true) => {
+    const t = text.replace(/\s+/g, " ").trim();
+    if (!t) return;
+    if (softFresh(`text|${sha(t)}`)) softN.softEvents++; else if (repeats) softN.softRepeats++;
+  };
+  const softBuf = new Map(); // stream -> the text that has no line end yet
+  /** Cuts at the same places however the text arrives, so a finished message is recognized after its own stream. */
+  const softText = (key, chunk, { flush = false, repeats = true } = {}) => {
+    let buf = (softBuf.get(key) || "") + chunk;
+    for (;;) {
+      const nl = buf.slice(0, SOFT_PIECE).indexOf("\n"); const cut = nl >= 0 ? nl + 1 : buf.length >= SOFT_PIECE ? SOFT_PIECE : 0;
+      if (!cut) break;
+      softPiece(buf.slice(0, cut), repeats); buf = buf.slice(cut);
+    }
+    if (flush) { softPiece(buf, repeats); buf = ""; }
+    if (buf) softBuf.set(key, buf); else softBuf.delete(key);
+  };
+  const softWhole = (text, repeats = true) => { if (typeof text === "string" && text) softText("whole", text, { flush: true, repeats }); };
+  let lastTokens = null;
+  /** Claude hides the thinking text of some models (Fable): then this counter is the only sign of it. */
+  const softTokens = (ev) => {
+    const total = Number(ev.estimated_tokens); const given = ev.estimated_tokens_delta;
+    const by = given != null ? Number(given) : Number.isFinite(total) && total !== lastTokens ? (total > (lastTokens ?? 0) ? total - (lastTokens ?? 0) : total) : 0;
+    if (Number.isFinite(total)) lastTokens = total;
+    if (!(Number.isFinite(by) && by > 0) || (ev.uuid && !softFresh(`uuid|${ev.uuid}`))) return;
+    softN.thinkingTokens += by; softN.softEvents++;
+  };
+  const softClaude = (ev) => {
+    for (const b of ev.message.content) {
+      const text = b?.type === "text" ? b.text : b?.type === "thinking" ? b.thinking : null;
+      if (text) softWhole(text, false);
+      else if (b?.type === "thinking" && typeof b.signature === "string" && b.signature && softFresh(`signature|${sha(b.signature)}`)) softN.softEvents++;
+    }
+  };
+  const softStream = (ev) => {
+    const e = ev.event; const key = `stream|${ev.parent_tool_use_id || ""}|${e?.index ?? 0}`;
+    if (e?.type === "content_block_start" || e?.type === "content_block_stop") { softText(key, "", { flush: true }); return; }
+    const d = e?.type === "content_block_delta" ? e.delta : null;
+    const text = { thinking_delta: d?.thinking, text_delta: d?.text, input_json_delta: d?.partial_json }[d?.type];
+    if (typeof text === "string" && text) softText(key, text);
+  };
+  const softCodex = (it) => {
+    if (it.type !== "reasoning" && it.type !== "agent_message") return;
+    const text = typeof it.text === "string" ? it.text : Array.isArray(it.summary) ? it.summary.map((x) => (typeof x === "string" ? x : x?.text || "")).join("\n") : "";
+    const reasons = it.type === "reasoning"; const first = (reasons || Boolean(text)) && (it.id == null || softFresh(`item|${codexRun}|${it.id}`));
+    if (reasons && it.id != null && first) softN.softEvents++; // its text is often empty
+    // the same item comes again when it is updated or done; another item with the same message is a repetition
+    softWhole(text, !reasons && first);
+  };
+  const soft = (ev) => {
+    softN.events++;
+    if (ev.type === "system" && ev.subtype === "thinking_tokens") softTokens(ev);
+    else if (ev.type === "stream_event") softStream(ev);
+    else if (ev.type === "assistant" && Array.isArray(ev.message?.content)) softClaude(ev);
+    else if (/^item\.(?:started|updated|completed)$/.test(String(ev.type || "")) && ev.item && typeof ev.item === "object") softCodex(ev.item);
+    else if (ev.msg?.type === "agent_reasoning") softWhole(ev.msg.text);
+    else if (ev.msg?.type === "agent_message") softWhole(ev.msg.message);
+    else if (ev.event === "step_update" && ev.step_update && typeof ev.step_update === "object") {
+      const su = ev.step_update; const type = String(su.step_type || "");
+      if (type === "tool" || !/^agent_response$|thought|think|reason/i.test(type)) return;
+      const text = typeof su.text_delta === "string" ? su.text_delta : typeof su.text === "string" ? su.text : "";
+      softText(`agy|${su.step_index ?? ""}`, text, { flush: !OPEN_STATE_RE.test(String(su.state || "").toUpperCase()) });
+    } else if (ev.type === "thought" || ev.type === "text") { if (typeof ev.data === "string") softText(`grok|${ev.type}`, ev.data); }
+    else if (ev.type === "tool_call" || ev.type === "end") for (const k of ["grok|thought", "grok|text"]) softText(k, "", { flush: true });
+  };
+
   const snapshot = () => ({
-    ...n, filesEdited: files.size, editedPaths: [...files], editMark: editLog.length,
+    ...n, ...softN, filesEdited: files.size, editedPaths: [...files], editMark: editLog.length,
     commandOpen: background.size > 0 || [...open.values()].some((c) => c.kind === "command" || c.kind === "media" || (c.kind === "poll" && background.size > 0)),
     draftId: draft?.id || 0, draftChars: draft?.chars || 0,
   });
   return {
+    thinker,
+    /** Something arrived, whatever it was: the one sign that a thinker which shows no work is not simply silent. */
+    noteOutput() { if (thinker) softN.events++; },
     observe(ev) {
       if (!ev || typeof ev !== "object") return;
+      if (thinker) soft(ev);
       if (ev.type === "stream_event") stream(ev.event);
       else if ((ev.type === "assistant" || ev.type === "user") && Array.isArray(ev.message?.content)) claude(ev);
       else if (isGrokTool(ev)) grok(ev);
@@ -520,6 +616,12 @@ export function createActivityTracker() {
     },
     /** One line (or chunk) of a CLI or local model that has no events. */
     observeText(text) {
+      if (thinker) {
+        softN.events++;
+        // a short or purely numeric answer is an answer too; in words, a counter alone makes no new line
+        for (const line of String(text ?? "").split(/\r?\n/)) softPiece(line.replace(/[^\p{L}]/gu, "").length < 3 ? line : line.replace(/\d+/g, "#"));
+        return;
+      }
       for (const line of String(text ?? "").split(/\r?\n/)) {
         const t = line.replace(/\d+/g, "#").replace(/\s+/g, " ").trim();
         if (t.replace(/[^\p{L}]/gu, "").length < 3) continue;
@@ -537,6 +639,7 @@ export function createActivityTracker() {
       d.writing = now.draftChars >= DRAFT_MIN_CHARS && (now.draftId !== prev?.draftId || now.draftChars > prev.draftChars);
       d.commandOpen = now.commandOpen;
       d.madeRealProgress = d.progressEvents > 0 || d.writing;
+      for (const k of Object.keys(softN)) d[k] = now[k] - (prev?.[k] || 0);
       d.summary = summarize(d);
       return d;
     },
@@ -555,6 +658,8 @@ function summarize(d) {
     d.filesRead && `read or searched files ${many(d.filesRead, "time")}`,
     d.otherSteps && `used other tools ${many(d.otherSteps, "time")}`,
     d.newLines && `wrote ${many(d.newLines, "new line")}`,
+    d.thinkingTokens && `thought (+${many(d.thinkingTokens, "token")})`,
+    d.softEvents && !d.thinkingTokens && `thought or wrote ${many(d.softEvents, "new line")}`,
   ].filter(Boolean).join(", ") || "nothing new";
 }
 
@@ -568,8 +673,10 @@ export const MAX_BUSY_CHECKS = 6;
  * "active", "quiet" (first check without real work) or "stalled" (the second in a row), each with one plain sentence.
  * busy = the processes of the run use CPU or disk; that only helps while a command is really open. needsProbe() says when
  * that has to be measured at all. Pure: no timer and no process, so a test can play through hours at once.
+ * v1.1.1: a thinker (createActivityTracker({ thinker: true })) gets thinkerMonitor() instead.
  */
 export function createActivityMonitor({ tracker, lastTool = () => null } = {}) {
+  if (tracker.thinker === true) return thinkerMonitor({ tracker, lastTool });
   let prev = tracker.snapshot(); let workedAt = 0; let empty = 0; let busyOnly = 0; let since = prev;
   return {
     needsProbe() { const d = tracker.diffSince(prev); return !d.madeRealProgress && d.commandOpen && busyOnly < MAX_BUSY_CHECKS; },
@@ -591,6 +698,53 @@ export function createActivityMonitor({ tracker, lastTool = () => null } = {}) {
       const facts = ["0 file edits", "0 advancing commands", all.repeats && `${many(all.repeats, "repeated step")} with the same result`].filter(Boolean).join(", ");
       const error = `stalled: no real progress over ${formatRunDuration(elapsedMs - workedAt)} (${facts})${last ? `; last tool: ${String(last).slice(0, 160)}` : ""}`;
       return out("stalled", `Activity check (${at}): stopped — ${error.replace(/^stalled: /, "")}.`, { error });
+    },
+  };
+}
+
+/**
+ * v1.1.1 (WRK-24): the look at a run that only reads and thinks. The first line that fits decides:
+ * 1. new reads, searches or results, or a long command the PC is busy with: "active".
+ * 2. new thinking or answer text, with fewer than THINKER_REPEAT_STEPS repeated tool steps in this look: "active".
+ * 3. repeated steps or repeated text: "repeating". THINKER_SPIN_CHECKS of these without an active look between them end it.
+ * 4. output without any work in it (pings, hooks, status lines): "waiting". An hour of it without an active look ends it.
+ * 5. nothing at all: "waiting". It counts for nothing here, because the silence watchdog owns a silent run.
+ */
+function thinkerMonitor({ tracker, lastTool }) {
+  const NOISY_CHECKS = Math.round(THINKER_NO_WORK_SEC / THINKER_CHECK_SEC);
+  let prev = tracker.snapshot(); let since = prev; let workedAt = 0; let spin = 0; let noisy = 0; let busyOnly = 0;
+  const thinksOn = (d) => d.softEvents > 0 && d.repeats < THINKER_REPEAT_STEPS;
+  return {
+    needsProbe() { const d = tracker.diffSince(prev); return !d.madeRealProgress && !thinksOn(d) && d.commandOpen && busyOnly < MAX_BUSY_CHECKS; },
+    total: () => { const d = tracker.diffSince(null); return d.madeRealProgress || d.softEvents > 0 ? d.summary : ""; },
+    check({ elapsedMs, busy = false } = {}) {
+      const d = tracker.diffSince(prev); const at = formatRunDuration(elapsedMs);
+      const out = (verdict, text, more = {}) => ({ verdict, active: verdict === "active", elapsedMs, summary: d.summary, madeRealProgress: d.madeRealProgress, text: `Activity check (${at}): ${text}`, ...more });
+      const stop = (why) => {
+        const last = lastTool(); const error = `stalled: ${why}${last ? `; last tool: ${String(last).slice(0, 160)}` : ""}`;
+        return out("stalled", `stopped — ${error.replace(/^stalled: /, "")}.`, { error });
+      };
+      const works = () => { workedAt = elapsedMs; spin = 0; noisy = 0; since = prev; };
+      prev = tracker.snapshot();
+      if (d.madeRealProgress || thinksOn(d)) {
+        works(); busyOnly = 0;
+        return out("active", `active — ${d.summary}; continuing.`);
+      }
+      if (busy && d.commandOpen && busyOnly < MAX_BUSY_CHECKS) {
+        works(); busyOnly++;
+        return out("active", "active — a long command is still working on this PC; continuing.");
+      }
+      if (d.repeats > 0 || d.softRepeats > 0) {
+        if (++spin < THINKER_SPIN_CHECKS) return out("repeating", `repeating the same steps or text, with no new reads or results (${spin} of ${THINKER_SPIN_CHECKS} such checks before it is stopped).`);
+        const all = tracker.diffSince(since);
+        const facts = [all.repeats && `${many(all.repeats, "repeated step")} with the same result`, all.softRepeats && `${many(all.softRepeats, "repeated line")} of text`].filter(Boolean).join(", ");
+        return stop(`going in circles for ${formatRunDuration(elapsedMs - workedAt)} (${facts})`);
+      }
+      if (d.events > 0) {
+        if (++noisy >= NOISY_CHECKS) return stop(`no thinking, reading or answer for ${formatRunDuration(elapsedMs - workedAt)}, only status messages`);
+        return out("waiting", "waiting — only status messages since the last check, no new thinking or reads yet.");
+      }
+      return out("waiting", "waiting — no output since the last check; the silence limit decides how long that may last.");
     },
   };
 }

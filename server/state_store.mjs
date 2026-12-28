@@ -1433,7 +1433,7 @@ export const DEFAULT_SAFETY = Object.freeze({
   maxParallelWorkers: 6, localMaxConcurrent: 1, minFreeRamGb: 6, maxCpuPct: 95, maxGpuPct: 85, maxVramPct: 85, singleHeavyTask: true,
   useGitWorktrees: true, // v1.2.5 Wave 3: isolated git worktrees for parallel writable bees (safe no-op outside git)
   workerStallSec: 360, queenStallSec: 240, // v1.2.34 silence watchdog: kill a CLI run with no output for this long (0 = off)
-  workerMaxSec: 0, queenMaxSec: 900, // v2.8.3 (WRK-24) hard run ceiling in awake time (0 = off: a worker is judged by its real work); same values in runners.mjs
+  workerMaxSec: 0, queenMaxSec: 0, // v2.8.3 (WRK-24) hard run ceiling in awake time (0 = off: a run is judged by its real work, a Queen or Lead also by new thinking); same values in runners.mjs
 });
 
 /** Integer ranges for every numeric safety setting: [min, max]. */
@@ -2296,6 +2296,14 @@ export class StateStore {
       workerLimitMoved = Boolean(saved);
     }
     this.state.settings.workerLimitV2122 = true;
+    // v1.1.1 (WRK-24) one-time, in the same way: the old default of 900 s ended a Queen or Lead that was still thinking. A 900
+    // that was typed on purpose looks the same and moves too; picked again from now on, it stays.
+    let queenLimitMoved = false;
+    if (savedSettings.queenLimitV111 !== true) {
+      if (saved && this.state.settings.safety.queenMaxSec === 900) this.state.settings.safety = { ...this.state.settings.safety, queenMaxSec: 0 };
+      queenLimitMoved = Boolean(saved);
+    }
+    this.state.settings.queenLimitV111 = true;
     this.state.settings.browserApprovals = normalizeBrowserApprovals(this.state.settings.browserApprovals); // v2.4.4
     try {
       this.state.settings.localModel = normalizeLocalModel(this.state.settings.localModel ?? "");
@@ -2510,7 +2518,7 @@ export class StateStore {
       }
     }
     const beesCounted = this.backfillDroppedBees(beesBackfill) && Boolean(saved); // v1.1.1 (BEE-01) one-time
-    if (stale || timesFixed || migrated || beesCounted || repaired || bgZonesMoved || linkClickMoved || workerLimitMoved || planRunsChanged || archivesMoved || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
+    if (stale || timesFixed || migrated || beesCounted || repaired || bgZonesMoved || linkClickMoved || workerLimitMoved || queenLimitMoved || planRunsChanged || archivesMoved || loaded.status === "corrupt") { try { this.save(); } catch { /* reported on the next save */ } }
     this.syncShellSettings();
   }
 
