@@ -82,7 +82,7 @@ Royal-Swarm stops trying the same thing again and asks the user with one card. N
 | Constant | Value | Where | Meaning |
 |---|---|---|---|
 | `STUCK_TRIGGERS` | task_exhausted, same_attempt_twice, wax_seal_repeat, blind_review_repeat, qa_findings | server/stuck_loop.mjs | What counts as stuck |
-| `STUCK_EXCLUDED` | quota, conflict, timeout, stall, blocked_asset, stopped, tool_denied | server/stuck_loop.mjs | What never counts |
+| `STUCK_EXCLUDED` | quota, auth, conflict, timeout, stall, blocked_asset, stopped, tool_denied | server/stuck_loop.mjs | What never counts |
 | `STUCK_ACTIONS` | investigate, council, retry, leave | server/stuck_loop.mjs | The four buttons |
 | `STUCK_TAIL_MAX_CHARS` | 1600 | server/stuck_loop.mjs | Longest piece of check output that is kept |
 

@@ -11,6 +11,7 @@
 //   - Escape, a right-click, pointercancel, lost pointer capture or window blur cancel cleanly with nothing left behind.
 // The geometry / order math is pure and shared by web/app.js and tests/v1218_model_drag.test.mjs.
 import { frameCoalescer } from "./hold_move.js";
+import { isVisibleModel } from "./model_login.js";
 
 export const DRAG_SLOP = 5;
 /** Presses on these never start a card drag (the BURN / NORMAL / SAVE pill keeps working with a plain click). */
@@ -39,7 +40,7 @@ export function isQuotaProvider(p) {
  */
 export function splitModelGroups(providers) {
   const list = Array.isArray(providers) ? providers : [];
-  const shown = list.filter((p) => p && (p.available || p.usage?.weeklyPct != null) && !p.needsApiKey && !p.needsSignIn);
+  const shown = list.filter(isVisibleModel);
   const quota = []; const unmetered = []; const needsSignIn = []; const needsApiKey = []; const notInstalled = [];
   for (const p of shown) (isQuotaProvider(p) ? quota : unmetered).push(p);
   // the hidden rest: login CLIs waiting on sign-in, BYOK harnesses waiting for a key, providers simply not installed

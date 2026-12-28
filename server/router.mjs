@@ -274,9 +274,9 @@ function leadBlock(state, p, { capMatters = true } = {}) {
   if (!p) return "not configured";
   if (state.refused?.has(p.id)) return "a tool it needs was refused twice"; // v2.12.2 (WRK-30)
   if (state.quotaOut?.has(p.id)) return "out of quota (its last run was turned away)";
+  if (p.needsSignIn === true && p.enabled !== false) return "not signed in"; // before "not installed": such a seat is there, but not available
   if (p.available === false) return "not installed";
   if (p.enabled === false) return "switched off";
-  if (p.needsSignIn === true) return "not signed in";
   if (p.needsApiKey === true) return "waiting for an API key";
   if (p.prio === "save") return "on SAVE";
   if (p.tier !== "local") {
@@ -488,7 +488,7 @@ export function pickScout(state, slot = DEFAULT_SCOUT_MODEL, { loop = false, exc
     const model = slotModelForSeat(p, cfg.model);
     return { ok: true, providerId: p.id, provider: p, model, effort, scout: true, reason: `scout -> ${p.id}${model ? ` ${model}` : ""} (Scout slot)` };
   }
-  const why = !p ? "not configured" : p.prio === "save" ? "on SAVE" : !eligible(p) ? "unavailable" : "at its cap";
+  const why = !p ? "not configured" : p.prio === "save" ? "on SAVE" : p.needsSignIn === true ? "not signed in" : !eligible(p) ? "unavailable" : "at its cap";
   const fb = pickForTask("read_heavy", state, { loop, exclude: [...skip, cfg.providerId, "fable"] });
   if (!fb.ok) return { ...fb, reason: `scout: ${cfg.providerId} ${why}; ${fb.reason}` };
   return { ...fb, model: null, effort, scout: true, fallback: true, reason: `scout: ${cfg.providerId} ${why} -> next read_heavy seat in drag order (${fb.reason})` };
@@ -734,6 +734,7 @@ function eligible(p) {
 /** v2.8.0: why an automatic pick may not use this seat for a worker right now (null = it may). One short phrase. */
 export function workerSeatBlock(p, state) {
   if (!p) return "not configured";
+  if (p.needsSignIn === true && p.enabled !== false && p.prio !== "save") return "not signed in"; // on SAVE a sign-in would not help
   if (!eligible(p)) return "unavailable";
   if (p.prio === "save") return "on SAVE";
   return isExhausted(p, "worker", state) ? "at its cap" : null;
@@ -788,7 +789,7 @@ export function pickForTask(taskType, state, { manual = null, exclude = [], loop
     let p = providers[manual];
     if (manual === "local") p = rankCandidates(state, all.filter((x) => x.tier === "local" && eligible(x)), "worker")[0]?.p;
     if (!p) return { ok: false, providerId: null, reason: `manual target '${manual}' not configured`, blocked: "missing" };
-    if (!eligible(p)) return { ok: false, providerId: null, reason: `manual target '${p.id}' not installed/reachable`, blocked: "unavailable" };
+    if (!eligible(p)) return { ok: false, providerId: null, reason: p.needsSignIn === true ? `manual target '${p.id}' is not signed in` : `manual target '${p.id}' not installed/reachable`, blocked: "unavailable" };
     if (!isQueenTask) {
       const gate = protocolAllowsStart(state.protocol, state.activeCount || 0, { manual: true, maxWorkers });
       if (!gate.ok) return { ok: false, providerId: null, reason: gate.reason, blocked: "protocol" };
@@ -914,15 +915,17 @@ export function buildRouterState({ providers = {}, telemetry = {}, priorities = 
  *  - 2+ accounts: the provider's explicit opt-in policy (autoRotate + tosAcknowledged) -> pickAccount() (most headroom,
  *    rate-limited accounts in cooldown skipped); otherwise the user's primary (active) account only.
  *  - stickyAccountId (a resumed CLI session) keeps the account the session was created under while it still exists.
+ *  - skipAccountIds (v1.1.4): accounts that turned out to be signed out. The user's rotation setting still decides about the rest.
  * Returns { account, env, reason } where env is ONLY the provider's config-dir variable (merged by runners.startRun()
  * under stripAccessToken(), BG-02).
  */
-export function selectRunAccount(providerId, pool, { stickyAccountId = null, now = Date.now() } = {}) {
+export function selectRunAccount(providerId, pool, { stickyAccountId = null, skipAccountIds = [], now = Date.now() } = {}) {
   const key = accountProviderFor(providerId);
   if (!key || !pool || typeof pool.list !== "function") return null;
   let accounts;
   try { accounts = pool.list({ provider: key }); } catch { return null; }
   if (!Array.isArray(accounts) || accounts.length < 2) return null;
+  if (skipAccountIds.length) accounts = accounts.filter((a) => !skipAccountIds.includes(a.id));
   let account = null; let reason = "";
   const sticky = stickyAccountId ? accounts.find((a) => a.id === stickyAccountId) : null;
   if (sticky) { account = sticky; reason = "resumed session keeps its account"; }

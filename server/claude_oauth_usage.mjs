@@ -244,3 +244,94 @@ export function createOauthUsageCache({ credsPath, credsPaths, keychain = null, 
     peek: () => last,
   };
 }
+
+// ==== Sign-in health: when does the Claude login end, and is it over? (TEL-02) ====
+const LOGIN_CODE_RE = /^[a-z][a-z_]{0,39}$/i;
+const epochMs = (v) => { const n = typeof v === "number" || /^\d+$/.test(String(v ?? "")) ? Number(v) : Date.parse(String(v ?? "")); return Number.isFinite(n) && n > 0 ? (n < 1e12 ? n * 1000 : n) : null; };
+
+/**
+ * What a credentials JSON says about the login itself: { hasAccess, hasRefresh, loginEnded, loginExpiresAt }, or null when it says
+ * nothing (no JSON, no Claude login in it). Only these four facts ever leave this function: never a token, a path or an account.
+ */
+export function parseClaudeLogin(json) {
+  let o;
+  try { o = JSON.parse(String(json).replace(/^\uFEFF/, ""))?.claudeAiOauth; } catch { return null; }
+  if (!o || typeof o !== "object" || Array.isArray(o)) return null;
+  const has = (v) => typeof v === "string" && v.trim() !== "";
+  // An unknown shape proves nothing: at least one of the login's own fields has to be there.
+  if (!["accessToken", "refreshToken", "loginEnded"].some((k) => Object.hasOwn(o, k))) return null;
+  const ended = o.loginEnded;
+  return {
+    hasAccess: has(o.accessToken), hasRefresh: has(o.refreshToken),
+    loginEnded: ended === undefined || ended === null || ended === false || ended === "" ? null : typeof ended === "string" && LOGIN_CODE_RE.test(ended) ? ended : "ended",
+    loginExpiresAt: epochMs(o.loginExpiresAt) ?? epochMs(o.refreshTokenExpiresAt),
+  };
+}
+
+/** Positively over: Claude Code wrote down that the login ended, or both tokens are empty. No information is never "over". */
+export const claudeLoginOver = (login) => Boolean(login && (login.loginEnded || (!login.hasAccess && !login.hasRefresh)));
+/** A login that can really be used: it is not over, and its end date (when known) is still ahead. */
+export const claudeLoginValid = (login, nowMs = Date.now()) => Boolean(login) && !claudeLoginOver(login) && !(login.loginExpiresAt && login.loginExpiresAt <= nowMs);
+
+/** The ONE credentials file the installed Claude CLI signs in with. Never a Claude-Data profile, which belongs to another app. */
+export function claudeLoginFile({ env = process.env, home = os.homedir() } = {}) {
+  const dir = typeof env?.CLAUDE_CONFIG_DIR === "string" && env.CLAUDE_CONFIG_DIR.trim() ? env.CLAUDE_CONFIG_DIR : home ? path.join(home, ".claude") : "";
+  return dir ? path.join(dir, ".credentials.json") : null;
+}
+
+/** Every folder where the person who runs this keeps a Claude login: ~/.claude, their own CLAUDE_CONFIG_DIR and the Claude-Data profiles. */
+const REAL_LOGIN_DIRS = [path.join(os.homedir(), ".claude"), process.env.CLAUDE_CONFIG_DIR, path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "Claude-Data")].filter(Boolean);
+/** A path as it is written and as it really lies on the disk (a link, a short name). */
+const spellings = (p) => {
+  const out = [path.resolve(p)];
+  for (let dir = out[0], rest = ""; ; rest = path.join(path.basename(dir), rest), dir = path.dirname(dir)) {
+    try { out.push(path.join(fs.realpathSync.native(dir), rest)); break; } catch { if (path.dirname(dir) === dir) break; }
+  }
+  return out.map((x) => (process.platform === "win32" ? x.toLowerCase() : x));
+};
+const within = (file, dir) => spellings(dir).some((d) => spellings(file).some((f) => { const r = path.relative(d, f); return r === "" || (r !== ".." && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r)); }));
+/** Under the test runner the real user's login is never opened, whichever way a test arrives at its path. */
+const realUserUnderTest = (f) => Boolean(process.env.NODE_TEST_CONTEXT) && Boolean(f) && REAL_LOGIN_DIRS.some((d) => within(f, d));
+
+/**
+ * Metadata of the Claude login: { hasAccess, hasRefresh, loginEnded, loginExpiresAt } or null (missing, unreadable, unknown shape:
+ * all of them prove nothing). `file` = exactly this file; `json` = an already read Keychain item.
+ */
+export function inspectClaudeLogin({ env = process.env, home = os.homedir(), file = null, json = null } = {}) {
+  if (json != null) return parseClaudeLogin(json);
+  const f = file || claudeLoginFile({ env, home });
+  if (!f || realUserUnderTest(f)) return null;
+  try {
+    const st = fs.statSync(f);
+    return st.isFile() && st.size <= MAX_CREDS_BYTES ? parseClaudeLogin(fs.readFileSync(f, "utf8")) : null;
+  } catch { return null; }
+}
+
+/**
+ * The live view of that login for the server: peek() -> { login, changedAt } without waiting. The file is read again only when it changed.
+ * On macOS without a file the Keychain item is asked in the background, at most once a minute (refresh() waits for it).
+ */
+export function createClaudeLoginWatch({ env = process.env, home = os.homedir(), file = null, keychain = null, now = Date.now, keychainMs = 60_000 } = {}) {
+  const f = file || claudeLoginFile({ env, home });
+  const real = realUserUnderTest(f);
+  let stamp = ""; let login = null; let changedAt = 0;
+  let chain = null; let chainAt = 0; let chainRead = 0; let asking = null;
+  const askKeychain = () => {
+    if (typeof keychain !== "function") return Promise.resolve();
+    asking ||= Promise.resolve().then(keychain).then((json) => {
+      const next = json ? parseClaudeLogin(json) : null;
+      if (JSON.stringify(next) !== JSON.stringify(chain)) { chain = next; chainAt = now(); }
+    }, () => { /* no answer proves nothing */ }).finally(() => { chainRead = now(); asking = null; });
+    return asking;
+  };
+  function peek() {
+    let st = null;
+    try { st = real ? null : fs.statSync(f); } catch { st = null; }
+    const cur = st ? `${st.mtimeMs}|${st.size}` : "";
+    if (cur !== stamp) { stamp = cur; login = st ? inspectClaudeLogin({ env, home, file }) : null; changedAt = st ? st.mtimeMs : 0; }
+    if (login || typeof keychain !== "function") return { login, changedAt };
+    if (now() - chainRead >= keychainMs) void askKeychain();
+    return { login: chain, changedAt: chainAt };
+  }
+  return { peek, async refresh() { if (!peek().login) await askKeychain(); return peek(); } };
+}

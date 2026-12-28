@@ -199,13 +199,13 @@ describe("v1.2.21 static wiring", () => {
     assert.doesNotMatch(idx.slice(idx.indexOf("const storedKeyPresent"), idx.indexOf("const getDiscovery")), /getKey/);
     assert.match(idx, /disc = null; broadcast\("discovery", \{ reason: "keys" \}\);/);
   });
-  test("renderModels: footer text variants + tooltip with names; isShownProvider hides needsApiKey", () => {
-    assert.match(rm, /const \{ quota, unmetered, hidden,( needsSignIn,)? needsApiKey, notInstalled \} = splitModelGroups\(all\);/);
+  test("renderModels: footer text variants + tooltip with names; the shared isVisibleModel hides needsApiKey", () => {
+    assert.match(rm, /const \{ quota, unmetered, needsSignIn, needsApiKey, notInstalled \} = splitModelGroups\(all\);/);
     assert.match(rm, /needsApiKey\.length === 1 \? "needs" : "need"/);
     assert.match(rm, /`\+\$\{notInstalled\.length\} not installed · \$\{keyTxt\}`/);
     assert.match(rm, /`Needs API key: \$\{names\(needsApiKey\)\}`/); assert.match(rm, /`Not installed: \$\{names\(notInstalled\)\}`/);
     assert.match(rm, /<div class="models-hidden muted" data-tip="\$\{esc\(tip\)\}"><span class="models-hidden-txt">\$\{esc\(txt\)\}<\/span><\/div>/);
-    assert.match(app, /const isShownProvider = \(p\) => \(p\.available \|\| usageOf\(p\)\.weeklyPct != null\) && !p\.needsApiKey( && !p\.needsSignIn)?;/);
+    assert.match(fs.readFileSync(path.join(ROOT, "web", "model_login.js"), "utf8"), /export const isVisibleModel = .*!p\.needsApiKey && !p\.needsSignIn;/); assert.doesNotMatch(app, /isShownProvider/); // v1.1.4: one rule for the list and its order
   });
   test("version synced everywhere + CHANGELOG entry + suite wired into npm test + zero npm dependencies", () => {
     const pkg = JSON.parse(read("package.json"));

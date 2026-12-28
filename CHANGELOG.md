@@ -2,6 +2,16 @@
 
 All notable changes to Royal-Swarm Desktop Studio (RSDS). Build files are on the GitHub releases page.
 
+## v1.1.4
+
+**Login health, automatic mid-job failover, true read-only audits & honest UI**
+
+- **Claude login health & proactive expiry warnings:** reads Claude credential login state and expiry time without touching tokens, shows an amber countdown within 7 days and red within 48 hours with a one-click Sign in button, warns before starting a Studio job if the login will end during the run, and shows a red signed-out banner at the top of Model Controls the moment a login ends.
+- **Automatic auth failover & job parking:** detects CLI login failures even when returned only in answer text or event streams, automatically moves Lead, Queen, and worker turns to the next allowed seat (strictly respecting SAVE, disabled models, caps, and pinned seats), and pauses the job keeping every finished worker report when no Lead seat is free so Resume picks up straight at Lead review.
+- **True read-only Studio jobs:** read-only audits skip the unsaved-files card, Git commits, snapshots, worktrees, Wax/Proof Seals, and Merge/Keep actions, force every task read-only, skip `planned.md` edits (except signed Start Work completion ticks when clean), and close cleanly reporting that no files were changed.
+- **Full Lead reports & shell-aware read-only routing:** Leads receive newline-preserved reports up to a shared 24,000-character review budget (48,000 for Antigravity) with per-job spilled report files accessible via `--add-dir`, read-only tasks that need shell/git commands route automatically to Codex read-only sandbox, and superseded `[blocked]` results stop repeating across later rounds.
+- **Honest folder cards, Bees panel, checklists & sidebar:** keeps `AppData` and system folders blocked while posting a clear system explanation whenever a requested folder card is refused or missing; counts only truly busy departments in `Studio · N active` and Hive View's footer; replaces stale `Working...` text on blocked/failed departments; settles Studio step checklists on finish, failure, stop, and pause; numbers Model Controls in one gap-free visible priority order with routing tooltips; and labels Finished Bees with both listed and all-time counts.
+
 ## v1.1.3
 
 **Splash screen glow shape & polish fixes**

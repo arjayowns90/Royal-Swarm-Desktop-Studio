@@ -108,7 +108,7 @@ describe("1. the Queen stays put and may dispatch Fable bees", () => {
     }
     assert.equal(isExhausted({ quotaGroup: "claude", queenOnly: true, fiveHPct: 85 }, "head"), false, "the Queen herself keeps her reserve");
     const over = await makeOrch({ st: { over: { fable: { needsSignIn: true } } } }).orch.resolveWorker({ taskType: "code", provider: "fable" });
-    assert.equal(over.providerId, "codex"); assert.match(over.reason, /fable skipped: unavailable/);
+    assert.equal(over.providerId, "codex"); assert.match(over.reason, /fable skipped: not signed in/); // v1.1.4 (HST-25): said as it is
   });
 
   test("a bee gets Fable only when its task names it: never by a specialty, cheap or not", () => {

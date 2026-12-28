@@ -48,6 +48,8 @@ import { fixBrief } from "./parallel_qa.mjs";
 import { RETURN_INSTRUCTION, neutralizeReturnLabels, parseWorkerReturn, returnLines, returnSummary } from "./worker_return.mjs";
 import { cleanOwns, hideQuotedMarks, normalizeOwnedPath, pathsOverlap } from "./wave_planner.mjs";
 import { isObj } from "./shared_utils.mjs";
+import { createReportFiles, reportRules, reviewList } from "./studio_reports.mjs";
+import { studioChecklist } from "./step_checklist.mjs";
 
 // ==== Limits and states — the fixed numbers, and which status means what ====
 export const STUDIO_MAX_TIER = 3;
@@ -196,6 +198,7 @@ export function parseLeadReply(reply) {
     .map((t) => ({
       task: String(t.task ?? t.brief).trim(), name: oneLine(t.name, 60) || null, taskType: leadTaskType(t.taskType),
       owns: strings(t.owns), needs: strings(t.needs, 20), files: strings(t.files), leaveAlone: strings(t.leaveAlone), readOnly: t.readOnly === true, effort: ["low", "medium", "high"].includes(t.effort) ? t.effort : null,
+      ...(t.needsShell === true ? { needsShell: true } : {}), ...(strings(t.replaces, 10).length ? { replaces: strings(t.replaces, 10) } : {}), // v1.1.4 (WRK-41, HST-26)
       ...namedSeat(t),
       ...(typeof t.produces === "string" && OBLIGATION_ID_RE.test(t.produces.trim()) ? { produces: t.produces.trim() } : {}), // v2.9.0: the contract obligation this task delivers
     }));
@@ -283,8 +286,9 @@ export function studioQueenBlock(departments, sharedPaths = []) {
     "Append this section to dispatch (use `needs` only when a department must wait for another one):",
     "DEPT_DISPATCH:",
     "```json",
-    '{"departments": [{"dept": "<department id>", "brief": "<outcome, constraints, how to check it>", "needs": ["<department id>"]}]}',
+    '{"departments": [{"dept": "<department id>", "brief": "<outcome, constraints, how to check it>", "needs": ["<department id>"], "readOnly": false}]}',
     "```",
+    'Set "readOnly": true when a department only reads, checks or audits. When every department is read-only, the job changes no file and makes no commit, no branch and no copy, and there is nothing to Merge or Keep. Never use it for work that has to change a file.',
   ].filter(Boolean).join("\n");
 }
 
@@ -385,7 +389,9 @@ export function createStudio({
   queenProviderId = () => "fable", runCheck = runCheckCommand, now = Date.now, climbSummary = () => null, buzzSummary = () => null, proposeClimb = null,
   fileChecks = null, // v2.12.2 (HST-17): createFileChecks() of server/uncommitted_files.mjs; null = nobody can be asked
   prover = () => null, // v2.9.0: createProofService() of server/proof_capture.mjs; null = no pictures are taken
+  dataDir = null, // v1.1.4 (HST-26): long worker reports are saved below it; null = they are only shortened
 }) {
+  const reportFiles = createReportFiles({ dataDir, scrub: scrubWorkerText });
   const live = new Map(); // jobId -> running context
   const locks = new Map(); // key -> mutex
   const lockFor = (key) => {
@@ -462,7 +468,7 @@ export function createStudio({
       id: job.id, status: job.status, reason: job.reason || null, threadId: job.threadId, workspace: job.workspace, launchesUsed: s.launches || 0, launchesMax: studioLaunchLimit(0, job.limits?.maxLaunches),
       waxSeal: s.waxSeal || { status: "idle", summary: null, checkedAt: null }, pollenTotal: tasks.length, pollenDone: tasks.filter((t) => t.status === "done").length,
       snapshotId: s.snapshotId || null, integrationRef: job.integrationRef || null, integrationHead: s.integrationHead || null, outsideChanges: (s.outsideChanges || []).slice(0, 20), outsideCount: (s.outsideChanges || []).length, councilRunId: job.council?.runId || null, startedAt: s.startedAt || null,
-      stopAfterCycle: Boolean(registry.get(job.id)?.stopAfterCycle),
+      stopAfterCycle: Boolean(registry.get(job.id)?.stopAfterCycle), ...(s.readOnlyJob ? { readOnlyJob: true } : {}), ...(s.signedOutParked && job.status === "parked" ? { signedOutParked: true } : {}),
       ...(s.proofSeal ? { proofSeal: s.proofSeal } : {}), ...(s.gate ? { gate: s.gate } : {}),
       ...(s.fencedChanges?.length ? { fencedChanges: s.fencedChanges.slice(0, MAX_FENCED), fencedCount: s.fencedChanges.length } : {}),
       ...(s.blindReview?.status ? { blindReview: { status: s.blindReview.status, summary: s.blindReview.summary || null, reviews: s.blindReview.reviews || 0, findings: (s.blindReview.findings || []).slice(0, 5).map((f) => ({ severity: f.severity, file: f.file, problem: oneLine(f.problem, 200), confirmed: f.confirmed })), findingsCount: (s.blindReview.findings || []).length, binaryCount: (s.blindReview.binaries || []).length } } : {}),
@@ -487,6 +493,7 @@ export function createStudio({
     if (!job || !tasks.length) return "idle";
     const lead = tasks.find((t) => t.tier === 2);
     if (["done", "failed", "blocked"].includes(lead?.status)) return lead.status;
+    if (PAUSED_JOB.includes(job.status) && lead && OPEN_TASK.includes(lead.status)) return "paused"; // v1.1.4 (BEE-02)
     return tasks.some((t) => t.status === "working") ? "working" : "idle";
   }
 
@@ -605,7 +612,9 @@ export function createStudio({
     return {
       id: job.id, projectId: job.projectId, threadId: job.threadId, project, directive, isolated: job.workspace !== "in_place_checkpointed",
       turn: { id: job.id, stopped: false, studio: true }, budget: createStudioBudget({ stored: job.limits?.maxLaunches, used: Math.max(0, Math.trunc(Number(job.spent?.launches) || 0)) }),
-      quotaRefunds: Math.max(0, Math.trunc(Number(job.spent?.quotaRefunds) || 0)), quotaOut: false,
+      quotaRefunds: Math.max(0, Math.trunc(Number(job.spent?.quotaRefunds) || 0)), quotaOut: false, signedOut: false,
+      readOnlyJob: job.spent?.readOnlyJob === true, // HST-28: decided once, when the job started
+      reviewed: new Map(), // HST-26: leadSeat() -> the tasks that very session has already reviewed in this run of the job
       // departments that finished before a restart are not in ctx.depts any more, but their launches still count
       byDept() {
         return { ...(job.spent?.byDept || {}), ...Object.fromEntries([...this.depts].map(([k, v]) => [k, v.launches])) };
@@ -716,7 +725,11 @@ export function createStudio({
   /** For every brief of an Isolated job: what the user left out of its copy. */
   const missingNote = (ctx) => (ctx.isolated ? missingFilesNote(ctx.fileChoice?.missing) : "");
 
+  /** HST-28: the folder this job's Leads and read-only bees look at. A read-only job reads the project itself: it has no copy. */
+  const workRoot = (ctx) => (ctx.isolated && !ctx.readOnlyJob ? ctx.integration.cwd : ctx.project.path);
+
   async function prepareWorkspace(ctx) {
+    if (ctx.readOnlyJob) return; // HST-28: no save, no snapshot, no branch and no worktree for work that writes nothing
     if (!ctx.isolated) {
       if (ctx.snapshotId) return;
       const snap = await takeSnapshot(ctx.project, { jobId: ctx.id });
@@ -860,24 +873,39 @@ export function createStudio({
   }
 
   // ==== Workers — one task from claim to integration, with bounded retries ====
-  const NOT_NOW = /\b(?:protocol|wind_down|end_now|update restart|quota|cap|rate[- ]?limit|exhausted|save|no eligible)\b/i;
+  const NOT_NOW = /\b(?:not signed in|protocol|wind_down|end_now|update restart|quota|cap|rate[- ]?limit|exhausted|save|no eligible)\b/i;
 
   const fullTilt = () => store.getProtocol() === "full_tilt";
   /** May this job's tasks and departments overlap in time? Each writer then has its own worktree; everything else is serial. */
-  const parallelJob = (ctx) => ctx.isolated && fullTilt();
+  const parallelJob = (ctx) => (ctx.isolated || ctx.readOnlyJob) && fullTilt();
+  /** HST-25: the seat was turned away (no quota, or signed out). Nobody's failed attempt: the work moves on, and the launch is given back. */
+  const seatGone = (r, cli = r?.cli) => r?.failureKind === "quota" || (r?.failureKind === "auth" && Boolean(cli)); // a local server's 401 has no login to go back to: an ordinary failed try
+  /** Say it in the chat once per seat and job; Queen Bee's notes get it too. */
+  function noteSeatGone(ctx, dept, r, who = "") {
+    if (r.failureKind === "quota") { ctx.notes.push(`${r.providerId} ran out of quota, so its work moved to another seat`); return; }
+    const p = orch().lastProviders?.[r.providerId];
+    const key = `auth:${p?.cli || r.providerId}`;
+    if (ctx.saidSeat.has(key)) return;
+    ctx.saidSeat.add(key);
+    const text = `${dept.name}${who}: ${p?.label || r.providerId} is not signed in, so its work goes to another seat.`;
+    ctx.notes.push(text);
+    say(ctx.threadId, `${text} Finished reports are kept. You can sign in at the top of Model Controls.`, { studioJobId: ctx.id });
+  }
   const lockIf = (on, key) => (on ? lockFor(key) : (fn) => fn());
   /** A scout type (audit) never writes: the orchestrator gives it no worktree, so it must look at the job's branch. */
   const isReadOnly = (brief) => brief.readOnly === true || isScoutItem({ taskType: brief.taskType });
 
   function workerPrompt(ctx, dept, brief, { attempt, feedback }) {
-    const inPlace = !ctx.isolated;
+    const inPlace = !ctx.isolated || ctx.readOnlyJob;
+    const reads = isReadOnly(brief);
     const extra = orch().projectExtraFolders?.(ctx.project) || [];
     return [
       `You are a worker of the "${dept.name}" department. Do exactly this task and nothing else. Do not start other agents or sub-agents.`,
       `Files you may change: ${(isReadOnly(brief) ? "" : [...(brief.sharedGrants?.length ? brief.sharedGrants : dept.owns)].join(", ")) || "none (read-only task)"}. A change anywhere else is rejected.`,
       brief.leaveAlone?.length && !isReadOnly(brief) ? `Leave these alone, even inside your folders: ${brief.leaveAlone.join(", ")}. ${inPlace ? "Do not touch them." : "A change there fails the task."}` : "",
       extra.length ? `Read-only reference folders (never write there): ${extra.join(", ")}` : "",
-      inPlace ? "You work in the project folder itself. Other people may be editing it: leave files you did not need to change alone. Do not use git." : "",
+      inPlace && !reads ? "You work in the project folder itself. Other people may be editing it: leave files you did not need to change alone. Do not use git." : "",
+      reads ? `You only read${inPlace ? ", in the project folder itself" : ""}. Git may be used for looking only (status, log, diff, show, blame). Never run a git command that changes a file, the index, a branch or the history.` : "",
       gate().roleCard(ctx.projectId, dept.name) && `\n${gate().roleCard(ctx.projectId, dept.name)}`,
       missingNote(ctx) && `\n${missingNote(ctx)}`,
       `\n## Task\n${brief.task}`,
@@ -895,10 +923,11 @@ export function createStudio({
     const dept = rows().getDepartment(task.deptId);
     if (!dept) return finishTask(ctx, task, null, { status: "blocked", summary: "This department no longer exists." });
     const brief = readBrief(task);
-    if (ctx.gateMode === "read_only") brief.readOnly = true; // MTH-04: enforced here, whatever the Lead planned
+    if (ctx.gateMode === "read_only" || ctx.readOnlyJob) brief.readOnly = true; // MTH-04, HST-28: enforced here, whatever the Lead planned
     const grants = brief.sharedGrants || [];
     const readOnly = isReadOnly(brief);
     const image = brief.taskType === "image_gen"; // HST-12: a picture goes to a real generator, so a named seat never decides it
+    if (ctx.readOnlyJob && image) return finishTask(ctx, task, null, { status: "blocked", summary: "Not started: this job is read-only, and a picture would write a file." });
     if (image && (brief.provider || brief.model) && !ctx.saidSeat.has(task.id)) {
       ctx.saidSeat.add(task.id);
       const why = `the picture "${oneLine(brief.name || brief.task, 60)}" goes to a free picture generator, not to ${[brief.provider, brief.model].filter(Boolean).join(" ")}: a named seat does not count for pictures`;
@@ -989,7 +1018,8 @@ export function createStudio({
             const item = {
               task: workerPrompt(ctx, dept, brief, { attempt: n, feedback }), name: brief.name || `${oneLine(dept.name, 24)} bee`, taskType: brief.taskType || "code",
               ...(image ? { provider: null } : { provider: brief.provider || null, ...(brief.provider || brief.model ? { seatChoice: "lead" } : {}), ...(brief.model ? { model: brief.model } : {}) }), effort: effortForAttempt(brief.effort, n), readOnly, deptId: dept.id, specialty: effectiveSpecialty(dept), ...(grants.length ? { sharedGrants: grants } : {}),
-              ...(ctx.isolated ? (readOnly ? { reviewCwd: ctx.integration.cwd } : { worktree: true }) : {}),
+              ...(readOnly && brief.needsShell ? { needsShell: true } : {}), // WRK-41
+              ...(ctx.isolated && !ctx.readOnlyJob ? (readOnly ? { reviewCwd: ctx.integration.cwd } : { worktree: true }) : {}),
               studio: { workerId, jobId: ctx.id, taskId: task.id, deptId: dept.id, attempt: n, title: oneLine(brief.task, 400), files: brief.files || [], refusedSeats: [...denials].filter(([, c]) => c >= 2).map(([id]) => id), directive: ctx.directive, snapshotId, ...(ctx.proof ? { proof: ctx.proof } : {}), paths: grants.length ? grants : dept.owns, onHandle: (h) => {
                 launched = true;
                 onHandle(h);
@@ -997,14 +1027,14 @@ export function createStudio({
             };
             const res = await orch().runWorkers({ threadId: ctx.threadId, items: [item], project: ctx.project, turn: ctx.turn, ...(ctx.isolated && !readOnly ? { baseRef: ctx.integration.branch, reuseWorktree: wt } : {}) });
             r = res[0] || { ok: false, error: "the worker did not start" };
-            // A seat without quota did no work, so its launch is given back, a limited number of times per job (HST-10).
-            if (r.failureKind === "quota") refundQuota(ctx, dept.id, room.reservation);
+            // A seat without quota or without a sign-in did no work, so its launch is given back, a limited number of times per job (HST-10).
+            if (seatGone(r)) refundQuota(ctx, dept.id, room.reservation);
           } catch (e) {
             r = { ok: false, error: String(e?.message || e) };
           } finally {
             room.reservation.release();
             ctx.queued.delete(workerId);
-            if (!launched || r?.failureKind === "quota") pass.refund?.();
+            if (!launched || seatGone(r)) pass.refund?.();
           }
           if (r.worktree) wt = { ...r.worktree };
           if (launched && !readOnly && r.providerId) { // v2.13.0: the exact models too, for a code check by a council
@@ -1016,7 +1046,7 @@ export function createStudio({
             ctx.makers.add(providerFamily(r.providerId));
             save(ctx, { spent: { makers: [...ctx.makers] } });
           } // whoever built it never reviews its proof
-          const said = String(r.text || "").trim();
+          const said = r.failureKind === "auth" ? "" : String(r.text || "").trim(); // HST-25: a login error is nobody's answer
           if (said || r.usage) {
             try {
               store.addMessage(dept.threadId, { role: "worker", text: said && r.failureKind === "tool_denied" ? partialText(said) : said || r.error || "No answer.", meta: { studio: true, jobId: ctx.id, workerId, providerId: r.providerId || null, model: store.getWorker?.(workerId)?.model || null }, usage: r.usage });
@@ -1043,11 +1073,12 @@ export function createStudio({
             if (r.seatBlocked) { // HST-18: the Lead's own choice cannot run. Only this task ends, and the user reads why
               giveBack({ status: "blocked", summary: oneLine(why, SUMMARY_CHARS), attempt: attempt - 1 });
               ctx.notes.push(`${dept.name}: "${oneLine(brief.name || brief.task, 60)}" was not done. ${why}`);
-              say(ctx.threadId, `${dept.name}: "${oneLine(brief.name || brief.task, 60)}" is blocked. ${why} Free that seat in Model Controls, or ask Queen Bee for this task again without a fixed seat.`, { studioJobId: ctx.id, seatBlocked: true });
+              say(ctx.threadId, `${dept.name}: "${oneLine(brief.name || brief.task, 60)}" is blocked. ${why} ${!image && (brief.provider || brief.model) ? "Free that seat in Model Controls, or ask Queen Bee for this task again without a fixed seat." : "Free a seat that can do it in Model Controls, then ask Queen Bee for this task again."}`, { studioJobId: ctx.id, seatBlocked: true });
               return { task, ok: false, status: "blocked", summary: why, workerId };
             }
             if (r.quotaExhausted) ctx.quotaOut = true;
-            if ((r.quotaExhausted || NOT_NOW.test(why) || why.startsWith(STUDIO_ISOLATION_LOST)) && !r.directiveBlocked) {
+            if (r.signedOut) ctx.signedOut = true;
+            if ((r.quotaExhausted || r.signedOut || NOT_NOW.test(why) || why.startsWith(STUDIO_ISOLATION_LOST)) && !r.directiveBlocked) {
               parkJob(ctx, why);
               giveBack({ status: "paused_on_restart", summary: why, attempt: attempt - 1 });
               return { task, ok: false, halted: true };
@@ -1062,8 +1093,8 @@ export function createStudio({
           }
           last = oneLine(neutralizeReturnLabels(r.error || said) || "the worker failed", SUMMARY_CHARS); // no return follows a failed try, so its prose must not look like one
           let raw = r.error || said || last;
-          if (r.failureKind === "quota") { // the next seat takes over at once; when none is left the launch above answers quotaExhausted
-            if (!brief.provider || image) ctx.notes.push(`${r.providerId} ran out of quota, so its work moved to another seat`);
+          if (seatGone(r)) { // the next seat takes over at once; when none is left the launch above answers quotaExhausted or signedOut
+            if (!brief.provider || image) noteSeatGone(ctx, dept, r);
             if (leftovers) feedback = leftovers;
             giveBack({ status: "queued", summary: last, attempt: attempt - 1 });
             continue;
@@ -1119,7 +1150,7 @@ export function createStudio({
           if (stuck.stop)
             noteStuck(ctx, { trigger: stuck.trigger, taskId: task.id, deptId: dept.id, title: brief.name || oneLine(brief.task, 90), error: last, tail: failureTail({ stderr: raw }), tries: n, attempts });
           if (!again)
-            return { task, ok: false, status: "failed", summary: `Failed after ${n} attempts: ${last}${stuck.stop ? " This task is stuck, so the user is asked how to go on. Do not plan it again." : ""}`, workerId };
+            return { task, ok: false, status: "failed", summary: `Failed after ${n} attempts: ${last}${stuck.stop ? ` This task is stuck${ctx.readOnlyJob ? "" : ", so the user is asked how to go on"}. Do not plan it again.` : ""}`, workerId };
           n++;
         }
         return { task, ok: false, status: "failed", summary: last };
@@ -1165,7 +1196,7 @@ export function createStudio({
     ctx.stuck = { ...(rows().getJob(ctx.id)?.spent?.stuck || {}) }; // a click may have changed an older entry meanwhile
     ctx.stuck[id] = { id, trigger, taskId, deptId, title: oneLine(title, 160), error: oneLine(failureTail({ stderr: error }), 300), tail, tries, at: now(), offered: false, investigated: false, settled: null, ...(file ? { file } : {}), ...(previousJob ? { previousJob: true } : {}), ...(attempts.length ? { attempts } : {}) };
     save(ctx, { spent: { stuck: ctx.stuck } });
-    ctx.notes.push(`Stuck: ${oneLine(title, 120)}. The user is asked how to go on, so do not send the same work out again`);
+    ctx.notes.push(`Stuck: ${oneLine(title, 120)}. ${ctx.readOnlyJob ? "Do" : "The user is asked how to go on, so do"} not send the same work out again`);
   }
 
   /** v2.9.0 (HST-12): no picture generator is free. This one task waits (no attempt is used); the job and every unrelated task go on. */
@@ -1203,9 +1234,11 @@ export function createStudio({
       gate().roleCard(ctx.projectId, dept.name) && `\n${gate().roleCard(ctx.projectId, dept.name)}${GATE_MODE_TEXT[ctx.gateMode] || ""}`,
       mem.length ? `\n## Department memory\n${mem.map((m) => `- (${m.kind}) ${m.text}`).join("\n")}` : "",
       `\n${NO_POPUP_RULES}`,
+      ctx.readOnlyJob ? `\n${READ_ONLY_JOB}` : "",
       `\n## Brief from Queen Bee\n${brief}`,
     ].filter(Boolean).join("\n");
   }
+  const READ_ONLY_JOB = "This whole job is read-only: no task can change a file, and nothing is committed or merged. Plan only tasks that read, check and report. A picture task, a task with files to change and a SHARED_FILE_REQUEST are not started.";
   /** v2.12.2 (HST-18): the seats a Lead may name right now, with their models, and the ones that would only block a task. */
   async function seatGuide() {
     let st;
@@ -1217,18 +1250,19 @@ export function createStudio({
       const why = workerSeatBlock(p, st) || (out.has(p.id) ? "out of quota" : null);
       if (why === "not configured" || why === "unavailable") continue;
       if (why) shut.push(`${p.id} (${why})`);
-      else free.push(`"${p.id}" (${seatModels(p).slice(0, 6).join(", ") || "its own model"}${p.noReadOnly === true ? "; never for read-only tasks" : ""})`);
+      else free.push(`"${p.id}" (${seatModels(p).slice(0, 6).join(", ") || "its own model"}${p.noReadOnly === true ? "; never for read-only tasks" : p.readOnlyShell === true ? "; has a read-only shell" : ""})`);
     }
-    return `Leave "provider" and "model" out and the best free seat is picked; that is right for almost every task. When the brief or the work really needs one seat, name it: "provider": "<seat id>" and, if it matters, "model": "<model id>" (a model only together with its provider). It is honored exactly, for read-only tasks too: when that seat cannot take the task, the task is blocked and no other seat steps in. Free now: ${free.join("; ") || "none"}.${shut.length ? ` Not free, so do not name them: ${shut.join(", ")}.` : ""} Pictures ("image_gen") ignore both.`;
+    const shells = Object.values(st.providers).filter((p) => p?.readOnlyShell === true && !workerSeatBlock(p, st) && !out.has(p.id)).map((p) => p.id); // WRK-41
+    return `Leave "provider" and "model" out and the best free seat is picked; that is right for almost every task. When the brief or the work really needs one seat, name it: "provider": "<seat id>" and, if it matters, "model": "<model id>" (a model only together with its provider). It is honored exactly, for read-only tasks too: when that seat cannot take the task, the task is blocked and no other seat steps in. Free now: ${free.join("; ") || "none"}.${shut.length ? ` Not free, so do not name them: ${shut.join(", ")}.` : ""} Pictures ("image_gen") ignore both. An "audit" task is always read-only, whatever "readOnly" says, and a read-only bee can only open and search files. When a read-only task has to run commands (git log, a test run that writes nothing), add "needsShell": true: it then only goes to a seat with a read-only shell (${shells.length ? `free now: ${shells.join(", ")}` : "none is free now, so do not plan such a task"}).`;
   }
   const leadPlan = (ctx, seats = "") => [
-    "\n## Now: plan the work", `Read the code you need, then list 1 to ${MAX_TASKS_PER_PLAN} tasks. ${parallelJob(ctx) ? "Independent tasks run at the same time, each worker in its own git worktree, and are merged as they finish." : "They run one after another in this order, so a later task sees the earlier ones."} Write each task so a worker who sees nothing else can do it, and give each one its own short name.`,
+    "\n## Now: plan the work", `Read the code you need, then list 1 to ${MAX_TASKS_PER_PLAN} tasks. ${parallelJob(ctx) ? ctx.readOnlyJob ? "Independent tasks run at the same time. They all read the project folder itself." : "Independent tasks run at the same time, each worker in its own git worktree, and are merged as they finish." : "They run one after another in this order, so a later task sees the earlier ones."} Write each task so a worker who sees nothing else can do it, and give each one its own short name.`,
     'A task that builds on another one lists that task in "needs" by name: it starts only after it is done and then sees its result. In "files" list the files or folders a task will change: tasks that share one run one after the other. Split the work so that most tasks need neither. A read-only task without "needs" waits for the writing tasks listed before it.',
     'Use "leaveAlone" only for files inside your own folders that a task might touch by mistake. Never list a path there that the task has to change.',
     'Only a task that really gains from Fable 5.2 (story or creative writing, game design systems, dense documents) may add "provider": "fable". Never use it for routine code, builds or bulk reads.',
     seats,
     LEAD_NO_POPUP_RULE,
-    "DEPT_DISPATCH:", "```json", '{"tasks": [{"name": "<short, unique>", "task": "<complete instructions and how to check them>", "taskType": "code|test|docs|audit|image_gen", "effort": "low|medium|high", "readOnly": false, "provider": "<optional seat id>", "model": "<optional model id of that seat>", "needs": ["<task name>"], "files": ["<file or folder>"], "leaveAlone": ["<file or folder this task must not touch>"], "produces": "<optional: the obligation id of the production contract this task delivers>"}]}', "```",
+    "DEPT_DISPATCH:", "```json", '{"tasks": [{"name": "<short, unique>", "task": "<complete instructions and how to check them>", "taskType": "code|test|docs|audit|image_gen", "effort": "low|medium|high", "readOnly": false, "needsShell": false, "provider": "<optional seat id>", "model": "<optional model id of that seat>", "needs": ["<task name>"], "files": ["<file or folder>"], "leaveAlone": ["<file or folder this task must not touch>"], "produces": "<optional: the obligation id of the production contract this task delivers>"}]}', "```",
     'Final pictures and textures are "image_gen" tasks: they go to a real picture generator, never to code that draws shapes. When no generator is free, only that task and the tasks that need it wait.',
     "When a file nobody in your department owns must change (a shared path or an unowned file), ask for it separately:",
     "SHARED_FILE_REQUEST:", "```json", '{"paths": ["<file>"], "task": "<exact change>", "reason": "<why>"}', "```",
@@ -1236,11 +1270,13 @@ export function createStudio({
   const LEAD_REVIEW = (climb) => [
     "\n## Now: review", "Check the results against the brief and the user's request. Look at the files, not only at the summaries. Then report honestly; say what was not checked.",
     "DEPT_REPORT:", "```json", '{"status": "done|rework|blocked", "summary": "<what changed, what was verified, what is open>", "memory": [{"kind": "rule|decision|note", "text": "<lasting fact worth knowing next time>"}]}', "```",
-    'With "rework" also append a DEPT_DISPATCH section in the planning format with only the missing tasks.',
+    'With "rework" also append a DEPT_DISPATCH section in the planning format with only the missing tasks. A task that does the work of one that failed or was blocked names it: "replaces": ["<name of that task>"]. The old task then counts as settled once the new one is done.',
     climb ? 'If a measurable goal is left that is worth repeated tries, you may append DEPT_PROPOSE_CLIMB: followed by a JSON climb spec (goal, kind, owns, verifier, limits). It only becomes a proposal: the user decides.' : "",
   ].filter(Boolean).join("\n");
 
-  /** One Lead turn on the department's hidden thread. A seat that is out of quota hands the same turn to the next free seat. */
+  /** Which Lead read something: the department, its seat and that seat's own session. null = no session, so nobody remembers it. */
+  const leadSeat = (dept, providerId, session) => (session ? `${dept.id}|${providerId}|${session}` : null);
+  /** One Lead turn on the department's hidden thread. A seat that is out of quota or signed out hands the same turn to the next free seat. */
   async function lead(ctx, dept, leadTask, brief, tail) {
     let said = false;
     let denied = ""; // v2.12.2 (WRK-30): what the next try is told about the refused tool call
@@ -1250,9 +1286,19 @@ export function createStudio({
       const st = await orch().routerState();
       const out = orch().quotaExcluded?.() || []; // read again every time: a seat whose rest is over may lead again
       const pick = pickLead(st, { explain: true, dept, queenProviderId: queenProviderId(), exclude: out, refused: refusedSeats() });
+      const pin = st.providers?.[dept.modelPin?.providerId] || null;
+      if (pin?.needsSignIn === true && pin.enabled !== false && !pick.pinned) { // HST-25: a Lead chosen by hand is never swapped because of a login
+        ctx.signedOut = true;
+        parkJob(ctx, `${pin.label || pin.id}, the Lead you pinned for ${oneLine(dept.name, 40)}, is not signed in. Sign in again, or take the pin off in Studio Setup`);
+        return { ok: false, halted: true };
+      }
       if (!pick.ok) {
-        const why = !out.length && denied ? `${dept.name} Lead: a tool call was refused and no other seat is free` : out.length ? orch().quotaExhaustedReason?.(`the ${oneLine(dept.name, 40)} Lead's work`) || `Quota exhausted: ${pick.reason}` : pick.reason;
+        const work = `the ${oneLine(dept.name, 40)} Lead's work`;
+        const signedOut = orch().authExcludedReason?.(work, { refused: refusedSeats() }) || null; // HST-25: said as it is, never as "out of quota"
+        const spentOut = out.length ? orch().quotaExhaustedReason?.(work) || `Quota exhausted: ${pick.reason}` : null;
+        const why = [signedOut, spentOut].filter(Boolean).join(". ") || (denied ? `${dept.name} Lead: a tool call was refused and no other seat is free` : pick.reason);
         if (out.length) ctx.quotaOut = true;
+        if (signedOut) ctx.signedOut = true;
         parkJob(ctx, `${why}${pick.suggestedLabel ? ` (you can pin ${pick.suggestedLabel}: ${pick.suggestedReason})` : ""}`);
         return { ok: false, halted: true };
       }
@@ -1263,7 +1309,7 @@ export function createStudio({
       if (!said) {
         said = true;
         try {
-          store.addMessage(dept.threadId, { role: "user", text: tail.message, meta: { studio: true, jobId: ctx.id } });
+          store.addMessage(dept.threadId, { role: "user", text: tail.saved || tail.message, meta: { studio: true, jobId: ctx.id } });
         } catch { /* history only */ }
       }
       const workerId = `lead_${newId(ctx.id.slice(-6))}`;
@@ -1271,15 +1317,15 @@ export function createStudio({
       for (const id of ids) ctx.queued.add(id); // so Stop also reaches a Lead that still waits for a free slot
       try {
         const r = await orch().runLead({
-          threadId: dept.threadId, project: ctx.project, pick, cwd: ctx.isolated ? ctx.integration.cwd : ctx.project.path, turn: ctx.turn, memoryOn: memoryOn(ctx.project, dept), sessionKey: ctx.id, workerId,
-          directive: ctx.directive, onHandle: launchHook(ctx, dept.id, room.reservation), readOnlyDirs: orch().projectExtraFolders?.(ctx.project) || [],
+          threadId: dept.threadId, project: ctx.project, pick, cwd: workRoot(ctx), turn: ctx.turn, memoryOn: memoryOn(ctx.project, dept), sessionKey: ctx.id, workerId,
+          directive: ctx.directive, onHandle: launchHook(ctx, dept.id, room.reservation), readOnlyDirs: [...(orch().projectExtraFolders?.(ctx.project) || []), ...(typeof tail.message === "function" && reportRules(pick.provider?.runner).files ? [reportFiles.folder(ctx.id)].filter(Boolean) : [])], // HST-26: this job's reports, nothing else of the app's data
           record: { name: `${oneLine(dept.name, 30)} Lead`, deptId: dept.id, studioJobId: ctx.id, studioTaskId: leadTask.id, taskType: "lead", routingReason: oneLine(pick.reason, 300) }, task: tail.title,
-          buildPrompt: ({ resuming }) => [resuming ? `You are still the Lead of "${dept.name}" (read-only).` : leadFrame(ctx, dept, brief), directiveBlock(ctx.directive), missingNote(ctx), tail.message, denied, tail.format].filter(Boolean).join("\n\n"),
+          buildPrompt: ({ resuming, session = null }) => [resuming ? `You are still the Lead of "${dept.name}" (read-only).` : leadFrame(ctx, dept, brief), directiveBlock(ctx.directive), missingNote(ctx), typeof tail.message === "function" ? tail.message({ resuming, runner: pick.provider?.runner, seat: leadSeat(dept, pick.providerId, session) }) : tail.message, denied, tail.format].filter(Boolean).join("\n\n"),
         });
-        if (r.failureKind === "quota") { // before its text is read: half an answer is not a plan or a report
+        if (seatGone(r, pick.provider?.cli)) { // before its text is read: half an answer is not a plan or a report, and a login error is neither
           refundQuota(ctx, dept.id, room.reservation);
           if (halted(ctx)) return { ok: false, halted: true };
-          ctx.notes.push(`${pick.providerId} ran out of quota, so its work moved to another seat`);
+          noteSeatGone(ctx, dept, { ...r, providerId: pick.providerId }, " Lead");
           continue;
         }
         // v2.8.3 (WRK-24): half an answer never enters the history; the line that replaces it keeps the reason and the usage
@@ -1305,7 +1351,10 @@ export function createStudio({
         // v2.8.3 (WRK-24): half an answer is not a plan or a report
         if (r.stalled || r.timedOut) return { ok: false, error: r.error || "the Lead stalled" };
         if (!r.ok && !r.text) return { ok: false, error: r.error || "the Lead did not answer" };
-        return { ok: true, ...parseLeadReply(r.text) };
+        const answer = parseLeadReply(r.text);
+        // HST-25: the text of a failed run counts only when it really holds a plan, a report or a request. Anything else is an error message
+        if (!r.ok && !answer.tasks.length && !answer.report && !answer.sharedRequests.length) return { ok: false, error: r.error || oneLine(r.text, 300) };
+        return { ok: true, ...answer, seat: leadSeat(dept, pick.providerId, r.sessionId) };
       } finally {
         room.reservation.release();
         for (const id of ids) ctx.queued.delete(id);
@@ -1316,6 +1365,7 @@ export function createStudio({
   /** Queue the file changes nobody in this department owns. A path of another department goes to that department. */
   function arbitrateShared(ctx, dept, leadTask, requests) {
     const made = [];
+    if (ctx.readOnlyJob && requests.length) { ctx.notes.push(`${dept.name}: a request to change shared files was not started, because this job is read-only`); return made; } // HST-28
     for (const req of requests) {
       const byOwner = new Map();
       for (const p of req.paths) {
@@ -1398,6 +1448,36 @@ export function createStudio({
     }
   }
 
+  /** HST-26: what the bee of a saved task answered, whole and with its line breaks, from the department's own chat (also after a restart). */
+  function savedReply(dept, task) {
+    if (!task.workerId) return "";
+    const m = (store.getMessages(dept.threadId) || []).findLast((x) => x?.role === "worker" && x.meta?.lead !== true && x.meta?.jobId === task.jobId && x.meta?.workerId === task.workerId);
+    return m ? String(m.text || "") : "";
+  }
+  /** HST-26: the results of a department for its Lead: the text for the prompt, made for the seat that reads it, and a short one for the chat. */
+  function reviewMessage(ctx, dept, tasks, results) {
+    const items = tasks.map((t) => {
+      const b = readBrief(t);
+      const r = results.find((x) => x.task.id === t.id);
+      const reply = parseWorkerReturn(savedReply(dept, t));
+      const ret = r?.ret || (reply.body || reply.proof || reply.stillOpen ? reply : null);
+      const why = String(r?.summary || t.summary || "").trim();
+      const files = r?.files || (t.status === "done" && !isReadOnly(b) && t.workerId ? store.getWorker?.(t.workerId)?.files : null) || null;
+      const body = t.status === "done" ? ret?.body || why : [why, reply.body && !why.includes(reply.body) ? reply.body : ""].filter(Boolean).join("\n");
+      return { taskId: t.id, head: `[${t.status}] ${b.name ? `${oneLine(b.name, 60)}: ` : ""}${oneLine(b.task, 200)}`, body: body || "no summary", lines: ret && t.status === "done" ? returnLines({ ...ret, files }) : r?.ret ? returnLines({ ...r.ret, files: r.files || null }) : [], short: oneLine(why || ret?.body || "no summary", 300) };
+    });
+    const intro = "Results of your workers:\n";
+    return {
+      saved: `${intro}${items.map((x) => `- ${x.head}\n  ${x.short}`).join("\n")}`,
+      message: ({ resuming, runner, seat = null }) => {
+        const { budget, files } = reportRules(runner);
+        // Only the very session that read a report is spared it. Another seat (also one that led here before), a new session, a Resume or Memory off gets everything.
+        const read = resuming === true && seat ? ctx.reviewed.get(seat) : null;
+        return intro + reviewList(items.map((x) => ({ ...x, known: Boolean(read?.has(x.taskId)) })), { budget, save: files ? (id, text) => reportFiles.save(ctx.id, id, text) : null });
+      },
+    };
+  }
+
   async function runDepartment(ctx, entry) {
     const dept = rows().getDepartment(entry.deptId);
     const leadTask = entry.leadTask;
@@ -1423,12 +1503,24 @@ export function createStudio({
           ctx.notes.push(`${dept.name}: "${oneLine(t.name || t.task, 60)}" is stuck and was not planned again`);
           continue;
         }
+        if (ctx.readOnlyJob) { // HST-28: work that would write is refused here, before anybody starts it; the rest can only read
+          if (t.taskType === "image_gen" || (!isReadOnly(t) && (t.files.length || t.produces))) {
+            const why = `${dept.name}: "${oneLine(t.name || t.task, 60)}" was not started, because this job is read-only and the task would change files`;
+            ctx.notes.push(why);
+            say(ctx.threadId, `${why}. Ask Queen Bee for it as normal work if you want it done.`, { studioJobId: ctx.id });
+            continue;
+          }
+          t.readOnly = true;
+        }
+        // HST-26: only a task of this very Lead that did not finish can be replaced. Its id is saved, so a second task of that name changes nothing.
+        const wanted = new Set((t.replaces || []).map((n) => oneLine(n, 60).toLowerCase()));
+        const replaces = wanted.size ? mine().filter((x) => LOST_TASK.includes(x.status) && wanted.has(oneLine(readBrief(x).name, 60).toLowerCase())).map((x) => x.id) : [];
         // HST-14: a Lead that contradicts itself must not burn every try, so its lists are settled before the task is saved
         const fence = settleFence({ files: t.files, leaveAlone: t.leaveAlone, owns: dept.owns });
         if (fence.dropped.length) ctx.notes.push(`${dept.name}: a task had to change and to leave alone the same path, so it may change it: ${fence.dropped.slice(0, 5).join(", ")}`);
         if (fence.closed && !isReadOnly(t)) ctx.notes.push(`${dept.name}: "${oneLine(t.name || t.task, 60)}" may write nothing, because "leaveAlone" covers all of its folders${ctx.isolated ? ", so it is not started" : ""}`);
         if (fence.invalid.length) ctx.notes.push(`${dept.name}: "leaveAlone" held paths that cannot be compared, so they were left out: ${oneLine(fence.invalid.join(", "), 120)}`);
-        enqueueTask({ jobId: ctx.id, deptId: dept.id, parentId: leadTask.id, brief: { ...t, leaveAlone: fence.leaveAlone } });
+        enqueueTask({ jobId: ctx.id, deptId: dept.id, parentId: leadTask.id, brief: { ...t, leaveAlone: fence.leaveAlone, ...(t.replaces ? { replaces } : {}) } });
       }
       pollenChanged(ctx, dept.id);
     };
@@ -1446,15 +1538,12 @@ export function createStudio({
       const { results, halted: stopped } = await runTasks(ctx, dept, mine);
       if (stopped || noMore(ctx)) return pause();
       setDept(ctx, dept.id, { status: "reviewing" });
-      const list = mine().map((t) => {
-        const b = readBrief(t);
-        const r = results.find((x) => x.task.id === t.id);
-        return [`- [${t.status}] ${oneLine(b.task, 200)}`, oneLine(r?.summary || (r?.ret ? "" : t.summary) || "no summary", 1500), ...(r?.ret ? returnLines({ ...r.ret, files: r.files || null }) : [])].join("\n  ");
-      }).join("\n");
-      const climbOk = climbAllowed(ctx.project, dept);
-      const rep = await lead(ctx, dept, leadTask, entry.brief, { title: "Review the results", message: `Results of your workers:\n${list}`, format: LEAD_REVIEW(climbOk) });
+      const shown = mine();
+      const climbOk = climbAllowed(ctx.project, dept) && !ctx.readOnlyJob;
+      const rep = await lead(ctx, dept, leadTask, entry.brief, { title: "Review the results", ...reviewMessage(ctx, dept, shown, results), format: LEAD_REVIEW(climbOk) });
       if (rep.halted) return pause();
       if (!rep.ok) return fail("failed", rep.error);
+      if (rep.seat) ctx.reviewed.set(rep.seat, new Set(shown.map((t) => t.id)));
       const report = rep.report || { status: "blocked", summary: rep.text || rep.errors[0] || "The Lead gave no report.", memory: [] };
       if (memoryOn(ctx.project, dept))
         for (const m of report.memory)
@@ -1472,7 +1561,9 @@ export function createStudio({
         arbitrateShared(ctx, dept, leadTask, rep.sharedRequests);
       }
       if (mine().length > before) continue;
-      const failed = mine().some((t) => ["failed", "blocked", "blocked_asset", "skipped"].includes(t.status));
+      const all = mine();
+      const settledBy = new Set(all.filter((t) => t.status === "done").flatMap((t) => readBrief(t).replaces || [])); // HST-26
+      const failed = all.some((t) => ["failed", "blocked", "blocked_asset", "skipped"].includes(t.status) && !settledBy.has(t.id));
       const status = report.status === "done" ? "done" : "blocked"; // "rework" without any new task cannot go on by itself
       rows().updateTask(leadTask.id, { status, summary: oneLine(report.summary, SUMMARY_CHARS) });
       setDept(ctx, dept.id, { status });
@@ -1537,6 +1628,7 @@ export function createStudio({
 
   // ==== Wax Seal and proof — run the project's own checks, then take the picture ====
   async function changedInJob(ctx) {
+    if (ctx.readOnlyJob) return { root: ctx.project.path, files: [], from: null }; // HST-28: it cannot have changed any
     if (ctx.isolated) {
       const { head } = await worktrees.commitSnapshot(ctx.project.path, ctx.integration.ownerId, "Studio integration");
       if (head) noteHead(ctx.id, head);
@@ -1836,14 +1928,25 @@ export function createStudio({
     return { text, cwd: it && fs.existsSync(it.cwd) ? it.cwd : project.path, changes, shown };
   }
 
+  /** Did Start Work send this job? */
+  const ownsPlan = (ctx) => Boolean(rows().getJob(ctx.id)?.planRunId);
   const splitOps = (plannedOps) => {
     const ops = Array.isArray(plannedOps?.ops) ? plannedOps.ops : [];
     return { ticks: ops.filter((o) => ["tick", "untick"].includes(o?.op)), other: ops.filter((o) => !["tick", "untick"].includes(o?.op)), signed: plannedOps?.queenSignedOff === true };
   };
+  const GATE_SHUT = "The plan items were not ticked: the production gate is still closed, so nothing counts as proven yet.";
   /** Remember ticks until the work is accepted. Everything else in PLANNED_OPS may be written at once. */
   function deferTicks(ctx, plannedOps) {
     const { ticks, other, signed } = splitOps(plannedOps);
-    if (ticks.length && !gate().isOpen(ctx.projectId)) say(ctx.threadId, "The plan items were not ticked: the production gate is still closed, so nothing counts as proven yet.", { studioJobId: ctx.id }); // MTH-08
+    if (ctx.readOnlyJob) { // HST-28: it writes nothing. Only Start Work, which goes by planned.md, gets its signed ticks (never an untick), and only at a good end
+      const done = signed ? ticks.filter((o) => o.op === "tick") : [];
+      if (ownsPlan(ctx)) {
+        if (done.length && !gate().isOpen(ctx.projectId)) say(ctx.threadId, GATE_SHUT, { studioJobId: ctx.id }); // MTH-08
+        else ctx.planTicks = [...(ctx.planTicks || []), ...done];
+      } else if (ticks.length || other.length) say(ctx.threadId, "planned.md was not changed, because this job only read files. Tick finished items in the Plan panel, or ask Queen Bee to.", { studioJobId: ctx.id });
+      return;
+    }
+    if (ticks.length && !gate().isOpen(ctx.projectId)) say(ctx.threadId, GATE_SHUT, { studioJobId: ctx.id }); // MTH-08
     else if (ticks.length && signed)
       rows().savePlanTick({ projectId: ctx.projectId, jobId: ctx.id, items: ticks, status: "pending" });
     if (other.length) orch().applyOps(ctx.project, { queenSignedOff: signed, ops: other }, ctx.threadId);
@@ -1856,6 +1959,12 @@ export function createStudio({
   function reworkVerdict(ctx, { sealStuck = false, blind = null } = {}) {
     const instead = `${ctx.isolated ? "Merge or keep" : "Accept"} this job first, then ask for the missing work in a new message`;
     const no = (why, other = instead) => ({ ok: false, why, instead: other });
+    if (ctx.readOnlyJob) { // HST-28: there is nothing to merge or keep first
+      const next = "Ask for the missing checks in a new message";
+      if (reworksOf(ctx) >= QUEEN_REWORK_ROUNDS) return no("the one automatic retry of this job is used up", next);
+      if (store.getProtocol() !== "full_tilt") return no("automatic retries only run in Full Tilt", next);
+      return noMore(ctx) ? no(ctx.park || "this job is stopping", next) : { ok: true, why: "", instead: "" };
+    }
     if (sealStuck) return no("the same project check failed twice in a row", "Choose how to go on in the card about the stuck check");
     if ((blind?.findings || []).some((x) => x.confirmed) && (blind.fixRounds || 0) >= BLIND_MAX_FIX_ROUNDS) return no("the one fix round after a Blind Review is used up");
     if (reworksOf(ctx) >= QUEEN_REWORK_ROUNDS) return no("the one automatic retry of this job is used up");
@@ -1872,23 +1981,26 @@ export function createStudio({
     const names = new Map(rows().listDepartments(ctx.projectId, { includeArchived: true }).map((d) => [d.id, d.name]));
     const reports = Object.entries(ctx.reports).map(([id, r]) => `### ${names.get(id) || id} (${id}): ${r.status}\n${r.summary}${r.openTasks ? "\n(some of its tasks failed or are blocked)" : ""}`).join("\n\n");
     const tail = [
-      "## Studio job finished: review it for the user", directiveBlock(ctx.directive), `\n## Department reports\n${reports || "none"}`, `\n## 🍯 Wax Seal\n${seal.status}: ${seal.summary || "no details"}`,
+      "## Studio job finished: review it for the user", directiveBlock(ctx.directive), `\n## Department reports\n${reports || "none"}`, ctx.readOnlyJob ? "" : `\n## 🍯 Wax Seal\n${seal.status}: ${seal.summary || "no details"}`,
       proof ? `\n## Production proof\n${proofText(proof)}\nThe Wax Seal only says that the work builds. Never call a part finished or proven that is not proven here, and name the exceptions in force.` : "",
       missingNote(ctx) && `\n${missingNote(ctx)}`,
       blind ? `\n## Blind Review (another AI maker, without knowing the reports above)\n${blindText(blind)}\nOnly "passed" counts as passed. Check each finding yourself. A confirmed one that breaks the user's request is missing work.` : "",
       ctx.notes.length ? `\n## Notes\n${[...new Set(ctx.notes)].slice(0, 12).map((n) => `- ${n}`).join("\n")}` : "",
-      `\nThe work is ${ctx.isolated ? `on branch ${ctx.integration.branch}, not merged yet: the user decides with Merge or Keep` : "in the project folder; the user accepts it or puts files back from the snapshot"}. Tell the user in plain words what was done, what was checked and what is still open. Never claim more than the reports and the Wax Seal show.`,
-      "If planned.md items are now finished, append PLANNED_OPS (ticks are written when the user accepts the work).",
+      ctx.readOnlyJob ? "\nThis was a read-only job: it changed no file, made no commit and no branch, and ran no project check. There is nothing to merge, keep or accept, so never offer that. Tell the user in plain words what was found, how sure it is and what was not looked at. Never claim more than the reports show."
+        : `\nThe work is ${ctx.isolated ? `on branch ${ctx.integration.branch}, not merged yet: the user decides with Merge or Keep` : "in the project folder; the user accepts it or puts files back from the snapshot"}. Tell the user in plain words what was done, what was checked and what is still open. Never claim more than the reports and the Wax Seal show.`,
+      !ctx.readOnlyJob ? "If planned.md items are now finished, append PLANNED_OPS (ticks are written when the user accepts the work)."
+        : ownsPlan(ctx) ? "If planned.md items are now finished, append PLANNED_OPS with ticks only. Nothing else is written." : "",
       retry.ok ? "If something required is missing, append one DEPT_DISPATCH section with only the missing work. It starts the one automatic retry of this job; there is no second one."
-        : `No retry can start from this review: ${retry.why}. Do not append DEPT_DISPATCH, and never say or promise that missing work goes on by itself. Name what is missing and what the user can do: ${retry.instead}.`,
+          : `No retry can start from this review: ${retry.why}. Do not append DEPT_DISPATCH, and never say or promise that missing work goes on by itself. Name what is missing and what the user can do: ${retry.instead}.`,
     ].filter(Boolean).join("\n");
     const q = await orch().runStudioReview({ threadId: ctx.threadId, project: ctx.project, turn: ctx.turn, tail, onHandle: (h) => registry.trackRun(ctx.id, jobRun(orch(), h)) });
     if (halted(ctx)) return { halted: true };
-    if (!q.text) return { ok: false, error: q.error || "the review did not run" };
+    if (!q.text || q.failureKind === "auth") return { ok: false, error: q.error || "the review did not run" };
     const d = parseQueenDispatch(q.text);
     const parsed = orch().parseQueen(d.text);
     deferTicks(ctx, parsed.plannedOps);
     store.addMessage(ctx.threadId, { role: "queen", text: orch().shownReply(parsed, d.text), meta: { providerId: q.providerId, review: true, studio: true, studioJobId: ctx.id, dispatch: [], ...(q.sessionRotated ? { sessionRotated: q.sessionRotated } : {}), ...(q.rotationHandoff ? { rotationHandoff: q.rotationHandoff } : {}) }, usage: q.usage });
+    orch().noteRefusedPermissions?.(ctx.threadId, { ...parsed, permissionRequests: [] }); // v1.1.4 (HST-29): this review posts no cards
     await orch().runQueenActions?.(ctx.threadId, parsed, { turn: ctx.turn, fromUser: false, ownJob: ctx.id });
     if (halted(ctx)) return { halted: true };
     return { ok: true, entries: d.entries, error: d.entries ? null : d.error || null };
@@ -1989,6 +2101,17 @@ export function createStudio({
     return why ? { ok: false, code: "method_rejected", message: why } : { ok: true, gate: limited ? mode : null };
   }
 
+  /** HST-28: does a job of these departments only read? Every department was asked to, or the production gate allows nothing else. */
+  const readsOnly = (list, mode) => list.length > 0 && (list.every((e) => e.readOnly === true) || mode?.mode === "read_only");
+  /** The same answer before the job exists, for what is written on the way to its start (planned.md). */
+  function onlyReads(project, entries) {
+    const asked = Array.isArray(entries) ? entries : [];
+    const list = rows() ? resolveEntries(project.id, asked).entries : [];
+    if (!list.length) return readsOnly(asked, null);
+    const pass = admitJob(project.id, list);
+    return readsOnly(list, pass.ok ? pass.gate : null);
+  }
+
   /** Start a job from a Queen DEPT_DISPATCH. Returns { ok, jobId } or { ok: false, message }; the work goes on in the background. */
   function start({ threadId, project, entries, directiveText, messageId = null, planRunId = null }) {
     if (!studioOn(project)) return { ok: false, message: "Hive Studio is off for this project." };
@@ -2002,10 +2125,11 @@ export function createStudio({
     if (!list.length) return { ok: false, message: `No such department: ${unknown.join(", ") || "none named"}.` };
     const pass = admitJob(project.id, list);
     if (!pass.ok) return { ok: false, code: pass.code, message: pass.message };
+    const readOnlyJob = readsOnly(list, pass.gate); // HST-28: saved with the job and never changed again
     const id = newId("job");
     const at = now();
     const dir = must(rows().addDirective({ projectId: project.id, jobId: id, messageId, text: directiveText })).directive;
-    const job = must(rows().createJob({ id, projectId: project.id, threadId, status: "planning", workspace: isInPlace(project) ? "in_place_checkpointed" : "isolated_worktrees", directiveId: dir.id, planRunId, limits: { maxLaunches: studioLaunchLimit(list.length), maxMinutes: studioMinuteLimit(list.length) }, spent: { launches: 0, startedAt: at, activeMs: 0, ...(pass.gate ? { gate: pass.gate } : {}) } })).job;
+    const job = must(rows().createJob({ id, projectId: project.id, threadId, status: "planning", workspace: isInPlace(project) ? "in_place_checkpointed" : "isolated_worktrees", directiveId: dir.id, planRunId, limits: { maxLaunches: studioLaunchLimit(list.length), maxMinutes: studioMinuteLimit(list.length) }, spent: { launches: 0, startedAt: at, activeMs: 0, ...(pass.gate ? { gate: pass.gate } : {}), ...(readOnlyJob ? { readOnlyJob: true } : {}) } })).job;
     const ctx = newContext(job, { project, directive: dir });
     sayUnknown(ctx, unknown);
     registry.register({ id, kind: "studio", label: `Studio: ${oneLine(directiveText, 80)}`, maxMinutes: job.limits.maxMinutes });
@@ -2025,10 +2149,28 @@ export function createStudio({
         releaseBranch(job);
         cancelOpenTasks(ctx.id);
       } // the automatic clean-up only ever removes the branch when it is empty
+      settleStudioSteps(ctx.id);
+      dropReports(ctx.id);
       settlePlanRun(ctx.id);
       offerStuckCards(ctx.id);
     });
     registry.bindLifecycle(ctx.id, ctx.done);
+  }
+
+  /** v1.1.4 (HST-27): the steps Queen Bee listed when she started this job follow what became of it, so none of them spins for ever. */
+  function settleStudioSteps(jobId) {
+    try {
+      const job = rows()?.getJob(jobId);
+      const messageId = job && rows().getDirective(job.directiveId)?.messageId;
+      const cl = messageId && (store.getMessages(job.threadId) || []).find((m) => m.id === messageId)?.meta?.stepChecklist;
+      const next = cl ? studioChecklist(cl, job.status) : cl;
+      if (next !== cl) store.updateMessageMeta(job.threadId, messageId, { stepChecklist: next });
+    } catch { /* the message or the chat is gone, or the app is closing */ }
+  }
+  /** HST-26: the saved long reports of a job are only needed while it can still go on. The answers stay in the department's chat. */
+  function dropReports(jobId) {
+    const job = rows()?.getJob(jobId);
+    if (!job || !HOLDING_JOB.includes(job.status)) reportFiles.remove(jobId);
   }
 
   /** Tell Start Work how the job ended: an open job holds it, a stopped or failed one ends it, never a silent repeat. */
@@ -2142,7 +2284,7 @@ export function createStudio({
     const mode = job.spent?.gate || null;
     const r = start({
       threadId: job.threadId, project, directiveText: rows().getDirective(job.directiveId)?.text || e.title,
-      entries: [{ dept: deptId, brief: `${task ? readBrief(task).task : `Fix this: ${e.title}`}\n\n${approachText(e)}`, needs: [], ...(mode?.mode === "proof" ? { proof: mode.pillarId } : {}), ...(mode?.mode === "read_only" ? { readOnly: true } : {}) }],
+      entries: [{ dept: deptId, brief: `${task ? readBrief(task).task : `Fix this: ${e.title}`}\n\n${approachText(e)}`, needs: [], ...(mode?.mode === "proof" ? { proof: mode.pillarId } : {}), ...(mode?.mode === "read_only" || job.spent?.readOnlyJob ? { readOnly: true } : {}) }],
     });
     if (!r.ok) throw httpError(409, r.message, { code: r.code });
     patchStuck(jobId, stuckId, { settled: "retry" });
@@ -2315,8 +2457,9 @@ export function createStudio({
   function closeJob(ctx, status, reason, { notice = true } = {}) {
     if (!ctx.closed) {
       ctx.closed = true;
-      save(ctx, { status, reason: reason || null, spent: { quotaParked: status === "parked" && ctx.quotaOut } });
-      registry.finish(ctx.id, status === "ready" ? "done" : status, { outcome: status, reason: reason || null });
+      save(ctx, { status, reason: reason || null, spent: { quotaParked: status === "parked" && ctx.quotaOut, signedOutParked: status === "parked" && ctx.signedOut } });
+      registry.finish(ctx.id, ["ready", "kept"].includes(status) ? "done" : status, { outcome: status === "kept" ? "done" : status, reason: reason || null });
+      settleStudioSteps(ctx.id);
       if (reason && notice) say(ctx.threadId, reason, { studioJobId: ctx.id });
     }
     changed(ctx.projectId);
@@ -2329,9 +2472,62 @@ export function createStudio({
     return all.some((t) => t.tier === 3 && t.status === "done") || Object.entries(ctx.reports).some(([id, r]) => r.status === "done" && !held.has(id)) || (await changedInJob(ctx)).files.length > 0;
   }
 
+  /** HST-28: the commit Royal-Swarm made of the user's own files before this job, because the user chose "save". "" = none. */
+  const savedFirst = (ctx) => (ctx.fileChoice?.commit ? ` Before the job started, Royal-Swarm saved your own files in commit ${String(ctx.fileChoice.commit).slice(0, 10)}, as you chose.` : "");
+  const deptName = (id) => rows().getDepartment(id)?.name || id;
+  const reportText = (ctx) => Object.entries(ctx.reports).filter(([, r]) => r.summary).map(([id, r]) => `### ${deptName(id)}: ${r.status}\n${r.summary}${r.openTasks ? "\n(some of its tasks failed or are blocked)" : ""}`).join("\n\n");
+  /** How many bees of this job have finished: their reports survive a pause. */
+  const keptText = (ctx) => { const n = workerTasks(ctx.id).filter((t) => t.status === "done").length; return n ? ` ${n} finished worker report${n === 1 ? " is" : "s are"} kept.` : ""; };
+  const parkedText = (ctx, where = "") => `Studio job paused${where}: ${oneLine(ctx.park, 400)}.${keptText(ctx)} Click Resume when it can go on${ctx.signedOut ? ", or stop the job and keep the reports" : ""}.`;
+
+  /** HST-28: the end of a read-only job. Good = every department is done. Nothing waits for Merge or Keep, because nothing was changed. */
+  function closeReadOnly(ctx) {
+    const all = Object.entries(ctx.reports);
+    const bad = all.filter(([, r]) => r.status !== "done");
+    if (all.length && !bad.length) {
+      const open = all.filter(([, r]) => r.openTasks).map(([id]) => deptName(id));
+      let ticked = 0;
+      if (ctx.planTicks?.length && !open.length) try { ticked = orch().applyOps(ctx.project, { queenSignedOff: true, ops: ctx.planTicks }, ctx.threadId)?.applied?.length || 0; } catch { /* the items stay open: Start Work asks about them again */ }
+      const end = ticked ? `The job changed no files of the project. For Start Work, ${ticked} finished item${ticked === 1 ? " was" : "s were"} ticked in planned.md.` : `The job changed no files.${ctx.planTicks?.length && open.length ? " No plan item was ticked, because those checks are still open." : ""}`;
+      closeJob(ctx, "kept", open.length ? `Audit finished, but some checks of ${open.join(", ")} did not finish. ${end}` : `Audit finished. ${end}`);
+      settleStuck(ctx.id);
+      return;
+    }
+    const good = all.filter(([, r]) => r.status === "done").map(([id]) => deptName(id));
+    closeJob(ctx, "failed", `Audit not finished: ${bad.length ? bad.map(([id, r]) => `${deptName(id)}: ${oneLine(r.summary, 200)}`).join(" · ") : "no department finished its work"}.${good.length ? ` Finished reports: ${good.join(", ")}.` : ""} The job changed no files.`);
+  }
+
+  /**
+   * HST-25: the Claude login ends before this job's time is up. The user is asked once, before anything starts: sign in now, or start
+   * anyway. Nobody is asked about work that started without them (Start Work, a schedule): the warning stands in the chat, the job goes on,
+   * and another seat takes over if it comes to that. No answer counts as "start anyway".
+   */
+  async function warnLogin(ctx) {
+    const until = () => { const end = orch().loginEndsAt?.() || null; return end && end < now() + Math.max(0, (rows().getJob(ctx.id)?.limits?.maxMinutes || 0) * 60_000 - ctx.activeMs) ? end : null; };
+    try {
+      const end = until();
+      if (!end || noMore(ctx)) return;
+      const seats = Object.values((await orch().routerState()).providers || {}).filter((p) => p?.cli === "claude" && p.available !== false && p.enabled !== false && p.needsSignIn !== true && p.prio !== "save");
+      if (!seats.length) return;
+      const text = `The Claude login ends ${end <= now() ? "now" : `on ${new Date(end).toLocaleString("en-US", { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false })}`}, before the time limit of this Studio job.`;
+      const job = rows().getJob(ctx.id);
+      if (job.planRunId || store.getThread(ctx.threadId)?.scheduledTaskId || !orch().askStudioLogin) {
+        say(ctx.threadId, `${text} The job goes on. If the login ends while it runs, other seats take over its work.`, { studioJobId: ctx.id, loginEnds: end });
+        return;
+      }
+      ctx.fileAsk = new AbortController(); // a Stop ends this wait the same way
+      const wait = Math.max(1, Math.round((orch().loginAskMs || 0) / 60_000));
+      const answer = await orch().askStudioLogin({ threadId: ctx.threadId, jobId: ctx.id, question: `${text} Sign in again first? Without an answer, the job starts by itself in ${wait} minute${wait === 1 ? "" : "s"}.`, signal: ctx.fileAsk.signal });
+      if (halted(ctx) || answer === "stopped" || noMore(ctx)) return; // nothing starts now, so nothing is claimed
+      if (answer === "signed_in" && !until()) say(ctx.threadId, "Claude is signed in again. The Studio job starts now.", { studioJobId: ctx.id });
+      else if (answer !== "start") say(ctx.threadId, `${answer === "signed_in" ? "The login still ends too early" : answer === "failed" ? "The sign-in did not finish" : "Nobody answered"}, so the Studio job started anyway. If the login ends, other seats take over.`, { studioJobId: ctx.id });
+    } catch { /* only a warning: it never keeps a job from starting */ } finally { ctx.fileAsk = null; }
+  }
+
   async function runJob(ctx, makeEntries) {
     await Promise.resolve(); // the caller gets its job id before anything else happens
-    await prepareWorkspace(ctx);
+    await warnLogin(ctx);
+    if (!noMore(ctx)) await prepareWorkspace(ctx); // a Stop or WIND DOWN during the question: no snapshot, branch or worktree for a job that does not start
     if (ctx.cancelled) {
       closeJob(ctx, "stopped", "Studio job not started: you cancelled it, because this project has files that are not saved in Git yet. Nothing was changed.");
       return;
@@ -2348,7 +2544,7 @@ export function createStudio({
       }
       noMore(ctx); // WIND DOWN may have come on while the last seat finished: no seal and no Queen review then
       if (ctx.park) {
-        closeJob(ctx, "parked", `Studio job paused: ${oneLine(ctx.park, 300)}. Click Resume when it can go on.`);
+        closeJob(ctx, "parked", parkedText(ctx));
         return;
       }
       if (registry.get(ctx.id)?.stopAfterCycle) {
@@ -2364,9 +2560,10 @@ export function createStudio({
       }
       save(ctx, { status: "reviewing" });
       const sealBefore = earlierSealFailure(ctx);
-      const seal = await runWaxSeal(ctx, { signal, track: (h) => registry.trackRun(ctx.id, h) });
-      if (ctx.proof && !noMore(ctx)) await captureProof(ctx, { signal, track: (h) => registry.trackRun(ctx.id, h) });
-      const proof = runProofSeal(ctx);
+      // HST-28: a read-only job has nothing to build, to prove or to review file by file
+      const seal = ctx.readOnlyJob ? { status: "idle", summary: null } : await runWaxSeal(ctx, { signal, track: (h) => registry.trackRun(ctx.id, h) });
+      if (ctx.proof && !ctx.readOnlyJob && !noMore(ctx)) await captureProof(ctx, { signal, track: (h) => registry.trackRun(ctx.id, h) });
+      const proof = ctx.readOnlyJob ? null : runProofSeal(ctx);
       if (halted(ctx)) {
         closeJob(ctx, "stopped", "Studio job stopped.");
         return;
@@ -2376,7 +2573,7 @@ export function createStudio({
         return;
       }
       const sealStuck = seal.status === "failed" && noteRepeatedSeal(ctx, sealBefore);
-      const blind = await runBlindReview(ctx, seal, { signal });
+      const blind = ctx.readOnlyJob ? null : await runBlindReview(ctx, seal, { signal });
       if (halted(ctx)) {
         closeJob(ctx, "stopped", "Studio job stopped.");
         return;
@@ -2390,7 +2587,11 @@ export function createStudio({
         closeJob(ctx, "stopped", "Studio job stopped.");
         return;
       }
-      if (!rv.ok) ctx.notes.push(`Queen review unavailable: ${rv.error}`);
+      if (!rv.ok) {
+        ctx.notes.push(`Queen review unavailable: ${rv.error}`);
+        const list = reportText(ctx); // HST-25: the work is done and paid for, so the user reads it even without her
+        if (list) say(ctx.threadId, `Queen Bee's review did not run (${oneLine(rv.error, 300)}). These are the department reports as they came in. Nobody checked them:\n\n${list}`, { studioJobId: ctx.id, unreviewedReports: true });
+      }
       // WRK-29 / HST-15: a repeated seal failure and a used-up fix round wait for the user instead of another automatic round
       const toFix = (blind?.findings || []).filter((f) => f.confirmed);
       if (rv.ok && rv.error) sayDropped(ctx, `Queen Bee asked for more work, but it could not be read (${oneLine(rv.error, 160)}), so nothing more was started. Ask her again for what is missing.`);
@@ -2409,12 +2610,17 @@ export function createStudio({
         fitLimits(ctx);
         continue;
       }
+      if (ctx.readOnlyJob) {
+        closeReadOnly(ctx);
+        return;
+      }
       if (!Object.values(ctx.reports).some((r) => r.status === "done") && !(await changedInJob(ctx)).files.length) {
-        closeJob(ctx, "failed", `Studio job failed: ${oneLine(Object.values(ctx.reports)[0]?.summary || "no department finished its work", 300)}. No files were changed.`);
+        const saved = savedFirst(ctx);
+        closeJob(ctx, "failed", `Studio job failed: ${oneLine(Object.values(ctx.reports)[0]?.summary || "no department finished its work", 300)}. ${saved ? `The job itself changed no files.${saved}` : "No files were changed."}`);
         return;
       }
       const how = ctx.isolated ? "Merge it into your branch or keep it on its own branch." : "Keep the changes, or put single files back from the snapshot.";
-      closeJob(ctx, "ready", `Studio job finished. Wax Seal: ${seal.status}${seal.summary ? ` (${seal.summary})` : ""}. ${proof ? `Production proof: ${proof.status.replace(/_/g, " ")} (${proof.summary}). ` : ""}${blind ? `Blind Review: ${blind.status.replace(/_/g, " ")} (${blind.summary}) ` : ""}${rv.ok ? "" : "The Queen review did not run. "}${how}`);
+      closeJob(ctx, "ready", `Studio job finished. Wax Seal: ${seal.status}${seal.summary ? ` (${seal.summary})` : ""}. ${proof ? `Production proof: ${proof.status.replace(/_/g, " ")} (${proof.summary}). ` : ""}${blind ? `Blind Review: ${blind.status.replace(/_/g, " ")} (${blind.summary}) ` : ""}${rv.ok ? "" : "The Queen review did not run. "}${how}${savedFirst(ctx)}`);
       return;
     }
   }
@@ -2444,6 +2650,8 @@ export function createStudio({
   /** End a job that is paused, so no running context cleans up after it. */
   function endPaused(job, reason) {
     rows().updateJob(job.id, { status: "stopped", reason });
+    settleStudioSteps(job.id);
+    dropReports(job.id);
     settleStuck(job.id);
     cancelOpenTasks(job.id);
     releaseBranch(job);
@@ -2455,6 +2663,7 @@ export function createStudio({
   function resumeJob(jobId, { userInitiated = false, stuckId = null } = {}) {
     if (userInitiated !== true) throw httpError(403, "only the user can resume a Studio job");
     const job = needJob(jobId);
+    orch().retryKeyLogins?.(); // HST-25
     const stuck = stuckId && job.status === "ready" ? stuckOf(job)[stuckId] || null : null; // WRK-29: "Try a Different Approach": only the stuck work goes on
     const pictures = job.status === "ready" && !stuckId ? rows().listTasks(jobId).filter((t) => t.status === "blocked_asset") : []; // v2.9.0: a finished job whose pictures still wait may go on with just those
     if ((!PAUSED_JOB.includes(job.status) && !pictures.length && !stuck) || live.has(jobId))
@@ -2467,11 +2676,12 @@ export function createStudio({
     if (!["normal", "full_tilt"].includes(store.getProtocol()) || orch().updateHold)
       throw httpError(409, orch().updateHold ? "An update is waiting. Resume after the restart." : "Switch to Normal or Full Tilt first.");
     const mode = job.spent?.gate || null;
-    const pass = gate().admit({ projectId: job.projectId, kind: "studio_resume", items: mode?.mode === "read_only" ? [{ readOnly: true }] : null, paths: rows().listTasks(jobId).filter((t) => t.tier === 2).flatMap((t) => rows().getDepartment(t.deptId)?.owns || [""]), proof: mode?.pillarId ? { pillarId: mode.pillarId } : null });
+    const pass = gate().admit({ projectId: job.projectId, kind: "studio_resume", items: mode?.mode === "read_only" || job.spent?.readOnlyJob === true ? [{ readOnly: true }] : null, paths: rows().listTasks(jobId).filter((t) => t.tier === 2).flatMap((t) => rows().getDepartment(t.deptId)?.owns || [""]), proof: mode?.pillarId ? { pillarId: mode.pillarId } : null });
     if (!pass.ok) throw httpError(409, `${pass.reason} This job stays as it is.`, { code: pass.code }); // MTH-04
-    if ((job.workspace === "in_place_checkpointed") !== isInPlace(project))
+    const copies = job.spent?.readOnlyJob !== true; // HST-28: a read-only job works in no copy, so neither setting matters to it
+    if (copies && (job.workspace === "in_place_checkpointed") !== isInPlace(project))
       throw httpError(409, "The project's workspace mode changed since this job was paused. Switch it back or stop the job.");
-    if (job.workspace !== "in_place_checkpointed" && !orch().worktreesAllowed(project)) throw httpError(409, "Git worktrees are switched off, and this job only works in its own isolated copy. Switch them back on in Settings › Safety, or stop the job.");
+    if (copies && job.workspace !== "in_place_checkpointed" && !orch().worktreesAllowed(project)) throw httpError(409, "Git worktrees are switched off, and this job only works in its own isolated copy. Switch them back on in Settings › Safety, or stop the job.");
     const minutes = studioMinuteLimit(deptCount(jobId), job.limits?.maxMinutes); // a job from before v2.7.2 gets the scaled limit
     if (registry.get(jobId)) registry.unregister(jobId);
     registry.restore([{ id: jobId, kind: "studio", label: "Studio", startedAt: now() - (job.spent?.activeMs || 0), maxMinutes: minutes, status: "parked" }]);
@@ -2494,6 +2704,7 @@ export function createStudio({
     if (job.spent?.quotaParked)
       orch().clearQuotaCooldowns?.(); // every seat was out: the user's click means "try them again"
     rows().updateJob(jobId, { status: "working", reason: null, ...(pictures.length ? { spent: { ...job.spent, blockedAssets: {} } } : {}), ...(stuck ? { spent: { ...job.spent, stuck: { ...job.spent.stuck, [stuck.id]: { ...stuck, settled: "retry" } }, ...(stuck.taskId ? { approach: { ...(job.spent.approach || {}), [stuck.taskId]: approachText(stuck) } } : {}) } } : {}) });
+    settleStudioSteps(jobId);
     const ctx = newContext(rows().getJob(jobId), { project, directive: rows().getDirective(job.directiveId) });
     live.set(jobId, ctx);
     launch(ctx, () => [...rows().listTasks(jobId).filter((t) => t.tier === 2 && OPEN_TASK.includes(t.status)).map((t) => {
@@ -2510,6 +2721,7 @@ export function createStudio({
     if (live.has(jobId)) throw httpError(409, "The job is still running. It is sealed at the end.");
     if (CLOSED_JOB.includes(job.status) || PAUSED_JOB.includes(job.status))
       throw httpError(409, `This job is ${job.status.replace(/_/g, " ")}.`);
+    if (job.spent?.readOnlyJob === true) throw httpError(409, "This job only read files, so there is nothing to seal."); // HST-28
     const project = needProject(job.projectId);
     if (sealing.has(jobId)) throw httpError(409, "The Wax Seal is already checking this job.");
     const ac = new AbortController();
@@ -2556,6 +2768,7 @@ export function createStudio({
       const job = needJob(jobId);
       if (live.has(jobId) || !["ready", "stopped", "failed"].includes(job.status))
         throw httpError(409, live.has(jobId) ? "The job is still running." : `This job is already ${job.status.replace(/_/g, " ")}.`);
+      if (job.spent?.readOnlyJob === true) throw httpError(409, "This job only read files, so there is nothing to merge or keep."); // HST-28
       const project = needProject(job.projectId);
       const it = job.spent?.integration || null;
       const merge = action === "merge" && Boolean(it);
@@ -2592,6 +2805,7 @@ export function createStudio({
           if (t.status === "on_branch") rows().savePlanTick({ ...t, status: "applied" });
       }
       rows().updateJob(jobId, { status: merge ? "merged" : "kept", reason: null });
+      dropReports(jobId);
       settleStuck(jobId);
       if (it) {
         worktrees.release?.(it.ownerId);
@@ -2813,7 +3027,7 @@ export function createStudio({
   return {
     /** HST-17 "Work in the project folder instead": the project's own Checkpointed switch, as in Studio Setup. */
     useProjectFolder: (projectId) => setConfigNow(projectId, { workspace: "in_place_checkpointed" }),
-    enabled: studioOn, isInPlace, summary, changed, flush, onJobChange, start, stopJob, resumeJob, sealJob, acceptJob, stuckAction, holdFor, plainPlanHold, enqueueTask, takeSnapshot, queenBlock,
+    enabled: studioOn, isInPlace, summary, changed, flush, onJobChange, start, stopJob, resumeJob, sealJob, acceptJob, stuckAction, holdFor, plainPlanHold, onlyReads, enqueueTask, takeSnapshot, queenBlock,
     queenBlockHash: (project) => sha256(queenBlock(project)).slice(0, 16), parseQueenDispatch,
     /** The studio job a chat Stop on this thread must stop too. */
     liveJobOf: (threadId) => [...live.values()].find((c) => c.threadId === threadId)?.id || null,
@@ -2838,11 +3052,15 @@ export function createStudio({
     snapshotDiff, snapshotRestore, ownership, needDept, climbAllowed,
     /** Boot: the kept branches of unfinished jobs must survive the automatic clean-up of empty worktrees. */
     boot() {
+      const open = new Set();
       for (const p of store.state?.projects || []) for (const j of rows()?.listJobs(p.id) || []) {
+        if (HOLDING_JOB.includes(j.status)) open.add(j.id);
+        if (PAUSED_JOB.includes(j.status)) settleStudioSteps(j.id); // the restart paused it, not closeJob()
         if (HOLDING_JOB.includes(j.status) && j.spent?.integration) worktrees?.hold?.(j.spent.integration.ownerId);
         if (j.spent?.waxSeal?.status === "running")
           rows().updateJob(j.id, { spent: { ...j.spent, waxSeal: { status: "idle", summary: "Royal-Swarm was closed before all checks ran.", checkedAt: null } } });
       }
+      if (rows()) reportFiles.sweep(open);
     },
     /** End Now, an update or a shutdown also ends the checks the user started by hand. */
     stopSeals() { for (const ac of [...sealing.values(), ...investigating.values()]) ac.abort(); },

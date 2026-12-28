@@ -90,7 +90,7 @@ export async function run(ctx) {
     need(/const pass = admitJob\(project\.id, list\);\s*if \(!pass\.ok\) return/.test(studio), `${STUDIO}: start() must ask the gate`);
     need(/kind: "studio_resume"/.test(studio) && /if \(!pass\.ok\) throw httpError\(409/.test(fn(studio, "resumeJob")), `${STUDIO}: resumeJob() must ask the gate`);
     need(/const pass = admitTask\(ctx, dept, brief, readOnly\);\s*if \(!pass\.ok\)/.test(studio), `${STUDIO}: every task must ask the gate`);
-    need(/if \(ctx\.gateMode === "read_only"\) brief\.readOnly = true;/.test(studio), `${STUDIO}: a research job is read-only whatever the Lead planned`);
+    need(/if \(ctx\.gateMode === "read_only" \|\| ctx\.readOnlyJob\) brief\.readOnly = true;/.test(studio), `${STUDIO}: a research job is read-only whatever the Lead planned`);
     need(/kind: "plan_wave", discovery: waveZero/.test(fn(studio, "holdFor")), `${STUDIO}: holdFor() must ask the gate for a Start Work wave`);
     need((orch.match(/this\.studio\?\.holdFor\?\.\((?:project\.id|run\.projectId), \{ dispatch: true, waveZero: isProofWave\(open\.title\) \}\)/g) || []).length === 2, `${ORCH}: startPlanRun() and advancePlanRun() must ask the gate`);
     const workers = method(orch, "runWorkers");

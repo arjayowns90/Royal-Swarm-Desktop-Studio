@@ -108,7 +108,8 @@ describe("1b) Finished Bees: one list for every project", () => {
     for (let i = 0; i < 5; i++) s.upsertWorker({ id: `new${i}`, role: "worker", status: "done", endedAt: NOW + i });
     assert.equal(s.state.workers.length, WORKER_HISTORY_MAX + 2, "v1.1.1: the two Queen runs have places of their own"); assert.equal(s.state.droppedBees, 3, "498 + 5 bees for 500 places"); assert.equal(s.compactSnapshot({}).droppedBees, 3);
     s.close?.(); s = new StateStore(opts); assert.equal(s.state.droppedBees, 3); s.close?.();
-    const p = panel(many, { groups: { dropped: 1000 }, finishedOpen: true }); assert.match(p.finished, /\(1350\)/); assert.match(p.finished, /1000 older bees are only counted\. The newest 350 are listed\./);
+    const p = panel(many, { groups: { dropped: 1000 }, finishedOpen: true }); assert.match(p.finished, /Finished Bees <span class="bz-n">\(350 listed · 1,350 all time\)/); assert.match(p.finished, /1000 older bees are only counted\. The newest 350 are listed\./);
+    assert.ok(p.finished.indexOf("data-bz-filter") < p.finished.indexOf("data-bz-older") && p.finished.indexOf("data-bz-older") < p.finished.indexOf("data-bz-finproj"), "v1.1.4 (BEE-02): the note stands right under the filter field"); assert.match(p.finished, /placeholder="Filter the 350 listed bees…"/);
   });
 });
 

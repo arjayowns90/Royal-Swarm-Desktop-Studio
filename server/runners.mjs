@@ -206,7 +206,7 @@ let safety = { ...DEFAULT_SAFETY };
 let storedAnthropicKey = null;
 let storedOpenAiKey = null; // v1.2.26 audit: only ever used to scrub worker output
 /** v1.2.26 audit: env credentials a child process inherits; a worker running `env` must not persist them. */
-const SECRET_ENV_NAMES = Object.freeze(["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "HIVEMIND_ACCESS_TOKEN", "HIVEMIND_SKY_KEY"]);
+const SECRET_ENV_NAMES = Object.freeze(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "HIVEMIND_ACCESS_TOKEN", "HIVEMIND_SKY_KEY"]);
 
 /** v2.8.4 (WRK-26): local image tokens. One of a running bee stays until it is revoked; of the ended ones the last 200 (late output is still scrubbed). */
 const liveImageTokens = new Set();
@@ -901,6 +901,7 @@ export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [],
     // also drops the Claude Max OAuth sign-in; `--settings` only switches hooks off for this one child.
     a.push("--settings", JSON.stringify(CLAUDE_READONLY_SETTINGS));
     if (queenReads) a[a.length - 1] = JSON.stringify({ ...CLAUDE_READONLY_SETTINGS, permissions: { deny: queenDenyRules({ homeDir, configDir }) } }); // v1.1.1 (CTX-08)
+    for (const d of readOnlyDirs) if (d && fs.existsSync(d)) a.push("--add-dir", d); // v1.1.4 (HST-26): this run has no tool that writes, so no deny rule is needed
   } else {
     // Writable runs keep the user's own servers: only an existing RSDS config file is added, never with strict mode.
     if (mcpConfig && fs.existsSync(mcpConfig)) a.push("--mcp-config", mcpConfig);

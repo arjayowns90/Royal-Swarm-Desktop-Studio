@@ -45,7 +45,7 @@ import { createFileExplorer, isImageFilePath } from "./file_explorer.js"; // v1.
 import { createChatSearch, shouldHandleChatFind } from "./chat_search.js"; // v1.3.0 In-thread Ctrl+F search
 import { syncPluginStyles, SOURCE_BADGE } from "./extensions_panel.js";
 import { openChatImport } from "./chat_import_modal.js";
-import { beesHtml, beeSections, beeDisplayName, activeDepts, FINISHED_PAGE, createBeeGroups, beeWarnKey } from "./bees_panel.js";
+import { beesHtml, beeSections, beeDisplayName, busyDepts, FINISHED_PAGE, createBeeGroups, beeWarnKey } from "./bees_panel.js";
 import { createBeeLiveStatus } from "./bee_live_status.js"; // v1.3.10 live "currently doing…" line on running bee cards
 import { idleLabel, isStalled, WORKER_STALL_SEC, headCueForEvent, HEAD_READING_HOLD_MS } from "./worker_activity.js"; // v2.1.7 bee idle / stall row
 import { createScheduledPanel } from "./scheduled_panel.js";
@@ -64,6 +64,7 @@ import { createQuickTour, shouldAutoOpenTour } from "./quick_tour.js";
 import { createFirstLaunchSetup, shouldAutoOpenSetup } from "./first_launch_setup.js"; // v1.3.18 First-Time Launch / Quick Setup
 import { cliBadgeHtml, cliIconKey, cliIconSvg } from "./cli_icons.js";
 import { attachModelDrag, applyProviderOrder, splitModelGroups } from "./model_drag.js"; // v1.2.18 pointer-based card reorder (v1.2.20: two sections)
+import { RANK_TIP, isVisibleModel, loginBadgeHtml, signedOutSeats, signedOutStripHtml, visibleRanks } from "./model_login.js"; // v1.1.4 (TEL-02, MNU-18)
 import { createPriorityCycle } from "./priority_cycle.js";
 import { createTurnScrubber } from "./turn_scrubber.js";
 import { installChatPaneFocus } from "./chat_pane_focus.js"; // v1.3.29 click anywhere in Chat -> caret in the chat box
@@ -332,7 +333,7 @@ function renderStudioRow() {
   const n = c.departments.length;
   b.setAttribute("aria-checked", String(c.enabled)); b.classList.toggle("on", c.enabled); b.disabled = !c.projectId; $("#studioSetup").disabled = !c.projectId;
   $("#studioState").textContent = c.enabled ? "ON" : "OFF";
-  $("#studioMeta").textContent = !c.projectId ? "Open a project" : c.enabled ? `${n} ${n === 1 ? "dept" : "depts"} · ${activeDepts(c.departments).length} active` : "";
+  $("#studioMeta").textContent = !c.projectId ? "Open a project" : c.enabled ? `${n} ${n === 1 ? "dept" : "depts"} · ${busyDepts(c.departments).length} active` : "";
 }
 $("#studioToggle").addEventListener("click", async (e) => {
   const b = e.currentTarget;
@@ -6950,7 +6951,6 @@ const commandsStrip = createCommandsStrip($("#cmdStrip"), {
 $("#cmdStrip").addEventListener("click", () => autosizeComposer());
 const prioCycle = createPriorityCycle();
 // v1.2.18: cards rendered in LIVE READS (installed, or with usage data); the rest are summarized as "+N not installed".
-const isShownProvider = (p) => (p.available || usageOf(p).weeklyPct != null) && !p.needsApiKey && !p.needsSignIn; // v1.2.21: BYOK w/o key stays hidden; v1.2.22: + waiting on sign-in
 let modelDrag = null;
 let pendingModelsRender = false;
 // v2.8.4 (HST-12): image tools strip on the MODEL CONTROLS title bar (outside #models, so a card drag or redraw never touches it)
@@ -6962,33 +6962,35 @@ function renderModels() {
   pendingModelsRender = false;
   const all = S.prov?.providers || [];
   prioCycle.observe(all);
-  // v1.2.20: two slim sections - "Quota models" (7d / 5h bars) and "Budget, BYOK & Local" (one-row cards). The #n badge
-  // stays each provider's true global priority rank; a drag reorders only within its own section.
-  const { quota, unmetered, hidden, needsSignIn, needsApiKey, notInstalled } = splitModelGroups(all);
+  // v1.2.20: two slim sections - "Quota models" (7d / 5h bars) and "Budget, BYOK & Local" (one-row cards). A drag reorders
+  // only within its own section.
+  const { quota, unmetered, needsSignIn, needsApiKey, notInstalled } = splitModelGroups(all);
   // v1.2.30: .mc-short + .mc-pct only show in the compact / ultra-thin chip forms ("#1 G-Opus 52% NORMAL", web/dock_density.js)
-  const head = (p, n, col, pct = null) => `<div class="mc-head"><span class="n" style="color:${esc(col)}">#${n}</span><span class="mc-short">${esc(shortName(p.id))}</span>${pct == null ? "" : `<span class="mc-pct">${esc(fmtPct(pct))}</span>`}<span class="mc-name">${esc(longName(p.id))}</span><button class="prio ${esc(p.prio)}" data-prio="${esc(p.id)}" data-tip="Click to step BURN ↔ NORMAL ↔ SAVE">${esc(String(p.prio).toUpperCase())}</button></div>`;
+  const head = (p, n, col, pct = null) => `<div class="mc-head"><span class="n" style="color:${esc(col)}" data-tip="${esc(RANK_TIP)}">#${n}</span><span class="mc-short">${esc(shortName(p.id))}</span>${pct == null ? "" : `<span class="mc-pct">${esc(fmtPct(pct))}</span>`}<span class="mc-name">${esc(longName(p.id))}</span><button class="prio ${esc(p.prio)}" data-prio="${esc(p.id)}" data-tip="Click to step BURN ↔ NORMAL ↔ SAVE">${esc(String(p.prio).toUpperCase())}</button></div>`;
+  const ranks = visibleRanks(all); // v1.1.4 (MNU-18): one routing order over the visible cards, so a hidden or signed-out seat leaves no gap
   const card = (p, quotaCard) => {
-    const u = usageOf(p); const n = all.indexOf(p) + 1; const col = providerColor(p.id);
+    const u = usageOf(p); const n = ranks.get(p.id); const col = providerColor(p.id);
     const tier = p.tier === "local" ? "local · free" : p.tier;
     const cls = `mcard ${quotaCard ? "mcard-quota" : "mcard-compact"}${p.enabled === false ? " off" : ""}`;
     const plan = p.plan?.label ? ` · Plan: ${esc(p.plan.label)}` : ""; // v1.2.29 subscription tier in the hover tooltip
     const tip = `${esc(p.label || longName(p.id))} · ${esc(tier)}${plan} · drag to reorder priority`;
-    if (!quotaCard) return `<div class="${cls}" data-id="${esc(p.id)}" data-tip="${tip}">${head(p, n, col)}</div>`;
+    if (!quotaCard) return `<div class="${cls}" data-id="${esc(p.id)}" data-tip="${tip}">${head(p, n, col)}${loginBadgeHtml(p)}</div>`;
     const h5 = hasWindow(p, "5h") ? u.fiveHPct : null; // v2.12.1 (TEL-01): the same rule as the 5h chart, so an ended window is never a 0 % bar
     const bar = (v, pace) => `<span class="mc-bar"><i style="width:${v == null ? 0 : Math.min(100, v)}%;background:${esc(col)}"></i>${pace != null ? `<b style="left:${Math.min(100, pace)}%"></b>` : ""}</span>`;
     return `<div class="${cls}" data-id="${esc(p.id)}" data-tip="${tip}">${head(p, n, col, u.weeklyPct)}<div class="mc-bars">
       <div class="mc-row"><span>7d</span>${bar(u.weeklyPct, u.weeklyPacePct ?? elapsedPace(u.weeklyResetsAt, 168 * 3.6e6) ?? (u.weeklyPct === 0 && !u.weeklyResetsAt ? 0 : null))}<span class="v">${fmtPct(u.weeklyPct)}</span></div>
-      <div class="mc-row"><span>5h</span>${bar(h5, h5 == null ? null : u.fiveHPacePct ?? elapsedPace(u.fiveHResetsAt, 5 * 3.6e6) ?? (h5 === 0 && !u.fiveHResetsAt ? 0 : null))}<span class="v">${fmtPct(h5)}</span></div></div></div>`;
+      <div class="mc-row"><span>5h</span>${bar(h5, h5 == null ? null : u.fiveHPacePct ?? elapsedPace(u.fiveHResetsAt, 5 * 3.6e6) ?? (h5 === 0 && !u.fiveHResetsAt ? 0 : null))}<span class="v">${fmtPct(h5)}</span></div></div>${loginBadgeHtml(p)}</div>`;
   };
   const both = quota.length > 0 && unmetered.length > 0;
-  let html = "";
+  let html = signedOutStripHtml(all, longName); // v1.1.4 (TEL-02): a lost login is named on top, never only counted at the bottom
   if (quota.length) html += (both ? `<div class="models-sec-head"><span>Quota models</span></div>` : "") + `<div class="models-grid models-quota" data-mgroup="quota">${quota.map((p) => card(p, true)).join("")}</div>`;
   if (unmetered.length) html += `<div class="models-sec-head"><span>Budget, BYOK &amp; Local</span></div><div class="models-grid models-compact" data-mgroup="unmetered">${unmetered.map((p) => card(p, false)).join("")}</div>`;
   // v1.2.22: installed login CLIs waiting on sign-in (deduped by CLI) get a clickable amber "Sign in: ..." button
-  const signClis = [...new Set(needsSignIn.map((p) => p?.cli).filter(Boolean))];
+  const lost = new Set(signedOutSeats(all).map((x) => x.cli));
+  const signClis = [...new Set(needsSignIn.map((p) => p?.cli).filter((cli) => cli && !lost.has(cli)))];
   const signBtn = signClis.length ? `<button type="button" class="models-signin-btn" data-open-signin="${esc(signClis[0])}" data-tip="${esc(`Waiting on sign-in: ${signClis.map(signInName).join(", ")} · click to open an interactive sign-in window`)}">Sign in: ${esc(signClis.map(signInName).join(", "))}</button>` : "";
   if (signBtn && needsApiKey.length + notInstalled.length === 0) html += `<div class="models-hidden muted">${signBtn}</div>`;
-  else if (hidden > 0) {
+  else if (notInstalled.length + needsApiKey.length > 0) { // v1.1.4: a lost login has its own red strip, so it is no reason for this line
     // v1.2.21: "+2 not installed · 2 need API key" - BYOK harnesses (Aider / OpenCode) stay hidden until a key exists
     const keyTxt = `${needsApiKey.length} ${needsApiKey.length === 1 ? "needs" : "need"} API key`;
     const txt = notInstalled.length && needsApiKey.length ? `+${notInstalled.length} not installed · ${keyTxt}` : needsApiKey.length ? `+${keyTxt}` : `+${notInstalled.length} not installed`;
@@ -7008,7 +7010,7 @@ function renderModels() {
     onDrop: async ({ dragId, insertBeforeId, groupIds }) => {
       const all = S.prov?.providers || [];
       // v1.2.20: section-scoped - only the dragged card's section moves; every other provider keeps its slot
-      const order = applyProviderOrder(all.map((p) => p.id), groupIds?.length ? groupIds : all.filter(isShownProvider).map((p) => p.id), dragId, insertBeforeId);
+      const order = applyProviderOrder(all.map((p) => p.id), groupIds?.length ? groupIds : all.filter(isVisibleModel).map((p) => p.id), dragId, insertBeforeId);
       // optimistic: show the new order at once (no snap-back flash), then persist and re-read the server's truth
       const byId = new Map(all.map((p) => [p.id, p]));
       S.prov = { ...S.prov, order, providers: order.map((id) => byId.get(id)).filter(Boolean) };

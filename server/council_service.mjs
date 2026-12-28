@@ -74,8 +74,8 @@ export function createCouncilService({ store, orch, studio, emit = () => {}, que
     const late = kind === "timeout" || kind === "stall";
     // v2.13.0: runProvider already removed stored secrets from text and error; what was written before the end is kept
     return {
-      ok: false, text: r.text || "", status: late ? "timed_out" : "failed", final: kind === "quota" || r.blocked === true,
-      error: late ? r.error || "stopped: no output or progress" : kind === "quota" ? "it ran out of quota" : r.error || "no answer",
+      ok: false, text: kind === "auth" ? "" : r.text || "", status: late ? "timed_out" : "failed", final: kind === "quota" || kind === "auth" || r.blocked === true, // v1.1.4 (HST-25): a login error is no answer
+      error: late ? r.error || "stopped: no output or progress" : kind === "quota" ? "it ran out of quota" : kind === "auth" ? "it is not signed in" : r.error || "no answer",
     };
   }
 

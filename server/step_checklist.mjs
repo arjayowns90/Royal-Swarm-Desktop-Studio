@@ -68,6 +68,26 @@ export function settleChecklist(cl) {
   return { ...cl, live: false, steps: cl.steps.map((s) => (s.status === "pending" || s.status === "in_progress" ? { ...s, status: "skipped" } : s)) };
 }
 
+/**
+ * v1.1.4 (HST-27): the Queen's own steps on the message that started a Studio job, after that job's status changed. The checklist
+ * stays `live: false`: a paused job outlives a restart, and the clean-up at the next start must not touch its steps.
+ * Only the current step changes: finished -> done · failed -> failed · stopped -> skipped · paused -> pending · going on -> in progress.
+ * Nobody knows whether a later step was done too, so it stays pending. `jobEnd` remembers what was written last: the same news may come
+ * twice, and the second time must not settle the next step.
+ */
+export function studioChecklist(cl, status) {
+  if (!cl || !Array.isArray(cl.steps)) return cl;
+  const running = cl.steps.findIndex((s) => s.status === "in_progress");
+  const current = running >= 0 ? running : cl.steps.findIndex((s) => s.status === "pending");
+  const to = ["ready", "merged", "kept"].includes(status) ? "done"
+    : status === "failed" ? "failed"
+      : ["stopped", "cancelled", "orphaned"].includes(status) ? "skipped"
+        : ["parked", "paused_on_restart"].includes(status) ? "pending"
+          : "in_progress";
+  if (current < 0 || cl.jobEnd === to || cl.steps[current].status === to) return cl;
+  return { ...cl, jobEnd: to, steps: cl.steps.map((s, i) => (i === current ? { ...s, status: to } : s)) };
+}
+
 /** Outcome of one finished bee -> step status (a bee that was held back or stopped by the user did not fail). */
 export const resultStatus = (r) => (r?.ok ? "done" : r?.blocked || r?.userStopped || r?.stopped ? "skipped" : "failed");
 

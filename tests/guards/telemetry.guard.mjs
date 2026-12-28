@@ -1,10 +1,11 @@
-// Mechanism: Telemetry — a live usage read decides window by window (docs/DESIGN_RULES.md TEL-01).
+// Mechanism: Telemetry — a live usage read decides window by window (docs/DESIGN_RULES.md TEL-01), and an
+// ended login is signed out whatever the usage says (TEL-02).
 // Static checks plus pure self-tests only: full reads, restarts and the server route live in tests/v2100_live_quota.test.mjs.
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { blockAfter, matchParen, stripJsComments, verdict } from "./_scan.mjs";
 
-export const guardMeta = { id: "telemetry", mechanism: "Telemetry", rules: ["telemetry:live-quota-authority"] };
+export const guardMeta = { id: "telemetry", mechanism: "Telemetry", rules: ["telemetry:live-quota-authority", "telemetry:login-health"] };
 
 const TEL = "server/telemetry.mjs"; const CODEX = "server/codex_oauth_usage.mjs"; const CLAUDE = "server/claude_oauth_usage.mjs"; const CHART = "web/usage_chart.js";
 const fn = (src, name) => {
@@ -46,7 +47,9 @@ export async function run(ctx) {
   // sign-in files are read, never touched; only fixed codes leave the server
   for (const [rel, text] of [[CLAUDE, claude], [CODEX, codex]]) {
     need(text && !FILE_WRITE_RE.test(text), `${rel}: a sign-in module must never write, rename or delete a file`);
-    need(!/refresh_?token|grant_type/i.test(text), `${rel}: a sign-in is never refreshed here (the CLI owns it)`);
+    // TEL-02: parseClaudeLogin() may ask whether a refresh token is there; its value is used nowhere
+    const rest = rel === CLAUDE ? text.replace(/hasRefresh: has\(o\.refreshToken\)/, "").replace('["accessToken", "refreshToken", "loginEnded"]', "") : text;
+    need(!/refresh_?token(?!ExpiresAt)|grant_type/i.test(rest), `${rel}: a sign-in is never refreshed here (the CLI owns it)`);
     need(/const startedAt = now\(\);/.test(text) && /at: startedAt/.test(text), `${rel}: a live read is dated with the start of its request`);
   }
   need(/return \{ ok: code === "ok", code \};/.test(fn(tel, "liveStatus")), `${TEL}: liveStatus() may return only ok and a fixed code`);
@@ -95,5 +98,26 @@ export async function run(ctx) {
     for (const r of pick(w(27, t - H, "claude-cli", { resetsAt: t + H }), gone)) need(r?.pct === 27, `${TEL}: a weekly-only Claude file must not hide a 5h window that still runs`);
     for (const r of pick(w(86, t - 9 * H, "claude-cli", { resetsAt: t - H }), gone)) need(r?.pct == null, `${TEL}: a weekly-only Claude file must clear a 5h value whose window is over`);
   } catch (e) { problems.push(`self-test failed: ${e?.message || e}`); }
-  return [verdict("telemetry:live-quota-authority", problems)];
+  return [verdict("telemetry:live-quota-authority", problems), await loginHealth(ctx, src, claude)];
+}
+
+/** TEL-02 (v1.1.4): one list of signed-out CLIs, made from facts that hold no secret. */
+async function loginHealth(ctx, src, claude) {
+  const bad = []; const need = (ok, message) => { if (!ok) bad.push(message); };
+  const SIGN = "server/signin_state.mjs"; const INDEX = "server/index.mjs"; const RUN = "server/runners.mjs"; const DISC = "server/discovery.mjs"; const LOGIN = "web/model_login.js"; const APP = "web/app.js";
+  const sign = src(SIGN); const index = src(INDEX); const app = src(APP); const ui = src(LOGIN);
+  need(/return \{\s*hasAccess: has\(o\.accessToken\), hasRefresh: has\(o\.refreshToken\),\s*loginEnded: [^\n]*LOGIN_CODE_RE\.test\(ended\) \? ended : "ended",\s*loginExpiresAt: [^\n]*\s*\};/.test(fn(claude, "parseClaudeLogin")), `${CLAUDE}: the four facts about a login, and nothing else, leave parseClaudeLogin()`);
+  need(!/Claude-Data|readdir|claudeCredentialCandidates/.test(fn(claude, "claudeLoginFile") + fn(claude, "inspectClaudeLogin")) && /if \(!f \|\| realUserUnderTest\(f\)\) return null;/.test(fn(claude, "inspectClaudeLogin")) && /const REAL_LOGIN_DIRS = \[[^\n]*process\.env\.CLAUDE_CONFIG_DIR[^\n]*"Claude-Data"/.test(claude), `${CLAUDE}: only the CLI's own sign-in file counts, and never the real user's under the test runner`);
+  need(/if \(over\(login\)\) out\.add\("claude"\);/.test(sign) && /!exempt\(\) && claudeLoginOver\(login\)/.test(sign) && /if \(!exempt\(\) && failed\.has\("claude"\)/.test(sign) && /changedAt > failedAt\.get\("claude"\) && claudeLoginValid\(login, now\(\)\)/.test(sign), `${SIGN}: an ended login is signed out, exempt sign-ins are not, and only a newer good login that is really the one in use takes a failure back`);
+  need(/const told = Object\.freeze\(\[\.\.\.signedOutClis\(\)\]\);/.test(index) && /if \(tries >= 3 \|\| signIn\.fits\(new Set\(told\)\)\) return \{ raw, told, seq \};/.test(index) && (index.match(/runDiscover\(/g) || []).length === 1 && (index.match(/await scanClis\(\)/g) || []).length === 2 && /if \(discRaw && seq < discSeq\) return;/.test(index) && /const discNow = \(\) => \(disc \? signIn\.overlay\(disc\) : null\);/.test(index), `${INDEX}: every scan goes through scanClis() with its own list, is repeated when that changed meanwhile, never replaces a newer one, and is never read without today's list`);
+  need(/if \(keep\) authFailedClis\.add\("claude"\);/.test(index) && /!signIn\.mayForget\("claude", \{ afterSignIn \}\)/.test(index), `${INDEX}: a closed sign-in window or a recheck never clears a login that is still over`);
+  need(/SECRET_ENV_NAMES = Object\.freeze\(\[[^\]]*"CLAUDE_CODE_OAUTH_TOKEN"[^\]]*"ANTHROPIC_AUTH_TOKEN"/.test(src(RUN)), `${RUN}: sign-in tokens from the environment are hidden in every output`);
+  need(/let html = signedOutStripHtml\(all, longName\);/.test(app) && /p\?\.signedOut !== true/.test(ui) && /data-open-signin=/.test(ui), `${APP}: a lost login stands on top of Model Controls with its Sign in button`);
+  const css = ctx.text("web/styles.css") || ""; const own = (css.match(/[^{}]*(?:\.models-signout|\.mc-login)[^{}]*\{[^}]*\}/g) || []).join("\n");
+  need(own.length > 200 && !/backdrop-filter|will-change|box-shadow|(?<!-)filter\s*:|animation|transform/.test(own), "web/styles.css: the login strip and badge stay flat (no blur, shadow, layer or animation)");
+  try {
+    const { looksLikeAuthError } = await import(pathToFileURL(path.join(ctx.root, DISC)).href);
+    need(looksLikeAuthError("Failed to authenticate: this login reached its time limit and cannot be renewed.") && /reached its time limit/.test(src(DISC)), `${DISC}: Claude's own words for an ended login count as a sign-in problem`);
+  } catch (e) { bad.push(`self-test failed: ${e?.message || e}`); }
+  return verdict("telemetry:login-health", bad);
 }

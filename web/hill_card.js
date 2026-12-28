@@ -38,6 +38,7 @@ export function jobPhase(job) {
   if (LIVE.has(job.status)) return "live";
   if (PAUSED.has(job.status)) return "paused";
   if (CLOSED.has(job.status) || job.acceptedAt) return "closed";
+  if (job.readOnlyJob === true && job.status === "stopped") return "closed"; // v1.1.4 (HST-28): it wrote nothing, so there is nothing to merge, keep or seal
   return job.status === "failed" ? "failed" : "review";
 }
 /** Is the run waiting for the user to look at its first picture? */
@@ -151,7 +152,8 @@ export function jobReviewCardHtml({ job, busy = false, error = "", quote = null 
 
 export function pausedJobCardHtml({ job, busy = false, error = "" } = {}) {
   const why = job?.reason || (job?.status === "paused_on_restart" ? "Royal-Swarm was restarted while it was running." : "It is parked.");
-  return card("paused", `<header><b>Studio job paused</b><span class="hs-chip warn">Nothing is running</span></header><div class="hs-card-b"><p>${esc(why)} It only goes on when you say so.</p>${error ? `<div class="hs-err">${esc(error)}</div>` : ""}</div><footer><button type="button" class="btn sm danger" data-job-stop="now" data-run-kind="studio" data-run-id="${esc(job?.id)}">Stop job now</button><button type="button" class="btn sm primary" data-job-resume="${esc(job?.id)}"${busy ? " disabled" : ""}>Resume job</button></footer>`, "Paused job");
+  const login = job?.signedOutParked === true; // v1.1.4 (HST-25): it waits for a login, so stopping it is a normal way to end it
+  return card("paused", `<header><b>Studio job paused</b><span class="hs-chip warn">Nothing is running</span></header><div class="hs-card-b"><p>${esc(why)} It only goes on when you say so.</p>${login ? `<p class="muted">Finished worker reports stay in the department rooms either way.</p>` : ""}${error ? `<div class="hs-err">${esc(error)}</div>` : ""}</div><footer><button type="button" class="btn sm danger" data-job-stop="now" data-run-kind="studio" data-run-id="${esc(job?.id)}">${login ? "Stop and keep reports" : "Stop job now"}</button><button type="button" class="btn sm primary" data-job-resume="${esc(job?.id)}"${busy ? " disabled" : ""}>${login ? "Resume" : "Resume job"}</button></footer>`, "Paused job");
 }
 
 export const isBuzzPaused = (r) => Boolean(r) && PAUSED.has(r.status);

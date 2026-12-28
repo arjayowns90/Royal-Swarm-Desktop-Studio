@@ -23,7 +23,8 @@ import { providerMetaPayload } from "./providers_meta.mjs"; // v2.2.2 SET-05 sin
 import { discoverAll, buildModelCatalog, canonicalDirectModel, SIGNIN_CLIS } from "./discovery.mjs";
 import { onboardingPayload, recommendSetupFromProviders, buildSetupPlan, applySetupPlan } from "./setup_defaults.mjs"; // v1.3.18 First-Time Setup
 import { createTelemetry, TELEMETRY_MAX_AGE_MS, PROBE_TIMEOUT_MS, withTimeout, USAGE_CACHE_FILE } from "./telemetry.mjs";
-import { claudeCredentialCandidates, readMacKeychainCreds } from "./claude_oauth_usage.mjs";
+import { claudeCredentialCandidates, createClaudeLoginWatch, readMacKeychainCreds } from "./claude_oauth_usage.mjs";
+import { createSignInState } from "./signin_state.mjs";
 import { codexCredentialCandidates } from "./codex_oauth_usage.mjs";
 import { listSlideFolder, resolveSlideFile, allowedSlideFolders, sameFolder, bgImageKey, savePanelImage, clearPanelImage, findPanelImage } from "./backgrounds.mjs";
 import { buildRouterState, capabilityCommandPrompt, nextResetDelayMs, parseSlash, PROTOCOLS, slashCommandTable } from "./router.mjs";
@@ -569,6 +570,32 @@ export async function startServer({
   // the last usage snapshot (a live quota reading proves a Claude / Codex sign-in). Telemetry is created below and only
   // read lazily here; before its first reading this is null.
   const authFailedClis = new Set();
+  // v1.1.4 (TEL-02): the same list plus a Claude login that is over by its own record. Discovery, routing and the UI all
+  // read signedOutClis(). An injected home or credentials file is only ever looked at itself, like the usage read below.
+  const realHome = homeDir === os.homedir() && planPaths.claudeCredsPath === undefined;
+  const signIn = createSignInState({
+    failed: authFailedClis, env: realHome ? process.env : {},
+    watch: planPaths.claudeCredsPath === null ? { peek: () => ({ login: null, changedAt: 0 }), refresh: async () => null } : createClaudeLoginWatch({
+      env: realHome ? process.env : {}, home: homeDir, file: planPaths.claudeCredsPath || null,
+      keychain: realHome && process.platform === "darwin" && !process.env.NODE_TEST_CONTEXT ? () => readMacKeychainCreds() : null,
+    }),
+    apiKeyMode: () => (runners.apiKeyModeActive ? runners.apiKeyModeActive() : false),
+    pooled: () => { try { return accountStore.list({ provider: "claude" }).length; } catch { return 0; } },
+    onCleared: (cli) => queueMicrotask(() => { orchestrator.clearAuthExclusions(cli); refreshSignIn("signed_in", cli); }),
+  });
+  const signedOutClis = () => signIn.signedOut();
+  /** Forget a runtime sign-in failure (null = all), but never one the login file still confirms. */
+  const clearAuthFailed = (cli = null, { afterSignIn = false } = {}) => {
+    const keep = (!cli || cli === "claude") && authFailedClis.has("claude") && !signIn.mayForget("claude", { afterSignIn });
+    if (cli) authFailedClis.delete(cli); else authFailedClis.clear();
+    if (keep) authFailedClis.add("claude");
+    signIn.settle();
+    for (const c of cli ? [cli] : [...SIGNIN_CLIS, ...orchestrator.authOut.keys()]) if (!signedOutClis().has(c)) orchestrator.clearAuthExclusions(c);
+  };
+  let discTold = Object.freeze([]); // the signed-out CLIs the scan on show was told about; every scan has a list of its own
+  let discSeq = 0; let scanSeq = 0;
+  /** The last scan with the sign-in state of this moment on it (null = nothing scanned yet). */
+  const discNow = () => (disc ? signIn.overlay(disc) : null);
   const telemetrySignal = () => {
     // v1.2.34: a cached last-known window (usage_bars_cache.json) is display-only and never proves a sign-in
     const liveOnly = (u) => (u?.cached ? { ...u, weeklyPct: u.weeklyCached ? null : u.weeklyPct, fiveHPct: u.fiveHCached ? null : u.fiveHPct } : u);
@@ -580,16 +607,32 @@ export async function startServer({
     }
   };
   const runDiscover = discover || ((settings, { verify, telemetry: tel = null, authFailedClis: failed = null } = {}) => discoverAll({ overrides: settings.cliOverrides || {}, localEndpoints: settings.localEndpoints || [], localModel: settings.localModel || "", verify, hasStoredKey: storedKeyPresent(), telemetry: tel, authFailedClis: failed, hmdPort: boundPort }));
+  /**
+   * The one way to scan. A sign-in (or a sign-out) while it runs makes its answer wrong, so it is scanned again before anybody sees it.
+   * -> { raw, told, seq }: told belongs to this scan alone, so two scans at once never judge each other's answer.
+   */
+  const scanClis = async () => {
+    await signIn.refresh();
+    for (let tries = 1; ; tries++) {
+      const seq = ++scanSeq; const told = Object.freeze([...signedOutClis()]);
+      const raw = await runDiscover(store.state.settings, { verify: true, telemetry: telemetrySignal(), authFailedClis: new Set(told) });
+      if (tries >= 3 || signIn.fits(new Set(told))) return { raw, told, seq };
+    }
+  };
+  /** Puts a scan on show, unless a newer one is there already. */
+  const publishScan = ({ raw, told, seq }) => {
+    if (discRaw && seq < discSeq) return;
+    discRaw = raw; discTold = told; discSeq = seq; disc = overlaid(raw); discAt = Date.now();
+  };
   const getDiscovery = async ({ force = false } = {}) => {
-    if (!force && disc && Date.now() - discAt < discoveryTtlMs) return disc;
+    // A CLI that signed in since the last scan needs a new one: only a scan finds out what it can do now.
+    if (!force && disc && Date.now() - discAt < discoveryTtlMs && discTold.every((c) => signedOutClis().has(c))) return discNow();
     // Whoever asks while a scan runs gets that same scan. A second one would start every CLI again.
     if (discInflight) return discInflight;
     discInflight = (async () => {
       try {
-        discRaw = await runDiscover(store.state.settings, { verify: true, telemetry: telemetrySignal(), authFailedClis: new Set(authFailedClis) });
-        disc = overlaid(discRaw);
-        discAt = Date.now();
-        return disc;
+        publishScan(await scanClis());
+        return signIn.overlay(disc || overlaid(discRaw));
       } finally { discInflight = null; }
     })();
     return discInflight;
@@ -654,7 +697,7 @@ export async function startServer({
     // (any, for a PowerShell session) and re-detect at once, so the model card unlocks with zero extra clicks.
     onExit: ({ kind } = {}) => {
       const cli = TERMINAL_KINDS[kind]?.cli || null;
-      if (cli) authFailedClis.delete(cli); else authFailedClis.clear();
+      clearAuthFailed(cli);
       refreshSignIn("terminal_exit", cli);
     },
     ...terminalOptions,
@@ -684,7 +727,7 @@ export async function startServer({
     if (telemetry.isStale(telemetryMaxAgeMs) || Date.now() - discAt >= discoveryTtlMs)
       getRouterState().catch(() => { /* next request retries */ });
     return { ...buildRouterState({
-      providers: disc.providers, telemetry: t.providers, priorities: store.state.priorities,
+      providers: discNow().providers, telemetry: t.providers, priorities: store.state.priorities,
       enabled: store.state.settings.enabled, order: store.state.order, protocol: store.getProtocol(),
       safety: routerSafety(), claudeActive: runners.claudeStatus ? runners.claudeStatus().active : 0,
     }), ...routerImageFlags() };
@@ -867,13 +910,14 @@ export async function startServer({
     const before = await getDiscovery();
     const agyPath = before?.clis?.agy?.path || null;
     const lastRaw = discRaw;
+    let scan = null; // an online-only pass goes on with the scan it found
     const r = await refreshModels({
       dataDir, state: store.state, keys, repo, byok,
       fetchImpl: modelUpdaterOptions.fetchImpl || null,
       codexCachePath: local ? codexModelsCachePath() : null,
       ...(modelUpdaterOptions.timeoutMs ? { timeoutMs: modelUpdaterOptions.timeoutMs } : {}),
       discover: local || !lastRaw
-        ? () => runDiscover(store.state.settings, { verify: true, telemetry: telemetrySignal(), authFailedClis: new Set(authFailedClis) })
+        ? async () => { scan = await scanClis(); return scan.raw; }
         : () => lastRaw,
       beforeProviders: before.providers,
       network,
@@ -886,9 +930,8 @@ export async function startServer({
     });
     modelOverlay = r.overlay;
     modelLedger = r.ledger || modelLedger;
-    discRaw = r.discovery;
-    disc = overlaid(discRaw);
-    discAt = Date.now();
+    if (scan) publishScan(scan);
+    if (disc) disc = overlaid(discRaw); // a scan that finished meanwhile stays, with the new model list on it; a dropped one is made again
     lastModelCacheWrite = r.cacheWrite || { ok: true };
     broadcast("discovery", { reason: "models" });
     // v2.5.0: "New models ready: Opus 5.6" is announced once per model / seat (deduplicated ledger); warm sessions
@@ -1016,7 +1059,7 @@ export async function startServer({
   const appActions = createAppActions({
     store, gate: () => productionGateOf(store), proofLimits: PROOF_LIMITS, version: PKG.version,
     apply: { settings: (x) => sharedApply.settings(x), safety: (x) => sharedApply.safety(x), protocol: (x, why) => sharedApply.protocol(x, why), context: (x) => sharedApply.context(x), metrics: (x) => sharedApply.metrics(x), priority: (x) => sharedApply.priority(x), studio: (x) => sharedApply.studio(x), proofBudget: (x) => sharedApply.proofBudget(x) },
-    providers: () => disc?.providers || null, catalog: () => (disc?.providers ? buildModelCatalog(disc.providers) : []),
+    providers: () => discNow()?.providers || null, catalog: () => (disc?.providers ? buildModelCatalog(discNow().providers) : []),
     keys: () => { try { return keystore.status(); } catch { return {}; } },
   });
   appActions.sweepStored(); // no card survives a restart or a restored backup
@@ -1053,7 +1096,8 @@ export async function startServer({
       const c = skillsFor(project?.path || null);
       return { skills: c.skills, rules: c.rules, mcpServers: c.mcpServers };
     },
-    getCachedProviders: () => disc?.providers || null,
+    getCachedProviders: () => discNow()?.providers || null,
+    loginEndsAt: () => signIn.claudeExpiresAt(), openSignIn: (cli, opts) => openSignIn(cli, opts), // v1.1.4 (HST-25): asked before a Studio job starts
     resolveSkill: async (name, { project } = {}) => {
       const sk = findSkillForSlash(skillsFor(project?.path || null).skills, name);
       const body = sk ? loadSkillBody(sk) : null;
@@ -1229,9 +1273,29 @@ export async function startServer({
   };
   /** A worker / Direct / Queen run failed with a "not signed in" error: hide that CLI's seats until it is signed in. */
   const markAuthFailed = ({ cli } = {}) => {
-    if (!SIGNIN_CLIS.includes(cli) || authFailedClis.has(cli)) return;
+    if (!SIGNIN_CLIS.includes(cli)) return;
+    signIn.note(cli); // the newest failure counts: only a login written after it takes it back
+    if (authFailedClis.has(cli)) return;
     authFailedClis.add(cli);
     refreshSignIn("auth_error", cli);
+  };
+  /**
+   * v1.2.23: a real native terminal window (real TTY) for a whitelisted CLI's own sign-in. When it closes, the sign-in is checked
+   * again by itself. onClosed is told after that check has begun. Throws { status, message } when it cannot open.
+   */
+  const openSignIn = async (cli, { onClosed = null } = {}) => {
+    if (!SIGNIN_LAUNCH_CMDS[cli]) throw Object.assign(new Error(`unsupported sign-in CLI (use ${Object.keys(SIGNIN_LAUNCH_CMDS).join(", ")})`), { status: 400 });
+    const c = (await getDiscovery()).clis?.[cli];
+    if (!c?.found || !c.path) throw Object.assign(new Error(`${SIGNIN_LAUNCH_CMDS[cli].label} is not installed (or not discovered yet)`), { status: 404 });
+    const activeProj = store.state.activeProjectId ? store.getProject(store.state.activeProjectId) : null;
+    const cwd = activeProj?.path && fs.existsSync(activeProj.path) ? activeProj.path : process.cwd();
+    const onExit = () => {
+      clearAuthFailed(cli, { afterSignIn: true });
+      refreshSignIn("signin_exit", cli);
+      try { onClosed?.({ cli, signedIn: !signedOutClis().has(cli) }); } catch { /* its asker is gone */ }
+    };
+    const run = typeof launchSignIn === "function" ? launchSignIn : launchSignInTerminal;
+    return run(cli, c.path, { cwd, onExit });
   };
 
   // ==== Seats for the UI — sign-in state, plans and usage; then voice and storage services ====
@@ -2063,7 +2127,8 @@ export async function startServer({
         // v1.2.22 "Recheck" / "Check sign-in": forget runtime auth failures, re-read usage, then re-detect every CLI with
         // the fresh usage snapshot (a quota reading proves a sign-in). Returns the updated providers snapshot.
         await readBody(req);
-        authFailedClis.clear();
+        await signIn.refresh();
+        clearAuthFailed(); // v1.1.4: a login that is still over stays signed out
         disc = null;
         try {
           const t = await telemetry.get({ force: true });
@@ -2080,19 +2145,10 @@ export async function startServer({
         // piped non-TTY mode, and auto-recheck sign-in status the moment the sign-in window closes.
         const body = await readBody(req);
         const cli = typeof body.cli === "string" ? body.cli.trim() : "";
-        if (!SIGNIN_LAUNCH_CMDS[cli])
-          return send(res, 400, { error: `unsupported sign-in CLI (use ${Object.keys(SIGNIN_LAUNCH_CMDS).join(", ")})` });
-        const c = (await getDiscovery()).clis?.[cli];
-        if (!c?.found || !c.path) return send(res, 404, { error: `${SIGNIN_LAUNCH_CMDS[cli].label} is not installed (or not discovered yet)` });
-        const activeProj = store.state.activeProjectId ? store.getProject(store.state.activeProjectId) : null;
-        const cwd = activeProj?.path && fs.existsSync(activeProj.path) ? activeProj.path : process.cwd();
-        const onExit = () => {
-          authFailedClis.delete(cli);
-          refreshSignIn("signin_exit", cli);
-        };
-        const run = typeof launchSignIn === "function" ? launchSignIn : launchSignInTerminal;
-        const out = await run(cli, c.path, { cwd, onExit });
-        return send(res, 200, out);
+        try { return send(res, 200, await openSignIn(cli)); } catch (e) {
+          if (!e.status) throw e;
+          return send(res, e.status, { error: e.message });
+        }
       }
       // ---- v2.8.4 Local image generator (Settings) + tool cooldowns (right rail). Status only looks at files, never starts anything.
       if (m === "GET" && p === "/api/local-image/status") return send(res, 200, localImage.status({ fresh: true }));
@@ -2966,7 +3022,7 @@ export async function startServer({
           return send(res, 409, { error: "Wait for the active turn to finish before retrying" });
         let target;
         try { target = store.unsupportedRetryTarget(mm[1], body.messageId, body.fallbackModel); } catch (e) { return send(res, e.status || 400, { error: String(e.message || e) }); }
-        const live = (disc?.providers || {})[target.info.providerId || target.info.seat] || null;
+        const live = (discNow()?.providers || {})[target.info.providerId || target.info.seat] || null;
         if (!live || live.model !== target.info.retryModel) return send(res, 409, { error: `${target.info.retryModel} is no longer the resolved model for this seat — refresh and try again` });
         const atts = (target.user.meta?.attachments || []).map((a) => /^\/api\/attachments\/([\w.-]+)$/.exec(String(a?.url || ""))?.[1]).filter(Boolean).map((f) => path.join(dataDir, "attachments", f)).filter((f) => fs.existsSync(f));
         const text = String(target.user.text);

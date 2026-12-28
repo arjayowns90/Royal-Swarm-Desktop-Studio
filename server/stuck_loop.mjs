@@ -7,8 +7,8 @@ import crypto from "node:crypto";
 import { scrubWorkerText } from "./keystore.mjs";
 
 export const STUCK_TRIGGERS = Object.freeze(["task_exhausted", "same_attempt_twice", "wax_seal_repeat", "blind_review_repeat", "qa_findings"]);
-/** Never a stuck loop: each of these has its own handling (quota failover, merge retry, WRK-24, WRK-30, HST-12) or was the user's wish. */
-export const STUCK_EXCLUDED = Object.freeze(["quota", "conflict", "timeout", "stall", "blocked_asset", "stopped", "tool_denied"]);
+/** Never a stuck loop: each of these has its own handling (quota and sign-in failover, merge retry, WRK-24, WRK-30, HST-12) or was the user's wish. */
+export const STUCK_EXCLUDED = Object.freeze(["quota", "auth", "conflict", "timeout", "stall", "blocked_asset", "stopped", "tool_denied"]);
 export const STUCK_ACTIONS = Object.freeze(["investigate", "council", "retry", "leave"]);
 export const STUCK_TAIL_MAX_CHARS = 1600;
 /** One job never opens a wall of cards. */
@@ -80,7 +80,7 @@ export function excludedKind({ failureKind = null, timedOut = false, stalled = f
   if (conflict) return "conflict";
   if (timedOut || failureKind === "timeout") return "timeout";
   if (stalled || failureKind === "stall") return "stall";
-  return failureKind === "quota" || failureKind === "tool_denied" ? failureKind : null;
+  return ["quota", "auth", "tool_denied"].includes(failureKind) ? failureKind : null;
 }
 
 /**

@@ -45,6 +45,7 @@ export const PROVIDER_CATALOG = {
     label: "Codex CLI · Astra 6.3", cli: "codex", runner: "codex",
     model: "gpt-6.3-astra", effort: "medium", tier: "flagship", quotaGroup: "codex",
     capabilities: [...CODE_CAPS, "review", "read_heavy", "summarize", "boilerplate"], defaultPrio: "burn",
+    readOnlyShell: true, // v1.1.4 (WRK-41): `-s read-only` lets it run commands that cannot write. No other CLI has this, and read-only Claude never gets Bash
   },
   copilot: {
     label: "GitHub Copilot CLI", cli: "copilot", runner: "copilot",
@@ -723,7 +724,7 @@ export function hasCliSignIn(cli, { env = process.env, home = os.homedir(), plat
 }
 
 /** v1.2.22 pure: does a CLI error / stderr look like "you are not signed in"? */
-const AUTH_ERROR_RE = /not logged in|not authenticated|please (?:log ?in|sign ?in)(?:\s+(?:to|with|first|again)|[!.:\r\n]|$)|\brun\s+[`"']?(?:agy|claude|codex|copilot|qwen|gh)\s+(?:auth\s+)?login\b|authentication required|(?:^|[\s:(])(?:http\s+)?401:?\s*unauthori[sz]ed\b|(?:(?:your|oauth|access|refresh|session|auth)\s+token\s+(?:has\s+)?expired|\btoken\s+has\s+expired\b)|oauth[^\n]{0,60}?required|log ?in required|re-?authenticate|no auth type (?:is )?selected/i; // v2.3: Qwen Code's "No auth type is selected"
+const AUTH_ERROR_RE = /not logged in|not authenticated|failed to authenticate|login reached its time limit|loginended.{0,20}time_limit|please (?:log ?in|sign ?in)(?:\s+(?:to|with|first|again)|[!.:\r\n]|$)|\brun\s+[`"']?(?:agy|claude|codex|copilot|qwen|gh)\s+(?:auth\s+)?login\b|authentication required|(?:^|[\s:(])(?:http\s+)?401:?\s*unauthori[sz]ed\b|(?:(?:your|oauth|access|refresh|session|auth)\s+token\s+(?:has\s+)?expired|\btoken\s+has\s+expired\b)|oauth[^\n]{0,60}?required|log ?in required|re-?authenticate|no auth type (?:is )?selected/i; // v2.3: Qwen Code's "No auth type is selected"
 export function looksLikeAuthError(text) {
   if (text == null) return false;
   return AUTH_ERROR_RE.test(String(text).slice(-8000));

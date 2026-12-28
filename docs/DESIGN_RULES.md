@@ -209,6 +209,12 @@ host DOM. The native Browser page is a child window, so anything that must sit a
 
 ---
 
+### MNU-18: One routing order on the model cards, without gaps
+- Applies-To: web/app.js, web/model_login.js, web/model_drag.js
+- Guard: menus_overlays:one-model-order
+- Rule: The number on a model card is its place among the cards that are on screen, counted over both sections in the global routing order. A hidden seat (no key, not installed, signed out) takes no number, so there is never a gap. Hovering the number says in plain words what it means. `isVisibleModel()` is the one rule for which cards are shown, counted and dragged; nothing else repeats it. The "+N not installed" line only stands there for seats that are not installed or need a key.
+- Safe-Wrapper: `visibleRanks()` in `web/model_login.js`
+
 ## Mechanism: Background Commands
 
 Every background child process must start without a console window (no `conhost.exe` flash on Windows 10/11) and
@@ -701,6 +707,18 @@ stream sentence by sentence and must never clip, truncate or stall (AUD-06, AUD-
 - Rule: A routine edit runs the guards and the tests of the files it changed. `AGENTS.md` ties every other check to the part that changed, keeps full suites and test tiers for releases or an explicit request, and never asks anyone to read this whole document. `WORKER_SPEED_RULES` tells every coding bee the same, with at most 4 full-window proof screenshots and only when the task asks for visual proof, never scripts that zoom, crop or build contact sheets. `DELEGATION_RULES` tells the Queen to ask for visual proof only when the change is visible and to reuse pictures a bee already made. WRK-08 is a checklist for a release, not for an edit.
 - Safe-Wrapper: `WORKER_SPEED_RULES` in `server/orchestrator.mjs`
 
+### WRK-41: A read-only task that must run commands goes to a seat that can
+- Applies-To: server/discovery.mjs, server/orchestrator.mjs, server/studio.mjs, server/runners.mjs
+- Guard: workers:read-only-shell
+- Rule: Only a seat whose CLI enforces it has a read-only shell: `readOnlyShell: true` stands on Codex (`-s read-only`) alone. Read-only Claude runs with `bypassPermissions`, so it never gets Bash or an MCP tool. A Lead marks a task `needsShell: true`; the wish is saved with the task and survives retries and Resume. `pickWorkerSeat()` then only considers seats with such a shell. When none can take it, that task ends as blocked before anything starts, with the reason. `pickNamedSeat()` refuses a named seat without one: never swapped, never called "out of quota". The Lead's planning prompt says which seats have the shell and that an audit always only reads.
+- Safe-Wrapper: `needsReadOnlyShell()` + `pickNamedSeat()` in `server/orchestrator.mjs`
+
+### BEE-02: "Active" means somebody is working there
+- Applies-To: web/bees_panel.js, web/studio_hive_view.js, web/app.js, server/studio.mjs
+- Guard: bees:busy-is-not-blocked
+- Rule: Every "N active" counter, the footer of the Hive View included, counts departments that plan, work, review or climb, or that have a working bee (`isDeptBusy()`). A blocked, failed or paused one is named on its own. `isDeptActive()` (busy or blocked) is for everything that is not such a counter: the order of the rows, a lit room, and the All / Active / Idle filter of the Hive View, so a blocked department is never found under Idle. An open department row says what is true (Blocked, Last job failed, Paused, Finished); "Working…" is only for a busy one. When older bees are only counted, the Finished Bees title gives both numbers and the note about it stands right under the filter field.
+- Safe-Wrapper: `isDeptBusy()` + `busyDepts()` in `web/bees_panel.js`
+
 ### BEE-01: The Bees panel has four bands, and nothing important hides in a folded one
 - Applies-To: web/bees_panel.js, web/app.js, web/styles.css, server/state_store.mjs, server/bees_backfill.mjs
 - Guard: bees:grouped-panel
@@ -855,6 +873,36 @@ plan and edit; the server owns permissions, folders, snapshots, launch counts an
 - Rule: Every Git difference that a council or "Check and live test" reads goes through `safeParts()`: tracked, staged, committed, released and saved-copy changes alike. A file whose old or new name can hold passwords or keys, or whose changed lines look like one (also deleted lines), is only named. Git is always asked with `DIFF_CONFIG` and `DIFF_FLAGS`, so the user's own prefix settings never hide a name, and a header that cannot be read stops the check. A failed Git command is an error, never "no change". When nothing readable is left, no council starts.
 - Safe-Wrapper: `safeParts()` in `server/diff_parts.mjs`, `readableChange()` in `server/council_evidence.mjs`
 
+### HST-25: A login that ends moves the work on and loses nothing
+- Applies-To: server/orchestrator.mjs, server/studio.mjs, server/council_service.mjs, server/stuck_loop.mjs, server/router.mjs, server/index.mjs, web/hill_card.js
+- Guard: studio:login-failover
+- Rule: `isAuthFailure()` is the only judge. The CLI's error, its last error event (`res.steps`) and stderr count. The answer text counts only when the run failed, the CLI names no other error (a warning in stderr is none), and the short text begins like a login error, so an answer that quotes `claude auth login` never signs anybody out. Lines about another service's login (GitHub, npm, git, an MCP server) are not counted (Copilot signs in through GitHub, so there GitHub's are), and neither is a phrase in quotes or the login command of another CLI: only `claude` is signed out by `claude auth login`. A Direct chat follows the same rule: no second launch and no saved session. A provider without a CLI (a local server) has no login: its 401 is an ordinary failed try. The failure kind is "auth", judged after "quota". The whole CLI is left alone until it is signed in again; with pooled accounts only the failed one. A CLI on a key of its own has no sign-in here, so it is tried again after 10 minutes or with the user's next message or Resume. A missing sign-in is only named as the reason when that sign-in would help this very work. Before the question about an ending login is answered nothing is made: no snapshot, branch or worktree, and the card names the minutes after which the job starts by itself. The launch is given back, no try is used up, no session id is kept, and the login error is never shown as an answer of the Queen, a Lead or a bee. The next seat is one the user's own rules allow: never SAVE, switched off, capped or signed out. A model chosen by hand is never swapped: a pinned Lead pauses the job. Without a free seat the job pauses with every finished report; Resume goes straight to the open step. When only the Queen's review has no seat, the department reports are posted and the job ends normally. Before a job whose time limit reaches past the end of the login the user is asked once; work that runs unattended only gets the warning.
+- Safe-Wrapper: `isAuthFailure()` + `authExcluded()` in `server/orchestrator.mjs`, `seatGone()` in `server/studio.mjs`
+
+### HST-26: A Lead reads whole reports
+- Applies-To: server/studio.mjs, server/studio_reports.mjs, server/runners.mjs, server/studio_services.mjs
+- Guard: studio:full-reports
+- Rule: A review is built from the saved answers of the bees, matched by worker id, with their line breaks, also after a restart. All reports of one review share 24,000 characters; what a short one leaves over goes to the long ones. A cut report keeps its beginning and end and says `[Truncated at N/M chars]`. The whole text of a cut report, scrubbed, is saved in `<dataDir>/studio_reports/<jobId>/<taskId>.md`; the Lead gets that one folder read-only and nothing else of the data folder. An `agy` Lead cannot open it, so it reads 48,000 characters and gets no path. Neither `studio_reports` nor a job's folder may be a link or junction: that is checked before every create, hand-out, write and removal. The files go when the job can no longer go on. A report is shortened to "you already reviewed this" only for the very seat and session that read it (`leadSeat()`), never for another Lead of the department. A failed or blocked task stays open until a finished task names it in `replaces`. The cards keep their 600 characters.
+- Safe-Wrapper: `reviewList()` + `createReportFiles()` in `server/studio_reports.mjs`
+
+### HST-27: A step checklist ends with its Studio job
+- Applies-To: server/step_checklist.mjs, server/studio.mjs
+- Guard: studio:checklist-ends-with-job
+- Rule: `settleStudioSteps()` runs whenever a job ends, pauses, is stopped while paused, crashes, or goes on. Only the current step changes: finished = done, failed = failed, stopped = skipped, paused = pending, resumed = in progress. Later steps stay pending, because nobody knows whether they were done. The same news twice (`jobEnd`) changes nothing. Such a checklist stays `live: false`, so the start of the app never ends the list of a job that is only paused.
+- Safe-Wrapper: `studioChecklist()` in `server/step_checklist.mjs`
+
+### HST-28: A read-only job changes nothing, from the first step to the last
+- Applies-To: server/studio.mjs, server/orchestrator.mjs, web/hill_card.js, web/studio_hive_view.js
+- Guard: studio:read-only-job
+- Rule: When every department is asked with `readOnly: true`, or the production gate allows reading only, the job is saved as `spent.readOnlyJob` at its start, and that never changes. It runs in the project folder itself: no question about unsaved files, no save, commit, snapshot, branch or worktree. Every task only reads; picture tasks, tasks that name files to write and shared-file requests are refused before they start. Git may be used for looking. There is no Wax Seal, production proof, Blind Review, climb, Merge or Keep, also not after a Stop. planned.md is not written either: edits that come with the dispatch are skipped with one line in the chat, also when the plan was approved in Request Review (`applyStudioOps()`). Only a job of Start Work ticks its finished items there: signed ticks alone, never an untick, only when no task is left open and the production gate is open, and its closing text says so. A good end is `kept` with "Audit finished. The job changed no files."; a blocked audit is `failed` with its reports. A job that may write names the commit Royal-Swarm made of the user's own files. Read-only stops writing, not reading.
+- Safe-Wrapper: `closeReadOnly()` + `workRoot()` in `server/studio.mjs`
+
+### HST-29: Queen Bee never points at a card that is not there
+- Applies-To: server/orchestrator.mjs, server/studio.mjs
+- Guard: studio:honest-folder-cards
+- Rule: `PERMISSION_BLOCKED_DIRS` stays as it is: no card opens system, program, login or app data folders, or Royal-Swarm's own data. A folder Queen Bee asks for that no card may open gives one plain system line under her answer, with the reason. When her text sends the user to a folder card and none is really waiting in the chat, one line says so; a "no" or "can't" counts only when it is about the card itself. A path the user only mentions never gives such a line. `QUEEN_FORMAT` names the closed folders and says that a granted folder is not for Hive Studio.
+- Safe-Wrapper: `partitionPermissionRequests()` + `noteRefusedPermissions()` in `server/orchestrator.mjs`
+
 ## Mechanism: Production Methods
 
 A project may have a production contract: which method makes each hard part, what must be proven before work is scaled up,
@@ -957,6 +1005,12 @@ there sends work to an empty subscription or blocks a full one.
 - Guard: telemetry:live-quota-authority
 - Rule: `classifyCodexWindows()` is the only reader of a Codex rate limit (live answer, session rollouts, override file). It names a window by its length (4-6 h = 5h, 6-8 days = weekly, any other length is ignored) and uses the position only when neither slot carries a length. A window counts as absent only when its slot is an explicit `null` beside a recognized one; a missing key means unknown. Claude (v2.12.1): an answer or a rate-limit file with a readable `seven_day` and no trace of a 5h window says the plan has none (`fiveHAbsentAt`, `saysNoFiveH()`); any other 5h-like key or `limits[]` entry, a scoped one and a broken value (`false`, `0`, `{}`) included, says nothing. The live answer clears every older 5h value, a `claude-cli` file only one whose window is over (`stillRuns()`). A remembered 5h value whose reset time has passed is dropped from the snapshot and from the cache file (`forgetEnded5h()`), so an old number never comes back; the same goes for a 5h value from a rate-limit file, and for one without any time, which could never be seen to end. A cache entry with no value left is removed. Every window carries its own `…At`, `…Source`, `…LiveAt` and `…AbsentAt` through the readers, the cache file and the snapshot, and `pickWindowValue()` is the only code that chooses between two views of a window (files, live reads, cache, shared Claude 5h). The newer live read wins, up or down, even with an earlier reset (plan upgrade). `…LiveAt` stays as a floor: a local or cached value measured at or before it never comes back, except a higher Claude CLI event less than 60 s older than the live read. Only `claude-oauth`, `codex-oauth` and `agy` count as live; a browser value, a rollout and an old cache entry never do. A live read is dated with the start of its request. The sign-in modules only read: they never write, rename or refresh a credential file, and no token, path or raw error reaches a snapshot (only the codes `ok`, `expired`, `unauthorized`, `rate_limited`, `error`, `missing`). A chart, a model card and the HOTTEST 5H tile show a row, marker or number only for a limit that exists (`hasWindow()`): no empty 5-hour bar for a weekly-only plan, and one quiet line when nobody has a 5-hour limit. One Refresh click reads the usage once; the provider list then only rescans the CLIs.
 - Safe-Wrapper: `pickWindowValue()` in `server/telemetry.mjs` + `classifyCodexWindows()` in `server/codex_oauth_usage.mjs`
+
+### TEL-02: An ended login is signed out, whatever the usage says
+- Applies-To: server/claude_oauth_usage.mjs, server/signin_state.mjs, server/index.mjs, server/discovery.mjs, server/runners.mjs, web/model_login.js, web/app.js, web/styles.css
+- Guard: telemetry:login-health
+- Rule: `inspectClaudeLogin()` reads only the sign-in file of the CLI itself (`CLAUDE_CONFIG_DIR`, else `~/.claude`; the Keychain on macOS), never a Claude-Data profile, and never the real user's file under the test runner. Only four facts leave it: is there an access token, is there a refresh token, did the login end, when does it end. A login is over when Claude Code wrote that down or both tokens are empty; a missing or unreadable file proves nothing. Under the test runner every path is resolved first, so no link, `CLAUDE_CONFIG_DIR` or Claude-Data profile leads to a real login. Tokens in the environment, API keys, cloud logins and pooled accounts are exempt, in both directions: that file neither signs them out nor takes their failure back. `signedOutClis()` joins this with the CLIs that failed at runtime: every scan goes through `scanClis()` with a frozen list of its own, a scan during which it changed is repeated, an older scan never replaces a newer one, and every read puts today's list on top. Neither a closed sign-in window nor a recheck clears a login that is still over; a newer good file does. Model Controls name lost seats in a flat red strip with one Sign in button, and show the end date amber from 7 days and red from 48 hours.
+- Safe-Wrapper: `createSignInState()` in `server/signin_state.mjs`
 
 ## Mechanism: App Actions
 

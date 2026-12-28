@@ -24,6 +24,7 @@ export const guardMeta = {
     "menus_overlays:names-stay-readable",
     "menus_overlays:dialog-fits-backdrop",
     "menus_overlays:click-survives-redraw",
+    "menus_overlays:one-model-order",
   ],
 };
 
@@ -276,5 +277,11 @@ export async function run(ctx) {
   } catch (e) { press.push(`web/press_guard.js: ${e?.message || e}`); }
   if (!/pressed = false; flush\(\); \} \}, t !== "blur"\);/.test(ctx.text("web/media_studio.js") || "")) press.push("web/media_studio.js: a press must not end because a field lost the focus");
   out.push(verdict("menus_overlays:click-survives-redraw", press));
+  // MNU-18 (v1.1.4)
+  const order = []; const modelApp = stripJsComments(ctx.text("web/app.js") || "");
+  if (!/const ranks = visibleRanks\(all\);/.test(modelApp) || !/const n = ranks\.get\(p\.id\);/.test(modelApp) || !/data-tip="\$\{esc\(RANK_TIP\)\}">#\$\{n\}/.test(modelApp)) order.push("web/app.js: the number on a model card is its place among the visible cards, with a tooltip that explains it");
+  if (!/\.filter\(isVisibleModel\)\.map\(\(p, i\) => \[p\.id, i \+ 1\]\)/.test(ctx.text("web/model_login.js") || "") || !/isVisibleModel = \(p\) => Boolean\(p\) && \(p\.available \|\| p\.usage\?\.weeklyPct != null\) && !p\.needsApiKey && !p\.needsSignIn;/.test(ctx.text("web/model_login.js") || "") || !/const shown = list\.filter\(isVisibleModel\);/.test(ctx.text("web/model_drag.js") || "") || !/all\.filter\(isVisibleModel\)/.test(modelApp) || /weeklyPct != null\) && !p\.needsApiKey/.test(modelApp + (ctx.text("web/model_drag.js") || ""))) order.push("web/model_login.js: a hidden or signed-out seat takes no number, and the same rule decides which cards are shown");
+  if (!/else if \(notInstalled\.length \+ needsApiKey\.length > 0\)/.test(modelApp)) order.push("web/app.js: seats that are only signed out must not bring up a \"+0 not installed\" line");
+  out.push(verdict("menus_overlays:one-model-order", order));
   return out;
 }

@@ -101,13 +101,13 @@ describe("v1.2.20 static wiring", () => {
   const rm = app.slice(app.indexOf("function renderModels()"), app.indexOf("// v1.2.18: Pointer Events reorder"));
   test("renderModels builds two .models-grid sections from splitModelGroups", () => {
     assert.match(app, /import \{ attachModelDrag, applyProviderOrder, splitModelGroups \} from "\.\/model_drag\.js";/);
-    assert.match(rm, /const \{ quota, unmetered, hidden(, needsSignIn)?(, needsApiKey, notInstalled)? \} = splitModelGroups\(all\);/);
+    assert.match(rm, /const \{ quota, unmetered, needsSignIn, needsApiKey, notInstalled \} = splitModelGroups\(all\);/);
     assert.match(rm, /<div class="models-grid models-quota" data-mgroup="quota">/);
     assert.match(rm, /<div class="models-sec-head"><span>Quota models<\/span><\/div>/);
     assert.match(rm, /<div class="models-sec-head"><span>Budget, BYOK &amp; Local<\/span><\/div><div class="models-grid models-compact" data-mgroup="unmetered">/);
     assert.match(rm, /<div class="models-hidden muted"( data-tip="\$\{esc\(tip\)\}")?>/); // v1.2.21: "+N not installed · N need API key"
     assert.match(rm, /`\+\$\{notInstalled\.length\} not installed`/);
-    assert.match(rm, /const n = all\.indexOf\(p\) \+ 1;/, "#n stays the true global priority rank");
+    assert.match(rm, /const ranks = visibleRanks\(all\);/); assert.match(rm, /const n = ranks\.get\(p\.id\);/, "v1.1.4 (MNU-18): #n is one order over the visible cards");
   });
   test("slim cards: name + pill in .mc-head, no .mc-foot, tier lives in the tooltip", () => {
     assert.doesNotMatch(rm, /mc-foot|mc-tier|mc-title/);
@@ -222,8 +222,9 @@ describe("v1.2.20 real headless Chrome: slim two-group model cards", { skip: BRO
     assert.ok(!ids.some((id) => ["gclaude", "claude", "codex", "gemini", "fable"].includes(id)), "no flagship in the compact group");
   });
 
-  test("#n badges are the true global priority ranks; the Quota divider shows when both groups exist", async () => {
-    const order = await page.evaluate(ORDER_JS);
+  test("#n badges are the global priority order of the visible cards, without gaps; the Quota divider shows when both groups exist", async () => {
+    const shown = await page.evaluate(`[...document.querySelectorAll("#models .mcard")].map((c) => c.dataset.id)`);
+    const order = (await page.evaluate(ORDER_JS)).filter((id) => shown.includes(id)); // v1.1.4 (MNU-18)
     const badges = await page.evaluate(`[...document.querySelectorAll("#models .mcard")].map((c) => [c.dataset.id, c.querySelector(".n").textContent])`);
     for (const [id, n] of badges) assert.equal(n, `#${order.indexOf(id) + 1}`, id);
     assert.deepEqual(await page.evaluate(`[...document.querySelectorAll("#models > .models-sec-head")].map((h) => h.textContent)`), ["Quota models", "Budget, BYOK & Local"]);

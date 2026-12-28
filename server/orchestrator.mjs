@@ -12,7 +12,7 @@ import { selectRunAccount } from "./router.mjs"; // v2.4 Wave C2: pooled account
 import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS, isScoutItem, pickScout, DEFAULT_SCOUT_MODEL, pickCoordinator, pickClaudeTier, withRoutingPrefs, workerSeatBlock, beeTaskType, DEFAULT_COORDINATOR_MODEL, DEFAULT_QUEEN_MODEL } from "./router.mjs";
 import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, directSessionKey, cleanBeeName, nextBeeName, legacyBeeName, PLAN_RUN_ARMED, isUserVisibleThread } from "./state_store.mjs";
 import { cleanAppActions, cleanAppLookup } from "./app_actions.mjs";
-import { buildModelCatalog, closestEffort, findCatalogModel, looksLikeAuthError, MODEL_EFFORTS, seatModelBlock, seatModelEntry } from "./discovery.mjs";
+import { buildModelCatalog, closestEffort, findCatalogModel, looksLikeAuthError, MODEL_EFFORTS, seatModelBlock, seatModelEntry, SIGNIN_CLIS } from "./discovery.mjs";
 import { formatHardwareContext, isHeavyItem, isGpuItem } from "./hardware.mjs";
 import { NO_EFFORT, probeCodexSubagentFeatures, sentEffort, usageContextTokens } from "./runners.mjs";
 import { computeThreadContext, compactMessages, freshNoteLines, packHistory, historyStart, historyBudgetTokens, cliPromptMaxBytes, fitPromptBytes, clipMiddleBytes, queenHistoryLine, directHistoryLine, contextLimitTokens, realUsage, queenSessionCeiling, queenSessionOverCeiling, modelContextLimit, estimateTokens, HISTORY_WORKER_CHARS, AUTO_COMPACT_DEFAULT, SYSTEM_TOOLS_TOKENS } from "./context_meter.mjs";
@@ -130,20 +130,57 @@ export function itemBriefFor(item, pick) {
 const RETRYABLE_RATE_LIMIT_RE = /\b(?:429|too many requests|rate[- ]?limit(?:ed|s)?|quota\s+(?:exceeded|exhausted|reached|limit)|usage\s+limit|overloaded_error|resource_exhausted|resource\s+has\s+been\s+exhausted|capacity\s+exhausted|credit\s+balance\s+is\s+too\s+low)\b/i;
 const RETRYABLE_SPAWN_RE = /\b(?:ENOENT|EACCES|EPERM|EAGAIN|EMFILE|ENFILE|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|spawn\s+\S+\s+failed|failed\s+to\s+spawn|local\s+model\s+HTTP\s+(?:429|500|502|503|504))\b/i;
 
+/** The CLI's own words for what went wrong: its error and the last error event of its stream (Codex and agy often only have that). */
+const saidError = (res) => [res?.error, (Array.isArray(res?.steps) ? res.steps : []).findLast((s) => s?.type === "error" && s.text)?.text].filter(Boolean).join("\n");
 /**
  * v2.7.2: what the CLI itself says about a failed run: its error, stderr and last error event (Codex reports a used-up limit
  * only there). The answer text counts only when there is no other error (Claude puts the limit message into its result), so a
  * bee that merely writes about "429" or rate limits never rests a whole quota pool.
  */
 function failureText(res) {
-  const event = (Array.isArray(res?.steps) ? res.steps : []).findLast((s) => s?.type === "error" && s.text)?.text || "";
-  const own = [res?.error, event].filter(Boolean).join("\n");
+  const own = saidError(res);
   return `${own}\n${res?.stderr || ""}\n${own.trim() || res?.stalled || res?.timedOut ? "" : String(res?.text || "").slice(-1000)}`;
+}
+
+/** v1.1.4 (HST-25): the card before a Studio job whose Claude login ends too soon, and how long each of its two waits lasts. */
+const LOGIN_LABELS = Object.freeze({ signin: "Sign in now", start: "Start anyway" });
+const LOGIN_ASK_MS = 10 * 60_000;
+/** What a CLI answers when its own login is the problem. Only counted at the very start of a short answer (isAuthFailure). */
+const LOGIN_ANSWER_RE = /^\W*(?:(?:api )?error\W+)?(?:failed to authenticate(?!\s+(?:is|was|means|appears|shows)\b)|(?:401\b|invalid api key)[^\n]{0,300}?\brun \/login\b|not logged in|not authenticated|authentication required|log ?in required|no auth type (?:is )?selected|(?:this |your )?login reached its time limit|(?:your |the )?(?:oauth |access |session |auth )?token has expired|(?:please )?run\s+[`"']?(?:agy|claude|codex|copilot|qwen)\s+(?:auth\s+)?login\b)/i;
+const LOGIN_ANSWER_MAX = 600;
+/** The same words about somebody else's login say nothing about the CLI's. */
+const OTHER_LOGIN_RE = /\b(?:git ?hub|git ?lab|bitbucket|npm|docker|registry|ssh|database)\b|\bgh\s+auth\b|\br?mcp(?:\b|_)/i;
+const LOGIN_CMD_RE = /\b(agy|claude|codex|copilot|qwen)\s+(?:auth\s+)?login\b/gi;
+/** Does this text name the login command of other CLIs, and not the one of `cli`? */
+const foreignLogin = (text, cli) => { const named = [...text.matchAll(LOGIN_CMD_RE)].map((m) => m[1].toLowerCase()); return Boolean(cli) && named.length > 0 && !named.includes(cli); };
+/** Is this about a login that is not the CLI's own? Copilot really signs in through GitHub, so there GitHub's words count. */
+const otherLogin = (text, cli) => foreignLogin(text, cli) || OTHER_LOGIN_RE.test(cli === "copilot" ? text.replace(/\bgit ?hub\b|\bgh\b/gi, "") : text);
+/** One line without the phrases it only quotes ('the page says "Not logged in"'). A command to run and a value after a colon (JSON) stay. */
+const unquoted = (line) => line.replace(/([\w,)]\s+|^\s*)["'\x60“‘]([^"'\x60“”‘’]{1,200})["'\x60”’]/g, (all, before, inner, at) => (/\blogin$/i.test(inner) || (!before.trim() && !line.slice(at + all.length).trim()) ? all : before));
+/** A CLI without a sign-in window here (it runs on a key of its own) is tried again after this long, or with the user's next message. */
+const KEY_LOGIN_RETRY_MS = 10 * 60_000;
+
+/**
+ * v1.1.4 (HST-25): did this run fail because its CLI is signed out? The CLI's error, its last error event and stderr count. The answer
+ * text counts only when the run failed, the CLI names no other error (stderr may hold any warning), and the short text begins like a
+ * login error: Claude Code writes it there. An answer that quotes `claude auth login`, a 401 of another service, or the login of
+ * another CLI (res.cli = the one that ran) is never a sign-in problem.
+ */
+export function isAuthFailure(res) {
+  if (!res || res.ok || res.stopped || res.userStopped || res.timedOut) return false;
+  const said = saidError(res);
+  // Line by line: a tool's own 401 (gh, npm, git, an MCP server) in the output is not the CLI's login.
+  const own = `${foreignLogin(said, res.cli) ? "" : said}\n${res.stderr || ""}`.split(/\r?\n/).filter((l) => !otherLogin(l, res.cli)).map(unquoted).join("\n");
+  if (looksLikeAuthError(own)) return true;
+  if (said.trim() || res.blocked || res.stalled) return false;
+  const text = String(res.text || "").trim();
+  return text.length > 0 && text.length <= LOGIN_ANSWER_MAX && LOGIN_ANSWER_RE.test(unquoted(text)) && !otherLogin(text, res.cli);
 }
 
 /**
  * v2.1.1: Explicit failure classification (never lumps quota limits, stalls, spawn blips, and logic errors together).
- * Returns "timeout" | "quota" | "tool_denied" | "stall" | "spawn_error" | "error" | null (when ok / stopped / blocked).
+ * Returns "timeout" | "quota" | "auth" | "tool_denied" | "stall" | "spawn_error" | "error" | null (when ok / stopped / blocked).
+ * v1.1.4 (HST-25) "auth": the CLI is signed out. Another try on that seat cannot work, so it is never repeated there.
  * v2.12.2 (WRK-30) "tool_denied": headless agy refused one of its own tool calls. Judged before the text, which names the path.
  * v2.8.3 (WRK-24) "timeout": a watchdog ended a run that polled a hung command, did no real work in two activity checks
  * (v2.12.2) or ran past its ceiling. The run is at fault, not the provider, so it is judged first: whatever the output says,
@@ -156,6 +193,7 @@ export function classifyWorkerFailure(res) {
   if (isToolDenied(res)) return "tool_denied";
   const hay = failureText(res);
   if (RETRYABLE_RATE_LIMIT_RE.test(hay)) return "quota";
+  if (isAuthFailure(res)) return "auth";
   if (res.stalled === true || /\bstalled:\s*no output\b/i.test(String(res.error || ""))) return "stall";
   if (RETRYABLE_SPAWN_RE.test(hay)) return "spawn_error";
   return "error";
@@ -190,7 +228,7 @@ export function quotaCooldownMs(res, nowMs = Date.now()) {
 
 export function isRetryableWorkerFailure(res) {
   const kind = classifyWorkerFailure(res);
-  return kind === "quota" || kind === "stall" || kind === "spawn_error" || kind === "timeout" || kind === "tool_denied";
+  return kind === "quota" || kind === "auth" || kind === "stall" || kind === "spawn_error" || kind === "timeout" || kind === "tool_denied";
 }
 
 /** v1.3.0: accumulate token & cost usage across retries, failovers, and steer relaunches (never overwrite attempt 1). */
@@ -307,6 +345,9 @@ const beeModel = (item, pick) => {
   return pick?.tier?.override ? { model: pick.tier.override, explicitModel: false, tieredModel: true } : {};
 };
 
+/** v1.1.4 (WRK-41): this task only reads, and it cannot be done without running commands. */
+const needsReadOnlyShell = (item) => item?.needsShell === true && (item.readOnly === true || isScoutItem(item));
+
 /** v1.2.34: did agy abort this run because a tool needed an approval headless mode cannot give? */
 const wasDenied = (res) => Boolean(res && !res.ok && Array.isArray(res.deniedActions) && res.deniedActions.length);
 /** v1.2.34: a Queen run the user cannot rely on: blank, gone silent, or aborted by a denied tool (never a user Stop). */
@@ -362,6 +403,7 @@ PERMISSION_REQUESTS:
 \`\`\`json
 [{"kind": "web_search|folder_access|switch_protocol|shell_run", "label": "<short plain-English request>", "detail": "<one sentence: why you need it>", "path": "<absolute folder, folder_access only>", "protocol": "<normal|full_tilt, switch_protocol only>"}]
 \`\`\`
+A folder card can never open system, program, login or app data folders (Windows, Program Files, ProgramData, AppData, .ssh, .aws, .gnupg, .kube), a whole drive, the home folder itself or Royal-Swarm's own data. Never ask for those; tell the user what to copy into the project instead. A granted folder is only for you and your read-only bees: Studio departments never get it. Never tell the user to click a card that you do not ask for in this same answer.
 
 Optional, whenever you need the user to choose between 2+ concrete options (instead of listing "pick 1, 2 or 3" in prose), add this section so the user gets clickable choice buttons right under your reply. When you emit USER_QUESTIONS, leave DISPATCH_PLAN as [] so the chat pauses right on your question card and waits for the user's answer:
 
@@ -950,6 +992,7 @@ export function parseQueenOutput(text) {
     .map((r) => ({ workerId: r.workerId.slice(0, 120), score: r.score ?? null, verdict: typeof r.verdict === "string" ? r.verdict.toLowerCase() : null, notes: typeof r.notes === "string" ? r.notes : "" }));
   const structured = markers.some((mk) => new RegExp(`^\\s*(?:#+\\s*)?\\**${mk}`, "m").test(s));
   const appMarked = lookupSeg !== null || appSeg !== null;
+  const asked = partitionPermissionRequests(extractJson(permSeg));
   let dispatch = extractJson(planSeg);
   if (!Array.isArray(dispatch)) dispatch = dispatch && Array.isArray(dispatch.workers) ? dispatch.workers : [];
   const filteredDispatch = dispatch.filter((d) => d && typeof d.task === "string" && d.task.trim());
@@ -986,7 +1029,8 @@ export function parseQueenOutput(text) {
     dispatch,
     plannedOps,
     reviews,
-    permissionRequests: cleanPermissionRequests(extractJson(permSeg)),
+    permissionRequests: asked.accepted,
+    refusedPermissions: asked.refused, // v1.1.4 (HST-29): never dropped without a word
     userQuestions: cleanUserQuestions(extractJson(qSeg)),
     quickLaunch: cleanQuickLaunchSuggestions(extractJson(qlSeg)), // v1.2.34
     steps, // v1.2.34 step checklist ([] under 3 steps)
@@ -1120,16 +1164,28 @@ export function formatQuestionAnswers(items, answers) {
  * absolute folder paths without control characters / device prefixes, deduped by kind + path, at most
  * PERMISSION_MAX_PER_TURN).
  */
-export function cleanPermissionRequests(raw, { dataDir = null } = {}) {
+export const cleanPermissionRequests = (raw, opts = {}) => partitionPermissionRequests(raw, opts).accepted;
+
+/**
+ * v1.1.4 (HST-29): the same check, but it also returns the folder requests no card may ever open:
+ * { accepted, refused: [{ kind, path, reason }] }. A refused folder used to vanish while Queen Bee told the user to click it.
+ */
+export function partitionPermissionRequests(raw, { dataDir = null } = {}) {
   const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.requests) ? raw.requests : []);
   const out = [];
+  const refused = [];
   const seen = new Set();
+  const refuse = (r) => {
+    const shown = oneLine(typeof r.path === "string" ? r.path.replace(/[\x00-\x1f\x7f]/g, " ") : "", 200);
+    if (refused.length < PERMISSION_MAX_PER_TURN && !refused.some((x) => x.path.toLowerCase() === shown.toLowerCase()))
+      refused.push({ kind: r.kind, path: shown, reason: permissionPathRefusal(r.path, { dataDir }) });
+  };
   for (const r of list) {
     if (!r || typeof r !== "object" || !PERMISSION_KINDS.includes(r.kind)) continue;
     const item = { kind: r.kind, label: oneLine(r.label || PERMISSION_DEFAULT_LABEL[r.kind], 100) || PERMISSION_DEFAULT_LABEL[r.kind], detail: oneLine(r.detail, 400) };
     if (r.kind === "folder_access") {
       const p = cleanPermissionPath(r.path, { dataDir });
-      if (!p) continue;
+      if (!p) { refuse(r); continue; }
       item.path = p;
     }
     if (r.kind === "switch_protocol") {
@@ -1140,11 +1196,33 @@ export function cleanPermissionRequests(raw, { dataDir = null } = {}) {
     const key = permissionKey(item);
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push(item);
-    if (out.length >= PERMISSION_MAX_PER_TURN) break;
+    if (out.length < PERMISSION_MAX_PER_TURN) out.push(item);
   }
-  return out;
+  return { accepted: out, refused };
 }
+
+/** Why cleanPermissionPath() said no, in plain words for the chat. */
+function permissionPathRefusal(v, { dataDir = null } = {}) {
+  if (typeof v !== "string" || !v.trim()) return "the request names no folder";
+  if (dataDir && cleanPermissionPath(v)) return "Royal-Swarm's own data folder is never opened for bees";
+  const names = v.split(/[\\/]+/).map((s) => s.trim().replace(/[. "']+$/, "").toLowerCase());
+  const hit = PERMISSION_BLOCKED_DIRS.find((d) => names.includes(d));
+  if (hit) return `system, program, app data and login folders are never opened for bees ("${hit}")`;
+  return "it is not a full path to one normal folder on this PC";
+}
+
+/** Queen Bee tells the user to click a folder card: a card or button, a folder word, and an instruction or a place in one sentence. */
+const FOLDER_CARD_RE = /\bfolder(?:[- ](?:access|permission|approval))?[- ](?:card|button|request)\b/i;
+const CARD_POINTER_RE = /\b(?:click(?:ing)?|press|tap|approve|allow|accept|below|above)\b/i;
+/** Where one thought ends and the next begins: "I can't read it | until | you click the folder card below". */
+const CLAUSE_RE = /[,;:()]|\s[–—-]\s|—|\b(?:until|unless|before|if|so|but|and|then|because|without(?!\s+(?:(?:an?|any|the)\s+)?folder\b))\b/i;
+const CARD_DENIED_BEFORE_RE = /\b(?:no|not|never|nor|cannot|without|(?:can|is|are|was|wo|do|did|does|could|need|have|has)n't|can't)\b/i;
+const CARD_DENIED_AFTER_RE = /^\s*(?:(?:below|above|here)\s+)?(?:(?:is|was|will|does|did|can)(?:\s+not|n't)|won't|can't|cannot|never)\b/i;
+/** v1.1.4 (HST-29): does this reply promise a folder card? A "no" only counts when it is about the card itself ("there is no folder-access card"). */
+export const promisesFolderCard = (text) => String(text || "").replace(/’/g, "'").split(/(?<=[.!?])\s+|\n+/).some((s) => CARD_POINTER_RE.test(s) && s.split(CLAUSE_RE).some((c) => {
+  const card = FOLDER_CARD_RE.exec(c);
+  return Boolean(card) && !CARD_DENIED_BEFORE_RE.test(c.slice(0, card.index)) && !CARD_DENIED_AFTER_RE.test(c.slice(card.index + card[0].length));
+}));
 
 /** One card per kind + folder / target protocol. */
 const permissionKey = (p) => `${p.kind}|${String(p.path || p.protocol || "").toLowerCase()}`;
@@ -1322,7 +1400,7 @@ export class Orchestrator {
    *   waits (re-checked every guardRetryMs and whenever a worker finishes) for up to guardMaxWaitMs, then is blocked.
    * getHardware(): hardware snapshot injected into the Queen's context before every dispatch decision.
    */
-  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, maxReworkRounds = 4, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, getCachedProviders = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null, endNow = null, undoCheckpoint = null, readPlanned = null, accountPool = null, modelUpdates = null, fileChecks = null, studio = null, jobRegistry = null, localImage = null, appActions = null }) {
+  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, maxReworkRounds = 4, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, getCachedProviders = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null, loginEndsAt = null, openSignIn = null, loginAskMs = LOGIN_ASK_MS, endNow = null, undoCheckpoint = null, readPlanned = null, accountPool = null, modelUpdates = null, fileChecks = null, studio = null, jobRegistry = null, localImage = null, appActions = null }) {
     this.appActions = appActions; // v2.10.0: createAppActions() | null (null = no app sections, prompts unchanged)
     // v2.8.4 (WRK-25): { ready(), coolingDown(), running(), cancelAll(reason), noteRun(info) -> is Nano Banana cooling now? } | null
     this.localImage = localImage;
@@ -1354,6 +1432,10 @@ export class Orchestrator {
     this.generateImage = generateImage;
     // v1.2.22: onAuthError({ cli, providerId }) - a worker / Direct / Queen run failed with a "not signed in" error
     this.onAuthError = typeof onAuthError === "function" ? onAuthError : null;
+    this.loginEndsAt = typeof loginEndsAt === "function" ? loginEndsAt : () => null; // v1.1.4 (HST-25): when the Claude login ends, or null
+    this.openSignIn = typeof openSignIn === "function" ? openSignIn : null; // opens the CLI's own sign-in window
+    this.loginAskMs = loginAskMs;
+    this.loginAsks = new Map(); // message id of an open sign-in card -> how it is answered
     this.store = store;
     this.getRouterState = getRouterState;
     this.getTelemetry = getTelemetry;
@@ -1385,6 +1467,9 @@ export class Orchestrator {
     this.activeWorkers = new Set();
     this.heavyWorkers = new Set();
     this.quotaCooldowns = new Map(); // v2.7.2: quota pool (or single seat) -> { until, label }, Studio routing only
+    this.authOut = new Map(); // v1.1.4 (HST-25): signed-out CLI -> its label, until the server says it is signed in again
+    this.authOutAccounts = new Map(); // the same for one pooled account: account id -> CLI
+    this.authOutUntil = new Map(); // a CLI in authOut that has no sign-in here -> when it is simply tried again
     this.gitFactsAt = new Map(); // v2.12.2: worktree folder -> its status and last commit, read right before an agy run starts there
     this.workerActivity = new Map(); // v2.1.7: workerId -> live activity state (web/worker_activity.js), running bees only
     // Global worker-slot pool (settings.safety.maxParallelWorkers), shared by every thread.
@@ -1859,7 +1944,7 @@ export class Orchestrator {
 
   // ==== Shared launch state — quota rests, project write slots, live bees ====
   async routerState() {
-    const st = await this.getRouterState();
+    const st = this.withSignedOut(await this.getRouterState());
     if (st?.providers && typeof st.providers === "object") this.lastProviders = st.providers;
     return { ...withRoutingPrefs(st, this.store.state?.settings), protocol: this.store.getProtocol(), activeCount: this.activeWorkers.size };
   }
@@ -1894,6 +1979,40 @@ export class Orchestrator {
     return `Quota exhausted: ${list.map((x) => x.label).join(", ")} reached the limit, and no other seat outside SAVE can take ${work}. Next try possible in about ${min} min`;
   }
   clearQuotaCooldowns() { this.quotaCooldowns.clear(); }
+
+  // v1.1.4 (HST-25) sign-in failover: a CLI that just said "not signed in" takes no more work until the server clears it. Every
+  // seat of that CLI is out with it (Claude Code and Fable share one login). It is never called "out of quota": waiting does not help.
+  /** The router state with every signed-out seat marked, so each pick passes it over by the rules it already has. */
+  withSignedOut(st) {
+    this.dropOldKeyLogins();
+    if (!this.authOut.size || !st?.providers) return st;
+    const providers = { ...st.providers };
+    for (const [id, p] of Object.entries(providers))
+      if (p?.cli && this.authOut.has(p.cli)) providers[id] = { ...p, signedIn: false, needsSignIn: true, available: false };
+    return { ...st, providers };
+  }
+  /** Seats that are out because of their sign-in: what a run just reported, plus a Claude login the server knows is over. */
+  authExcluded() {
+    this.dropOldKeyLogins();
+    return Object.values(this.lastProviders || {}).filter((p) => p?.cli && p.enabled !== false && (this.authOut.has(p.cli) || p.signedOut === true)).map((p) => p.id);
+  }
+  /**
+   * One plain sentence for work that has no seat left because of a lost sign-in, or null when signing in would not help:
+   * shellOnly = the work needs a read-only shell, refused = seats that turned this very work down already.
+   */
+  authExcludedReason(work = "this work", { shellOnly = false, refused = [] } = {}) {
+    const names = this.authExcluded().map((id) => this.lastProviders[id])
+      .filter((p) => p.prio !== "save" && !refused.includes(p.id) && (!shellOnly || p.readOnlyShell === true)).map((p) => p.label || p.id);
+    return names.length ? `Not signed in: ${[...new Set(names)].join(", ")}. No other seat outside SAVE can take ${work}. Sign in, then press Resume` : null;
+  }
+  /** A sign-in worked (or is tried again): cli = one CLI, null = all of them. */
+  clearAuthExclusions(cli = null) {
+    for (const m of [this.authOut, this.authOutUntil]) if (cli) m.delete(cli); else m.clear();
+    for (const [id, c] of this.authOutAccounts) if (!cli || c === cli) this.authOutAccounts.delete(id);
+  }
+  dropOldKeyLogins() { for (const [cli, until] of this.authOutUntil) if (until <= Date.now()) this.clearAuthExclusions(cli); }
+  /** The user goes on by hand: a CLI that runs on its own key may have a new one, and nothing else would ever tell us. */
+  retryKeyLogins() { for (const cli of [...this.authOutUntil.keys()]) this.clearAuthExclusions(cli); }
   /** v2.9.0: when Nano Banana may draw again, as the provider said it (or the marked estimate). null = nobody knows. */
   imageReset() {
     let r = null;
@@ -2485,13 +2604,19 @@ export class Orchestrator {
   /**
    * v1.2.22: a failed (not user-stopped) CLI run whose error output reads like "not logged in" reports that CLI to the
    * server (onAuthError), which marks it as waiting on sign-in so the Sign-In prompt bar appears at once. Never throws.
+   * v1.1.4 (HST-25): the seat takes no more work from here on. With pooled accounts only the account that failed is out, as long
+   * as the user's own account settings leave another one to use.
    */
   noteAuthFailure(provider, res) {
     try {
-      if (!this.onAuthError || !provider?.cli || !res || res.ok || res.stopped || res.timedOut)
-        return false; // v2.8.3: a hung script is no sign-in problem
-      const text = `${res.error || ""}\n${res.stderr || ""}`;
-      if (!looksLikeAuthError(text)) return false;
+      if (!provider?.cli || !isAuthFailure({ ...res, cli: provider.cli })) return false; // v2.8.3: a hung script is no sign-in problem
+      if (res.accountId) {
+        this.authOutAccounts.set(res.accountId, provider.cli);
+        if (this.pickRunAccount(provider.id, null)) return false;
+      }
+      this.authOut.set(provider.cli, provider.label || provider.id);
+      if (!SIGNIN_CLIS.includes(provider.cli)) this.authOutUntil.set(provider.cli, Date.now() + KEY_LOGIN_RETRY_MS);
+      if (!this.onAuthError) return false;
       this.onAuthError({ cli: provider.cli, providerId: provider.id });
       return true;
     } catch { return false; }
@@ -2668,6 +2793,8 @@ export class Orchestrator {
       if (Array.isArray(res.steps)) res.steps = scrubDeep(res.steps, this.scrub);
       if (this.userStopped.has(workerId)) res = { ...res, ok: false, stopped: true, ...this.stopInfo(workerId).result };
       else if (pictures?.over) res = { ...res, pictureLimit: true, ...(res.ok ? {} : { stopped: false, error: `ended: it opened more than ${QUEEN_PICTURE_LIMIT} pictures in one turn` }) };
+      if (provider?.cli) res.cli = provider.cli; // isAuthFailure() reads it
+      if (runAccount?.account?.id) res.accountId = runAccount.account.id;
       this.noteAuthFailure(provider, res);
       imageLimit = imageRun && this.noteImageRun({ provider, res, cwd, startedAt: runStartedAt, workerId }); // v2.8.4 (HST-12)
       if (!imageLimit) this.noteRunAccount(runAccount, res);
@@ -2749,12 +2876,13 @@ export class Orchestrator {
       pool = null;
     }
     if (!pool) return null;
-    const probe = selectRunAccount(providerId, pool, {});
+    const skipAccountIds = [...this.authOutAccounts.keys()];
+    const probe = selectRunAccount(providerId, pool, { skipAccountIds });
     if (!probe) return null;
     const key = threadId ? `${threadId}:${probe.provider}` : null;
     // A saved CLI session lives inside one account's folder, so a resumed chat must go back to that same account.
     const sticky = resuming && key ? this.runAccounts.get(key) : null;
-    const pick = sticky ? (selectRunAccount(providerId, pool, { stickyAccountId: sticky }) || probe) : probe;
+    const pick = sticky ? (selectRunAccount(providerId, pool, { stickyAccountId: sticky, skipAccountIds }) || probe) : probe;
     if (key) {
       this.runAccounts.set(key, pick.account.id);
       if (this.runAccounts.size > 2000) this.runAccounts.delete(this.runAccounts.keys().next().value);
@@ -2913,7 +3041,7 @@ export class Orchestrator {
     let lastUsage = res.usage; // of the final run alone: sumUsage() adds up runs in different sessions
     let dropped = null; // the size of a session that was ended for its pictures
     let session = stored ? { runner, resumed: true } : null;
-    if (stored && looksLikeResumeFailure(res)) {
+    if (stored && looksLikeResumeFailure(res) && !isAuthFailure(res)) {
       this.emit("orchestrator", { threadId, phase: "resume_fallback", providerId: pick.providerId });
       this.forgetSession(threadId, runner, stored);
       const prevUsage = res.usage;
@@ -2943,7 +3071,8 @@ export class Orchestrator {
         if (!res.pictureLimit && sessionWindowTokens(lastUsage) > 0) dropped = null; // the reply now tells the size of the new, live session
       }
     }
-    if (continuity && !res.pictureLimit && res.sessionId && (res.ok || String(res.text || "").trim())) {
+    if (isAuthFailure(res) && !turn?.stopped) return this.queenSignedOut({ opts, pick, res, tierInfo, durationMs: Date.now() - t0 });
+    if (continuity && !res.pictureLimit && res.sessionId && (res.ok || String(res.text || "").trim()) && !isAuthFailure(res)) {
       try {
         this.store.setCliSession(threadId, runner, res.sessionId, lastRunModel);
       } catch (e) {
@@ -2986,6 +3115,28 @@ export class Orchestrator {
     }
     const plainFailure = !out.ok && !out.stalled && !out.timedOut && !wasDenied(out);
     return { ...out, ok: false, text: "", error: plainFailure ? (out.error || why) : `${who} ${why}. Please send your message again, or pick another model in Settings.` };
+  }
+
+  /**
+   * v1.1.4 (HST-25): the Queen's CLI is signed out. Its error is never her answer and never a session to go on with. One other seat
+   * that the user's own rules allow (SAVE, caps, switched off) takes the turn; a model chosen by hand is never replaced.
+   */
+  async queenSignedOut({ opts, pick, res, tierInfo, durationMs }) {
+    const { threadId } = opts;
+    const label = pick.provider?.label || pick.providerId;
+    const failed = { ...res, ok: false, text: "", steps: (res.steps || []).filter((s) => !["text", "result"].includes(s?.type)), sessionId: null, providerId: pick.providerId, durationMs, failureKind: "auth", error: `${label} is not signed in. Sign in (the button is at the top of Model Controls), then send your message again.` };
+    if (opts.manualProvider || opts.signInRetry) return failed;
+    const st = await this.routerState();
+    const next = pickForTask("queen", st, { queenSlot: this.queenSlot() });
+    if (!next.ok) return failed;
+    this.emit("orchestrator", { threadId, phase: "queen_fallback", from: pick.providerId, to: next.providerId });
+    const again = await this.runQueenUnlocked({ ...opts, signInRetry: true, ...(tierInfo ? { tier: { tier: tierInfo.tier, reason: `${label} is not signed in` } } : {}) });
+    // Said afterwards (still above her answer): only now is it certain which model took over. A fast turn has its own order.
+    const to = again.failureKind === "auth" ? null : again.providerId;
+    if (threadId && to && !again.stopped && (again.ok || String(again.text || "").trim()))
+      this.store.addMessage(threadId, { role: "system", text: to === pick.providerId ? `The ${label} account in use is not signed in, so another account answered this turn.` : `${label} is not signed in, so another model answered this turn (${st.providers?.[to]?.label || to}).`, meta: { queenFallback: { from: pick.providerId, to, reason: "auth" } } });
+    const usage = sumUsage(res.usage, again.usage);
+    return usage ? { ...again, usage } : again;
   }
 
   /**
@@ -3119,6 +3270,17 @@ export class Orchestrator {
   async pickWorkerSeat(item, st, { manual = false, loop = false, exclude = [] } = {}) {
     if (!manual && (item.readOnly === true || isScoutItem(item))) // v2.12.2: a seat without a read-only mode gets no read-only work
       exclude = [...(exclude || []), ...Object.values(st.providers || {}).filter((p) => p?.noReadOnly === true).map((p) => p.id)];
+    // v1.1.4 (WRK-41): read-only work that has to run commands only fits a seat whose CLI itself keeps a shell from writing
+    const shellOnly = !manual && needsReadOnlyShell(item);
+    if (shellOnly && item.seatChoice !== "lead") {
+      const shells = Object.values(st.providers || {}).filter((p) => p?.readOnlyShell === true && p.queenOnly !== true);
+      const gone = new Set(exclude || []);
+      const why = shells.filter((p) => !gone.has(p.id)).map((p) => [p.id, workerSeatBlock(p, st)]);
+      // A seat that is only resting (quota, sign-in, cap) pauses the job by the usual rules. Anything else is a plain fact about this task.
+      if (why.length === shells.length && why.every(([, w]) => w && !["at its cap", "not signed in"].includes(w)))
+        return { ok: false, providerId: null, blocked: "seat", reason: `This read-only task has to run commands, and no seat with a read-only shell can take it (${why.map(([id, w]) => `${id}: ${w}`).join(", ") || "none is installed"}). Seats without one were not asked.` };
+      exclude = [...(exclude || []), ...Object.values(st.providers || {}).filter((p) => p?.readOnlyShell !== true).map((p) => p.id)];
+    }
     const skip = new Set(exclude || []);
     if (manual && item.provider) return pickForTask(item.taskType, st, { manual: item.provider, exclude });
     if (!manual && item.seatChoice === "lead") return this.pickNamedSeat(item, st, skip);
@@ -3145,7 +3307,7 @@ export class Orchestrator {
     }
     const pick = scout ? pickScout(st, this.scoutSlot(), { loop, exclude }) : pickForTask(beeTaskType(item.taskType), st, { loop, exclude, specialty: item.specialty || null });
     // v2.8.0: a named seat that could not take the task is always mentioned, never swapped silently
-    const why = item.provider ? (skip.has(item.provider) ? (st.providers[item.provider]?.noReadOnly ? "no read-only mode" : "out of quota or already tried") : workerSeatBlock(st.providers[item.provider], st) || (looped ? "loops use the other seats first (Safety settings)" : "not free")) : null;
+    const why = item.provider ? (skip.has(item.provider) ? (st.providers[item.provider]?.noReadOnly ? "no read-only mode" : shellOnly && st.providers[item.provider]?.readOnlyShell !== true ? "no read-only shell" : "out of quota or already tried") : workerSeatBlock(st.providers[item.provider], st) || (looped ? "loops use the other seats first (Safety settings)" : "not free")) : null;
     return why && pick.ok ? { ...pick, reason: `${pick.reason} · ${item.provider} skipped: ${why}`, seatNote: `${item.provider} was asked for (${why}), so ${pick.providerId} took it` } : pick;
   }
 
@@ -3165,6 +3327,7 @@ export class Orchestrator {
     const blocked = workerSeatBlock(p, st);
     if (blocked) return no(`it is ${blocked}`);
     if (readOnly && p.noReadOnly === true) return no("it has no read-only mode, and this task only reads");
+    if (needsReadOnlyShell(item) && p.readOnlyShell !== true) return no("it has no read-only shell, and this read-only task has to run commands"); // v1.1.4 (WRK-41)
     if (!readOnly && beeReadOnly(item, p)) return no("it may only read here, and this task writes");
     if (item.studio?.refusedSeats?.includes(id)) return no("it was refused a tool call twice");
     if (skip.has(id)) return no("it is out of quota right now");
@@ -3702,9 +3865,10 @@ export class Orchestrator {
                   return;
                 }
                 const out = quotaOut.length && pick.blocked !== "protocol" ? this.quotaExhaustedReason("this task") || `Quota exhausted on every seat that may take this task (${pick.reason})` : null;
+                const signedOut = item.studio && pick.blocked !== "protocol" ? this.authExcludedReason("this task", { shellOnly: needsReadOnlyShell(item), refused }) : null; // v1.1.4 (HST-25)
                 release();
-                const denied = !out && refused.length && pick.blocked !== "protocol";
-                blocked(item, workerId, out || pick.reason, false, out ? { quotaExhausted: true } : denied ? { toolDenied: true } : null);
+                const denied = !out && !signedOut && refused.length && pick.blocked !== "protocol";
+                blocked(item, workerId, [signedOut, out].filter(Boolean).join(". ") || pick.reason, false, signedOut ? { signedOut: true } : out ? { quotaExhausted: true } : denied ? { toolDenied: true } : null);
                 return;
               }
             }
@@ -3901,7 +4065,7 @@ export class Orchestrator {
         // v2.1.1: Classified failure recovery (never guesses or treats a stall like out-of-quota):
         // - "stall" / "spawn_error": retry ONCE on the SAME provider first (if still eligible & non-SAVE),
         //   only failing over to #2 if the same-provider retry also fails.
-        // - "quota": switch immediately to the next eligible non-SAVE provider.
+        // - "quota" / "auth" (v1.1.4): switch immediately to the next eligible non-SAVE provider.
         // - "timeout" (v2.8.3, WRK-24): one corrective retry on the SAME provider, never a failover: the script hung, not the model.
         // - "tool_denied" (v2.12.2, WRK-30): once more on the SAME provider with the refused path named, then the next one.
         // - "error": do not retry or switch models — report back to Queen Bee.
@@ -3962,7 +4126,7 @@ export class Orchestrator {
         // Fail over to the next eligible non-SAVE provider on a real "quota" error, or if a same-provider retry still failed retryably.
         // v2.8.3 (WRK-24): a hung script moves to no other model, however its one retry ended.
         const postRetryKind = classifyWorkerFailure(res);
-        if (failureKind !== "timeout" && (postRetryKind === "quota" || postRetryKind === "stall" || postRetryKind === "spawn_error" || postRetryKind === "tool_denied") && canAutoRecover()) {
+        if (failureKind !== "timeout" && (postRetryKind === "quota" || postRetryKind === "auth" || postRetryKind === "stall" || postRetryKind === "spawn_error" || postRetryKind === "tool_denied") && canAutoRecover()) {
           const tried = [pick.providerId];
           if (item.model !== undefined)
             item = { ...item, model: undefined }; // v2.8.0: a named model (Scout slot) belongs to the seat that just failed
@@ -4016,7 +4180,7 @@ export class Orchestrator {
         }
         const userStopped = this.userStopped.has(workerId) || Boolean(res.userStopped);
         const endKind = userStopped ? null : classifyWorkerFailure(res);
-        const quotaFailed = Boolean(item.studio) && endKind === "quota";
+        const quotaFailed = Boolean(item.studio) && (endKind === "quota" || endKind === "auth");
         // v1.3.20: detect self-reported `BLOCKED: <question>` on the last line of scrubbed final text (never silently `done`).
         const blockedQuestion = (!userStopped && !res.stopped && res.ok) ? extractBlockedQuestion(res.text) : null;
         if (blockedQuestion) {
@@ -4467,6 +4631,22 @@ export class Orchestrator {
     return out;
   }
 
+  /**
+   * v1.1.4 (HST-29): one plain line for each folder Queen Bee asked for that no card may open, or when her text sends the user
+   * to a folder card that is not there. Call it after the cards of the turn. A path the user only mentions never gets a line.
+   */
+  noteRefusedPermissions(threadId, parsed) {
+    const own = partitionPermissionRequests(parsed?.permissionRequests, { dataDir: this.store.dataDir });
+    const refused = [...(parsed?.refusedPermissions || []), ...own.refused];
+    for (const r of refused)
+      this.store.addMessage(threadId, { role: "system", text: `Queen Bee asked to open ${r.path || "a folder"}, but no approval card was made: ${r.reason}. You can copy what she needs into the project folder.`, meta: { permissionRefused: true } });
+    if (refused.length || !promisesFolderCard(parsed?.reply)) return;
+    // Only a card that really waits in this chat counts: a request that was accepted may still have made none (that folder is open already).
+    if ((this.store.getMessages?.(threadId) || []).some((m) => m?.meta?.permission?.status === "pending" && m.meta.permission.kind === "folder_access")) return;
+    const open = own.accepted.filter((r) => r.kind === "folder_access" && this.permissionSatisfied(threadId, r, null)).map((r) => r.path);
+    this.store.addMessage(threadId, { role: "system", text: open.length ? `Queen Bee wrote about a folder-access card, but she can already read ${open.join(" and ")}, so there is nothing to click.` : "Queen Bee wrote about a folder-access card, but none was made, so there is nothing to click. Tell her which folder you mean, or copy the files into the project folder.", meta: { permissionRefused: true } });
+  }
+
   /** v2.4 Wave C1: subscribe to permission-card changes ({ type: "offered" | "resolved", threadId, messageId, ... }). */
   onPermissionChange(fn) {
     if (typeof fn !== "function") return () => {};
@@ -4691,8 +4871,55 @@ export class Orchestrator {
     this.emitQueue(threadId);
     if (!this.hasPendingQuestions(threadId)) this.drainQueue(threadId);
   }
+  /**
+   * v1.1.4 (HST-25): a Studio job asks before it starts, because the Claude login ends too soon. The same waiting line, two buttons.
+   * -> "start" | "signed_in" (the sign-in window closed) | "failed" (it did not open, or was never closed) | "timeout" | "stopped"
+   */
+  askStudioLogin({ threadId, jobId, question, signal = null }) {
+    this.settleStudioActions(threadId, jobId); // a card from before a restart has nobody behind it
+    return new Promise((resolve) => {
+      if (signal?.aborted || !this.store.getThread(threadId)) return resolve("stopped");
+      const card = { id: `qc_${randomUUID().slice(0, 8)}`, status: "pending", items: [{ question, options: [LOGIN_LABELS.signin, LOGIN_LABELS.start], multiSelect: false }], answers: null, action: { kind: "studio_login", jobId } };
+      const msg = this.store.addMessage(threadId, { role: "system", text: question, meta: { questions: card, studio: true, studioJobId: jobId } });
+      let timer = null;
+      const end = (answer) => {
+        if (!this.loginAsks.delete(msg.id)) return;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        this.settleStudioActions(threadId, jobId);
+        resolve(answer);
+      };
+      const onAbort = () => end("stopped");
+      const wait = (answer) => { clearTimeout(timer); timer = setTimeout(() => end(answer), this.loginAskMs); timer.unref?.(); };
+      this.loginAsks.set(msg.id, { end, wait });
+      signal?.addEventListener("abort", onAbort, { once: true });
+      wait("timeout");
+      this.emitQueue(threadId);
+    });
+  }
+  /** One click on that card. Only the user's click ever opens the sign-in window. */
+  async respondLoginCard(threadId, msg, card, { answers, dismiss, change }) {
+    const no = (status, text) => { throw Object.assign(new Error(text), { status }); };
+    if (change === true || card.status !== "pending") no(409, "this was already answered");
+    const picked = Array.isArray(answers) && Array.isArray(answers[0]?.selected) && answers[0].selected.length === 1 ? answers[0].selected[0] : null;
+    const label = dismiss === true ? LOGIN_LABELS.start : Object.values(LOGIN_LABELS).includes(picked) && !String(answers[0].other ?? "").trim() ? picked : no(400, "pick one of the buttons");
+    const ask = this.loginAsks.get(msg.id);
+    const resolvedAt = Date.now();
+    this.store.updateMessageMeta(threadId, msg.id, { questions: { ...card, status: ask ? "answered" : "dismissed", resolvedAt, ...(ask ? { answers: [{ question: card.items[0].question, selected: [label] }], summary: label } : {}) } });
+    this.emitQueue(threadId);
+    if (!ask) no(409, "This job is not waiting any more. Resume it if it is paused.");
+    if (label === LOGIN_LABELS.start) ask.end("start");
+    else {
+      ask.wait("failed"); // the window may stay open longer than anybody waits
+      Promise.resolve().then(() => this.openSignIn("claude", { onClosed: ({ signedIn } = {}) => ask.end(signedIn === false ? "failed" : "signed_in") })).then((r) => { if (r?.ok === false) ask.end("failed"); }, () => ask.end("failed"));
+    }
+    if (!this.hasPendingQuestions(threadId)) this.drainQueue(threadId);
+    return { ok: true, status: "answered", replyText: label, resolvedAt, sent: false, action: "studio_login" };
+  }
+
   /** One click on such a card. It is claimed before anything can wait, so it runs once; after a refusal nothing has started and the card stays open. */
   async respondStudioAction(threadId, msg, card, { answers, dismiss, change }) {
+    if (card.action.kind === "studio_login") return this.respondLoginCard(threadId, msg, card, { answers, dismiss, change });
     if (change === true) throw Object.assign(new Error("this button works once and cannot be changed"), { status: 409 });
     if (card.status !== "pending") throw Object.assign(new Error(`these choices were already ${card.status}`), { status: 409 });
     const a = Array.isArray(answers) && answers[0] && typeof answers[0] === "object" ? answers[0] : {};
@@ -5046,8 +5273,9 @@ export class Orchestrator {
       this.sayPlainHold(threadId, hold);
       return { ok: true, dispatched: 0, reason: "studio" };
     }
-    this.applyOps(project, plan.plannedOps, threadId);
-    if (plan.studio) {
+    if (!plan.studio) this.applyOps(project, plan.plannedOps, threadId);
+    else {
+      this.applyStudioOps(threadId, project, plan.plannedOps, plan.studio.entries);
       const r = this.startStudioJob(threadId, project, plan.studio);
       if (r.ok) this.grantOnly(threadId, plan); // a job that did not start may still be asked for again
       return r;
@@ -5417,6 +5645,7 @@ export class Orchestrator {
       this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "update_pending" });
       return { ok: false, held: "update", dispatched: 0 };
     }
+    if (options.scheduled !== true && options.autonomous !== true && options.planRun !== true) this.retryKeyLogins(); // v1.1.4 (HST-25)
     const turn = this.beginTurn(threadId, { text, options });
     this.markBusy(threadId, 1);
     const exit = { turn, result: null, error: null };
@@ -5646,6 +5875,7 @@ export class Orchestrator {
       if (parsed.dispatch.length && this.mode(threadId) === "readonly")
         blockedBy.push({ kind: "shell_run", label: "Let bees edit files and run commands (Request Review mode)", detail: `Queen Bee planned ${parsed.dispatch.length} bee(s), but this chat is Read-Only. Request Review still asks you before every plan runs.` });
       this.offerPermissions(threadId, [...blockedBy, ...this.autoPermissions(threadId, { text: slash.text, reply: parsed.reply, web, project }), ...parsed.permissionRequests], { text: originalText, options: retryOptions(options) });
+      this.noteRefusedPermissions(threadId, parsed);
       this.offerQuestions(threadId, parsed.userQuestions);
       this.offerAppActions(threadId, app, parsed);
       this.emit("orchestrator", { threadId, phase: "done", ok: true, reason: this.mode(threadId) === "readonly" ? "readonly" : "end_now" });
@@ -5717,6 +5947,7 @@ export class Orchestrator {
       // v1.2.15: gates that blocked this request (Queen's PERMISSION_REQUESTS + server-side checks) -> approval cards
       // v2.6.2 (WRK-21): bees start on this very turn, so approving a card must not send the request a second time
       this.offerPermissions(threadId, [...this.autoPermissions(threadId, { text: slash.text, reply: parsed.reply, web, project }), ...parsed.permissionRequests], willDispatch ? noResend(options) : { text: originalText, options: retryOptions(options) });
+      this.noteRefusedPermissions(threadId, parsed);
       // v1.2.24: never bury a question card above dispatched workers — only show it right away when no workers are
       // starting; if Queen emitted both workers and questions, defer the card until after finish() so it lands at the
       // bottom of the chat and pauses any queued follow-ups there.
@@ -5837,7 +6068,7 @@ export class Orchestrator {
     const msg = this.store.addMessage(threadId, { role: "queen", text: parsed.reply || "I handed this to the departments.", meta: { providerId: q.providerId, dispatch: [], studioDispatch: entries.map((e) => ({ dept: e.dept, brief: oneLine(e.brief, 300) })), ...stepsMeta(parsed), ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
     if (parsed.dispatch.length)
       this.store.addMessage(threadId, { role: "system", text: `${parsed.dispatch.length} extra bee(s) outside the departments were not started: a Studio job runs on its own.` });
-    const ask = (retry) => { this.offerPermissions(threadId, parsed.permissionRequests, retry); this.offerQuestions(threadId, parsed.userQuestions); };
+    const ask = (retry) => { this.offerPermissions(threadId, parsed.permissionRequests, retry); this.noteRefusedPermissions(threadId, parsed); this.offerQuestions(threadId, parsed.userQuestions); };
     const resend = { text: directiveText, options: {} };
     const ops = parsed.plannedOps?.ops?.length ? { ...parsed.plannedOps, ops: parsed.plannedOps.ops.filter((o) => !["tick", "untick"].includes(o?.op)) } : null; // nothing is finished yet
     const studio = { entries, directiveText, messageId: msg?.id || null, planRun };
@@ -5845,10 +6076,17 @@ export class Orchestrator {
       ask(resend);
       return this.pause(threadId, { items: [], plannedOps: ops, studio, userText: directiveText, summary: `Start a Studio job with ${entries.length} department(s)?\n${entries.map((e) => `- ${e.dept}: ${oneLine(e.brief, 200)}`).join("\n")}` });
     }
-    if (ops?.ops.length) this.applyOps(project, ops, threadId);
+    this.applyStudioOps(threadId, project, ops, entries);
     const r = this.startStudioJob(threadId, project, studio);
     ask(r.ok ? noResend() : resend); // v2.6.2 (WRK-21): a job that runs is never asked for again; one that did not start may be
     return r;
+  }
+
+  /** The planned.md edits that come with a DEPT_DISPATCH. v1.1.4 (HST-28): a job that only reads leaves planned.md alone, too. */
+  applyStudioOps(threadId, project, plannedOps, entries) {
+    if (!project?.plannedPath || !plannedOps?.ops?.length) return;
+    if (!this.studio?.onlyReads?.(project, entries)) { this.applyOps(project, plannedOps, threadId); return; }
+    this.store.addMessage(threadId, { role: "system", text: "The edits Queen Bee wanted to make in planned.md were skipped, because this job only reads.", meta: { studio: true, planSkipped: true } });
   }
 
   startStudioJob(threadId, project, { entries, directiveText, messageId = null }) {
@@ -5927,7 +6165,10 @@ export class Orchestrator {
       return drop(`${chosen || provider.id} has no ${EFFORT_WORDS[effort] || effort} effort (${runEffort === NO_EFFORT ? "it has no effort setting at all). Take the level away for this seat" : `its highest fitting level is ${EFFORT_WORDS[runEffort] || runEffort}). Pick one of its own levels`}`);
     const capped = role === "council" && readOnly && provider.runner === "claude" && (provider.id === "fable" || /fable/i.test(chosen));
     // v2.7.2: a Lead that waited for a slot while its seat ran out of quota is not started there; the caller picks another seat
-    const quotaOut = () => (skipQuotaOut && this.quotaExcluded().includes(provider.id) ? { ...drop("Not started here: this seat ran out of quota while the bee waited", true), stopped: false, blocked: true, failureKind: "quota", notStarted: true } : null);
+    // v1.1.4 (HST-25): or while its CLI was found to be signed out
+    const quotaOut = () => (!skipQuotaOut ? null
+      : provider.cli && this.authOut.has(provider.cli) ? { ...drop("Not started here: this seat is not signed in", true), stopped: false, blocked: true, failureKind: "auth", notStarted: true }
+        : this.quotaExcluded().includes(provider.id) ? { ...drop("Not started here: this seat ran out of quota while the bee waited", true), stopped: false, blocked: true, failureKind: "quota", notStarted: true } : null);
     // `held` = a pause, not a failure: a council that already sits may finish its rounds under WIND DOWN, nothing else starts
     // Checked before the wait for a slot, after it and once more right before the start: each wait can outlive the answer before it.
     const refuse = () => (off() ? drop("stopped", true) : this.store.getProtocol() === "end_now" ? drop("protocol end_now: no new work")
@@ -6033,7 +6274,7 @@ export class Orchestrator {
     const continuity = memoryOn && CLI_SESSION_RUNNERS.includes(runner);
     const stored = continuity && this.store.getThread(threadId)?.leadSession === key ? this.store.cliSessionFor(threadId, runner) : null;
     const once = async (resume, id = workerId) => {
-      const prompt = clipMiddleBytes(await buildPrompt({ resuming: Boolean(resume) }), cliPromptMaxBytes({ runner, providerId: pick.providerId }), { headShare: 0.3 });
+      const prompt = clipMiddleBytes(await buildPrompt({ resuming: Boolean(resume), session: resume || null }), cliPromptMaxBytes({ runner, providerId: pick.providerId }), { headShare: 0.3 });
       const v = verifyDirective(prompt, directive);
       if (!v.ok)
         return { ...this.directiveRefusal(`lead_${randomUUID().slice(0, 8)}`, v.reason, { threadId, projectId: project?.id || null, role: "lead", providerId: pick.providerId, task, queuedAt: Date.now(), ...record }), directiveBlocked: true };
@@ -6041,21 +6282,22 @@ export class Orchestrator {
     };
     let res = await once(stored);
     // v2.7.2: "quota exhausted" with an empty answer is not a bad session: the same seat is never asked twice for it
-    if (stored && looksLikeResumeFailure(res) && !["quota", "tool_denied"].includes(classifyWorkerFailure(res)) && !turn?.stopped) {
+    // v1.1.4 (HST-25): and a login error is no bad session either
+    if (stored && looksLikeResumeFailure(res) && !["quota", "auth", "tool_denied"].includes(classifyWorkerFailure(res)) && !turn?.stopped) {
       this.forgetSession(threadId, runner, stored);
       const usage = res.usage;
       res = await once(null, workerId && `${workerId}_2`);
       const merged = sumUsage(usage, res.usage);
       if (merged) res = { ...res, usage: merged };
     }
-    if (continuity && res.sessionId && (res.ok || String(res.text || "").trim())) {
+    if (continuity && res.sessionId && (res.ok || String(res.text || "").trim()) && !isAuthFailure(res)) {
       try {
         this.store.setCliSession(threadId, runner, res.sessionId, pick.model || null);
         this.store.updateThread(threadId, { leadSession: key });
       } catch { /* the next turn starts fresh */ }
     }
     const kind = classifyWorkerFailure(res);
-    if (kind === "quota" || kind === "tool_denied") res = { ...res, failureKind: kind };
+    if (kind === "quota" || kind === "auth" || kind === "tool_denied") res = { ...res, failureKind: kind };
     return res;
   }
 
@@ -6343,7 +6585,7 @@ export class Orchestrator {
         const t1 = Date.now();
         let res = await once(stored);
         let session = stored ? { runner, resumed: true } : null;
-        if (stored && looksLikeResumeFailure(res)) {
+        if (stored && looksLikeResumeFailure(res) && !isAuthFailure(res)) { // v1.1.4 (HST-25): a signed-out CLI is not asked twice
           this.emit("orchestrator", { threadId, phase: "resume_fallback", providerId: provider.id, direct: true });
           this.forgetSession(threadId, key, stored);
           const prevUsage = res.usage;
@@ -6353,7 +6595,7 @@ export class Orchestrator {
           session = { runner, resumed: false, fallback: true };
         }
         const durationMs = Date.now() - t1;
-        if (key && res.sessionId && (res.ok || String(res.text || "").trim())) {
+        if (key && res.sessionId && (res.ok || String(res.text || "").trim()) && !isAuthFailure(res)) {
           try {
             this.store.setCliSession(threadId, key, res.sessionId);
           } catch (e) {
@@ -6683,6 +6925,7 @@ export class Orchestrator {
       }
       if (!research && this.mode(threadId) !== "readonly") this.offerQuickLaunch(project, parsed.quickLaunch);
       if (parsed.permissionRequests.length) this.offerPermissions(threadId, parsed.permissionRequests, cardRetry);
+      this.noteRefusedPermissions(threadId, parsed);
       const qToShow = parsed.userQuestions.length ? parsed.userQuestions : (retry?.deferredQuestions || []);
       if (qToShow.length && !willAutoRework) this.offerQuestions(threadId, qToShow);
       if (!research && parsed.plannedOps?.ops?.length && this.mode(threadId) !== "readonly") {

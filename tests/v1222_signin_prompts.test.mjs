@@ -356,7 +356,7 @@ describe("v1.2.22 static wiring", () => {
     assert.match(sb, /data-recheck-signin data-tip="Re-check sign-in status now">Recheck<\/button>/);
     assert.match(sb, /Hide reminder for \$\{name\}/);
     assert.match(app, /api\("\/api\/setup\/recheck", \{\}\)/);
-    assert.match(app, /const \{ quota, unmetered, hidden, needsSignIn, needsApiKey, notInstalled \} = splitModelGroups\(all\);/);
+    assert.match(app, /const \{ quota, unmetered, needsSignIn, needsApiKey, notInstalled \} = splitModelGroups\(all\);/);
     assert.match(app, /<button type="button" class="models-signin-btn" data-open-signin="\$\{esc\(signClis\[0\]\)\}"/);
     assert.match(app, /on\("providers", \(\) => providersSoon\(\)\);/);
     assert.match(css, /\.setup-bar \.sb-title-signin \{/); assert.match(css, /\.models-hidden \.models-signin-btn \{/);

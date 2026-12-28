@@ -7,7 +7,7 @@ import { stripJsComments, verdict } from "./_scan.mjs";
 export const guardMeta = {
   id: "bees",
   mechanism: "Workers",
-  rules: ["bees:grouped-panel", "bees:queen-picture-limit", "bees:reader-reports", "bees:codex-web-switch", "bees:queen-session-ceiling", "bees:queen-read-limits", "bees:rotation-recap"],
+  rules: ["bees:grouped-panel", "bees:queen-picture-limit", "bees:reader-reports", "bees:codex-web-switch", "bees:queen-session-ceiling", "bees:queen-read-limits", "bees:rotation-recap", "bees:busy-is-not-blocked"],
 };
 
 const ORCH = "server/orchestrator.mjs"; const PICS = "server/queen_pictures.mjs"; const WAVE = "server/wave_planner.mjs"; const RUN = "server/runners.mjs";
@@ -60,7 +60,7 @@ export async function run(ctx) {
     bee(html.slice(at[1], at[2]).includes('data-id="wait"') && html.slice(at[1], at[2]).includes("Beta"), `${PANEL}: a waiting bee of a folded project must show with its project`);
     const active = html.slice(at[2], at[3]);
     bee(active.includes('data-id="one"') && active.includes("Art") && !active.includes('data-id="two"') && active.includes('data-proj-warn="stalled"') && !/finished/i.test(active), `${PANEL}: the open project shows its bees by department, a folded one its warning, and neither a finished row`);
-    bee(html.slice(at[3]).includes("(41)") && !html.includes('data-id="old"'), `${PANEL}: Finished counts every bee and draws none while it is closed`);
+    bee(html.slice(at[3]).includes("(1 listed · 41 all time)") && !html.includes('data-id="old"'), `${PANEL}: Finished counts every bee and draws none while it is closed`);
   });
   out.push(verdict("bees:grouped-panel", bp));
 
@@ -178,5 +178,18 @@ export async function run(ctx) {
   });
   await selfTest(wb, PANEL, (P) => web(/Web on/.test(P.webTagHtml({ web: true })) && P.webTagHtml({}) === "", `${PANEL}: the card must show that web search is on`));
   out.push(verdict("bees:codex-web-switch", wb));
+  // BEE-02 (v1.1.4)
+  const bc = []; const busy = check(bc); const panel = code[PANEL];
+  busy(/const DEPT_BUSY = new Set\(\["planning", "working", "reviewing", "climb"\]\);/.test(panel) && /studioActive: hs \? busyDepts\(/.test(panel), `${PANEL}: only a department somebody works in counts as active`);
+  const hive = ctx.text("web/studio_hive_view.js") || "";
+  busy(/const act = all\.filter\(isDeptBusy\)\.length;/.test(hive) && /const act = list\.filter\(isDeptActive\)\.length;/.test(hive) && /filter === "idle" \? !isDeptActive\(d\)/.test(hive), "web/studio_hive_view.js: the footer counts busy rooms, and the filter never puts a blocked one under Idle");
+  busy(/busyDepts\(c\.departments\)\.length\} active/.test(code[APP]), `${APP}: the sidebar counts the same way`);
+  busy(/if \(PAUSED_JOB\.includes\(job\.status\) && lead && OPEN_TASK\.includes\(lead\.status\)\) return "paused";/.test(ctx.text("server/studio.mjs") || ""), "server/studio.mjs: a department of a paused job says paused");
+  await selfTest(bc, PANEL, (P) => {
+    const d = (status) => ({ id: status, name: status, status }); const line = (s) => P.deptRowHtml(d(s), { openDepts: [s] });
+    busy(P.busyDepts([d("working"), d("blocked"), d("failed"), d("paused")]).length === 1 && P.isDeptActive(d("blocked")), `${PANEL}: a blocked department stays in front, but is not counted as active`);
+    busy(["blocked", "failed", "paused", "done"].every((s) => !line(s).includes("Working…")) && line("working").includes("Working…") && line("blocked").includes("Blocked — needs attention."), `${PANEL}: "Working…" is only for a busy department`);
+  });
+  out.push(verdict("bees:busy-is-not-blocked", bc));
   return out;
 }

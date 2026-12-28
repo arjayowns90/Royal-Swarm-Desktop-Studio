@@ -305,7 +305,9 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
   const filterHtml = finished.length > FINISHED_FILTER_MIN || q
     ? `<div class="bz-filter"><input type="search" class="bz-filter-in" data-bz-filter placeholder="Filter ${finished.length} finished bees…" aria-label="Filter finished bees" value="${esc(q)}" spellcheck="false" autocomplete="off">${q ? `<span class="bz-filter-n" data-bz-matches="${matched.length}">${matched.length} match${matched.length === 1 ? "" : "es"}</span>` : ""}</div>` : "";
   if (groups) {
-    return groupedHtml({ groups, studio, workers, queen, queued, buzzing, finished, matched, q, limit, finishedOpen, tallyHtml, filterHtml, queenCard, queuedCard, buzzCard, finCard, color, shortName, now });
+    // v1.1.4 (BEE-02): with older bees that are only counted, the field says how many it can really look through
+    const listedFilter = n0(groups.dropped) ? filterHtml.replace(`placeholder="Filter ${finished.length} finished bees…"`, `placeholder="Filter the ${finished.length} listed bees…"`) : filterHtml;
+    return groupedHtml({ groups, studio, workers, queen, queued, buzzing, finished, matched, q, limit, finishedOpen, tallyHtml, filterHtml: listedFilter, queenCard, queuedCard, buzzCard, finCard, color, shortName, now });
   }
   const step = Math.min(FINISHED_PAGE, remaining);
   const moreHtml = remaining > 0 ? `<div class="bz-more" data-bz-more><button type="button" class="bz-more-btn" data-more-finished data-tip="Render the next ${step} finished bees">Show ${step} more <span class="bz-more-n">(${remaining} remaining)</span></button>`
@@ -325,7 +327,7 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
     + `<section class="bz-sec" data-sec="buzzing">${head("buzzing", buzzing.length)}${buzzHtml}</section>`
     + `<section class="bz-sec${finishedOpen ? "" : " closed"}" data-sec="finished"><button type="button" class="bz-sec-h bz-sec-toggle" data-sec-h="finished" data-toggle-finished aria-expanded="${finishedOpen}" data-tip="${finishedOpen ? "Collapse" : "Expand"} finished bees"><span class="bz-caret" aria-hidden="true">${finishedOpen ? "▾" : "▸"}</span> ${esc(SECTION_LABELS.finished)} <span class="bz-n">(${finished.length})</span></button>${finHtml}</section>`
     + (hs ? "</div>" : "")
-    + beesStripHtml({ queen, queued, waiting: waitingN, buzzing, finished, studioActive: hs ? activeDepts(hs.departments).length : null });
+    + beesStripHtml({ queen, queued, waiting: waitingN, buzzing, finished, studioActive: hs ? busyDepts(hs.departments).length : null });
 }
 
 /** v1.2.30: the one-row summary the Bees panel collapses to in its ultra-thin density (CSS shows it only there). */
@@ -353,19 +355,25 @@ export function modelLabel(w, shortName = (p) => p) {
 /** Show the department search box once a project has more than this many departments. */
 export const DEPT_SEARCH_MIN = 8;
 const DEPT_ACTIVE = new Set(["planning", "working", "reviewing", "climb", "blocked"]);
+const DEPT_BUSY = new Set(["planning", "working", "reviewing", "climb"]);
+/** The line of an open department nobody works in. "Working…" is only for busy ones. */
+const DEPT_LINE = Object.freeze({ blocked: "Blocked — needs attention.", failed: "Last job failed", paused: "Paused", done: "Finished", queued: "Waiting to start.", idle: "Nothing running in this department." });
 const n0 = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.floor(Number(v))) : 0);
 const cleanDepts = (list) => (Array.isArray(list) ? list.filter((d) => d && d.id && !d.archivedAt && d.archived !== true) : []);
 
 /** Is a department doing (or stuck on) something right now? */
 export const isDeptActive = (d) => Boolean(d) && (DEPT_ACTIVE.has(d.status) || n0(d.activeWorkerCount) > 0);
 export const activeDepts = (list) => cleanDepts(list).filter(isDeptActive);
+/** v1.1.4 (BEE-02): is somebody working in it right now? A blocked department is not: isDeptActive keeps it in front, lit and out of the Idle filter, and every counter names it on its own. */
+export const isDeptBusy = (d) => Boolean(d) && (DEPT_BUSY.has(d.status) || n0(d.activeWorkerCount) > 0);
+export const busyDepts = (list) => cleanDepts(list).filter(isDeptBusy);
 const deptQueued = (d) => !isDeptActive(d) && n0(d.totalTaskCount) > n0(d.doneTaskCount) && d.status !== "done";
 /** 0 blocked · 1 active · 2 failed (needs a look) · 3 queued work · 4 pinned · 5 idle */
 export function deptRank(d) {
   if (d.status === "blocked") return 0;
   if (isDeptActive(d)) return 1;
   if (d.status === "failed") return 2;
-  if (deptQueued(d)) return 3;
+  if (deptQueued(d) || d.status === "paused") return 3;
   return d.pinned ? 4 : 5;
 }
 /** Active / blocked first, then queued, pinned, idle; the user's own order inside each group. Archived ones are left out. */
@@ -391,7 +399,7 @@ export function deptStatus(d, job = null) {
   const key = d?.status || "idle";
   if (d?.waitingFor && !bees && key !== "climb") return { key: "queued", label: "Waiting" }; // v2.12.2 (HST-18): never "Working" while its bee may not start
   if (key === "climb") { const c = deptClimb(d, job); return { key, label: c && n0(c.maxAttempts) ? `🍯 Climb ${n0(c.attempt)}/${n0(c.maxAttempts)}` : "🍯 Climb" }; }
-  const label = { planning: "Planning", working: `Working${tail}`, reviewing: "Reviewing", blocked: "Blocked", failed: "Failed", done: "Done" }[key];
+  const label = { planning: "Planning", working: `Working${tail}`, reviewing: "Reviewing", blocked: "Blocked", failed: "Failed", paused: "Paused", done: "Done" }[key];
   if (label) return { key, label };
   return bees ? { key: "working", label: `Working${tail}` } : deptQueued(d) ? { key: "queued", label: `Queued · ${n0(d.totalTaskCount) - n0(d.doneTaskCount)}` } : { key: "idle", label: "Idle" };
 }
@@ -402,13 +410,15 @@ export const isRunLive = (r) => Boolean(r) && !ENDED.has(r.status) && !r.awaitin
 
 /** Header status pill + a slim, read-only line per running Honey Climb / Ever-Buzz. Status only: nothing here arms a run. */
 export function studioHeadHtml(studio) {
-  const job = studio.activeJob || null; const active = activeDepts(studio.departments).length;
+  const job = studio.activeJob || null; const active = busyDepts(studio.departments).length;
+  const idleOf = (status) => cleanDepts(studio.departments).filter((d) => d.status === status && !isDeptBusy(d)).length;
+  const rest = ["blocked", "failed", "paused"].map((k) => [idleOf(k), k]).filter(([n]) => n).map(([n, k]) => ` · ${n} ${k}`).join("");
   const lines = [];
   const stop = (kind, id, after) => `<span class="bz-hs-acts"><button type="button" class="bz-hs-btn" data-job-stop="after_cycle" data-run-kind="${kind}" data-run-id="${esc(id)}"${after ? " disabled" : ""}>${after ? "Stopping after this cycle" : "Stop after this cycle"}</button><button type="button" class="bz-hs-btn bad" data-job-stop="now" data-run-kind="${kind}" data-run-id="${esc(id)}">Stop job now</button></span>`;
   const eb = job?.everBuzz; const c = job?.climb;
   if (isRunLive(eb)) lines.push(`<div class="bz-hs-line" data-bz-everbuzz><span class="bz-hs-txt"><b>🐝 Ever-Buzz (∞)</b> · Cycle ${n0(eb.cycle)}/${n0(eb.maxCycles)}${eb.resting ? " · Resting (0 tokens)" : ""}</span>${stop("ever_buzz", eb.runId, eb.stopAfterCycle)}</div>`);
   if (isRunLive(c)) lines.push(`<div class="bz-hs-line" data-bz-climb><span class="bz-hs-txt"><b>🍯 Honey Climb</b> · Attempt ${n0(c.attempt)}/${n0(c.maxAttempts)}</span>${isRunLive(eb) ? "" : stop("honey_climb", c.runId, c.stopAfterCycle)}</div>`);
-  return `<div class="bz-hs" data-bz-studio><span class="bz-hs-pill${active ? " on" : ""}" data-bz-studio-pill>⬢ Studio · ${active} active</span>${lines.join("")}</div>`;
+  return `<div class="bz-hs" data-bz-studio><span class="bz-hs-pill${active ? " on" : ""}" data-bz-studio-pill>⬢ Studio · ${active} active${rest}</span>${lines.join("")}</div>`;
 }
 
 /** One department as an expandable row. `bees: false` leaves its bees out, because their cards stand right below it. */
@@ -418,7 +428,7 @@ export function deptRowHtml(d, studio, { workers = [], color = () => "#f5b942", 
   const bees = on && listBees ? (Array.isArray(workers) ? workers : []).filter((w) => w && w.deptId === d.id && (w.status === "working" || w.status === "queued")) : [];
   const total = n0(d.totalTaskCount);
   const body = !on ? "" : `<div class="bz-dept-b">`
-    + `<div class="bz-dept-task">${esc(d.waitingFor ? firstLine(d.waitingFor, 180) : firstLine(d.currentTask) || (st.key === "idle" ? "Nothing running in this department." : "Working…"))}</div>`
+    + `<div class="bz-dept-task">${esc(d.waitingFor ? firstLine(d.waitingFor, 180) : isDeptBusy(d) ? firstLine(d.currentTask) || "Working…" : DEPT_LINE[st.key] || DEPT_LINE.idle)}</div>`
     + bees.map((w) => `<button type="button" class="bz-dept-bee" data-dept-bee="${esc(w.id)}" style="--bc:${esc(color(w.providerId))}">${beeSprite(color(w.providerId), { size: 18 })}<span>${esc(beeDisplayName(w))}</span><small>${esc(modelLabel(w, shortName))}</small></button>`).join("")
     + `<div class="bz-dept-meta">${total ? `<span>🌼 ${n0(d.doneTaskCount)}/${total}</span>` : ""}<span>${n0(d.memoryCount)} memories</span><button type="button" class="bz-hs-btn" data-dept-open="${esc(d.id)}">Open room</button><button type="button" class="bz-hs-btn" data-dept-peek="${esc(d.id)}">Peek thread</button></div></div>`;
   return `<div class="bz-dept hs-${esc(st.key)}" data-dept="${esc(d.id)}"><button type="button" class="bz-dept-h" data-dept-toggle="${esc(d.id)}" aria-expanded="${on}"><span class="bz-caret" aria-hidden="true">${on ? "▾" : "▸"}</span><span class="bz-dept-ico" aria-hidden="true">${esc(d.icon || "🐝")}</span><span class="bz-dept-name">${esc(d.name)}</span><span class="bz-dept-st" data-dept-status="${esc(st.key)}">${esc(st.label)}</span></button>${body}</div>`;
@@ -601,13 +611,14 @@ function groupedHtml({ groups, studio, workers, queen, queued, buzzing, finished
     return `<div class="bz-proj fin${open ? " open" : ""}" data-bz-finproj="${id}"><div class="bz-proj-h"><button type="button" class="bz-proj-t" data-finproj-toggle="${id}" data-bz-keep="fin:${id}" aria-expanded="${open}"${q ? " disabled" : ""}><span class="bz-caret" aria-hidden="true">${open ? "▾" : "▸"}</span><span class="bz-proj-name">${esc(g.pname)}</span><span class="bz-proj-n">${g.bees.length}</span></button></div>${body}</div>`;
   };
   const finHtml = !finishedOpen ? "" : !finished.length ? `<div class="bz-empty slim">Nothing finished yet.</div>`
-    : `${tallyHtml}${filterHtml}${matched.length ? [...groupBees(matched, place).values()].sort(byProject).map(finProject).join("") : `<div class="bz-empty slim">No finished bees match “${esc(q)}”.</div>`}${olderHtml}`;
+    : `${tallyHtml}${filterHtml}${olderHtml}${matched.length ? [...groupBees(matched, place).values()].sort(byProject).map(finProject).join("") : `<div class="bz-empty slim">No finished bees match “${esc(q)}”.</div>`}`;
+  const finCount = older ? `${finished.length.toLocaleString("en-US")} listed · ${total.toLocaleString("en-US")} all time` : String(total);
 
   return `<section class="bz-sec" data-sec="queen">${head("queen", null)}${queenCard}</section>`
     + `<div class="bz-scroll bz-bands" data-bz-scroll>`
     + `<section class="bz-sec" data-sec="queued">${head("queued", queued.length + waitingN)}${queuedHtml}</section>`
     + `<section class="bz-sec" data-sec="buzzing">${head("buzzing", buzzing.length)}${activeHtml}</section>`
-    + `<section class="bz-sec${finishedOpen ? "" : " closed"}" data-sec="finished"><button type="button" class="bz-sec-h bz-sec-toggle" data-sec-h="finished" data-toggle-finished data-bz-keep="finished" aria-expanded="${finishedOpen}" data-tip="${finishedOpen ? "Close" : "Open"} the list of every project"><span class="bz-caret" aria-hidden="true">${finishedOpen ? "▾" : "▸"}</span> ${GROUP_LABELS.finished} <span class="bz-n">(${total})</span></button>${finHtml}</section></div>`
+    + `<section class="bz-sec${finishedOpen ? "" : " closed"}" data-sec="finished"><button type="button" class="bz-sec-h bz-sec-toggle" data-sec-h="finished" data-toggle-finished data-bz-keep="finished" aria-expanded="${finishedOpen}" data-tip="${finishedOpen ? "Close" : "Open"} the list of every project"><span class="bz-caret" aria-hidden="true">${finishedOpen ? "▾" : "▸"}</span> ${GROUP_LABELS.finished} <span class="bz-n">(${finCount})</span></button>${finHtml}</section></div>`
     + groupedStripHtml({ queen, queued: queued.length + waitingN, active: buzzing.length, done: total });
 }
 

@@ -47,7 +47,7 @@ export async function makeRepo() {
 const seat = (id, o = {}) => ({ id, label: id, cli: id, runner: id, model: `${id}-m`, effort: "medium", tier: "flagship", quotaGroup: id, capabilities: ["code", "fix", "test", "review", "read_heavy", "summarize"], defaultPrio: "normal", available: true, ...o });
 const PROVIDERS = () => ({
   fable: seat("fable", { cli: "claude", runner: "claude", quotaGroup: "claude", capabilities: ["queen", "plan", "review"], queenOnly: true }),
-  claude: seat("claude"), codex: seat("codex"),
+  claude: seat("claude"), codex: seat("codex", { readOnlyShell: true }), // v1.1.4 (WRK-41): like the real catalog
   gemini: seat("gemini", { cli: "agy", runner: "agy", capabilities: ["code", "review", "read_heavy", "summarize"] }),
 });
 const stateWith = ({ order = ["claude", "codex", "gemini"], priorities = {}, enabled = {} } = {}) => buildRouterState({ providers: PROVIDERS(), telemetry: {}, priorities, enabled, order, protocol: "full_tilt", safety: {}, claudeActive: 0 });
@@ -94,13 +94,19 @@ export async function makeHive({ run, workspace = "isolated_worktrees", protocol
   const thread = store.addThread({ title: "Chat", projectId: project.id });
   const runners = fakeRunners(run); const worktrees = createWorktreeManager({ dataDir }); let orch = null; const events = []; const fileChecks = createFileChecks({ worktrees, emit: (type, data) => events.push({ type, ...data }), ...(waitMs ? { waitMs } : {}) });
   const getRouterState = async () => stateWith(router);
-  const hive = createStudioServices({ store, dataDir, orchestrator: () => orch, runners, worktrees, fileChecks, emit: () => {}, getRouterState, getTelemetry: async () => ({ providers: {} }) });
-  orch = new Orchestrator({ store, getRouterState, runners, emit: () => {}, worktrees, fileChecks, studio: hive.studio, jobRegistry: { ...hive.registry, stopAll: hive.stopAll, activeCount: hive.activeCount }, launchStaggerMs: 0, ...orchOptions });
-  orch.launchStaggerMs = 0;
+  let hive = null;
+  const boot = () => {
+    hive = createStudioServices({ store, dataDir, orchestrator: () => orch, runners, worktrees, fileChecks, emit: () => {}, getRouterState, getTelemetry: async () => ({ providers: {} }) });
+    orch = new Orchestrator({ store, getRouterState, runners, emit: () => {}, worktrees, fileChecks, studio: hive.studio, jobRegistry: { ...hive.registry, stopAll: hive.stopAll, activeCount: hive.activeCount }, launchStaggerMs: 0, ...orchOptions });
+    orch.launchStaggerMs = 0;
+  };
+  boot();
   const ids = {}; for (const name of depts) ids[name] = hive.studio.createDept({ projectId: project.id, name, owns: [name.toLowerCase()], icon: "🎨" }).id;
   closers.push(async () => { fileChecks.closeAll(); hive.close(); await hive.stopAll("shutdown"); store.close?.(); });
   const h = {
-    store, dir, runners, hive, studio: hive.studio, orch, worktrees, fileChecks, events, ids, pid: project.id, tid: thread.id, rows: () => store.studioStore,
+    store, dir, dataDir, runners, get hive() { return hive; }, get studio() { return hive.studio; }, get orch() { return orch; }, worktrees, fileChecks, events, ids, pid: project.id, tid: thread.id, rows: () => store.studioStore,
+    /** v1.1.4: the app starts again on the same saved data: nothing that only lived in memory is left. */
+    async restart() { const old = hive; await old.stopAll("shutdown"); old.close(); boot(); },
     job: () => until(() => hive.studio.jobs(project.id)[0], "a Studio job"),
     async go() { await orch.handleMessage(thread.id, "go"); return h.job(); },
     async finish(status = "ready") { const j = await h.job(); await hive.studio.whenDone(j.id); const now = hive.studio.job(j.id); assert.equal(now.status, status, now.reason || ""); return now; },

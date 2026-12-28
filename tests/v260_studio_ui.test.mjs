@@ -50,10 +50,10 @@ describe("Bees panel", () => {
     const order = [...html.matchAll(/<section class="bz-sec[^"]*" data-sec="(\w+)"/g)].map((m) => m[1]);
     assert.deepEqual(order, ["queen", "departments", "queued", "buzzing", "finished"]);
     assert.doesNotMatch(html, /<select/); assert.doesNotMatch(html, /<img/);
-    assert.match(html, /⬢ Studio · 3 active/);
+    assert.match(html, /⬢ Studio · 2 active · 1 blocked/); // v1.1.4 (BEE-02): a blocked department is not an active one
     assert.match(html, /<button type="button"[^>]*data-dept-toggle="d0" aria-expanded="true"/); assert.match(html, /data-dept-toggle="d1" aria-expanded="false"/);
     assert.match(html, /data-dept-bee="w_e"/); assert.match(html, /data-dept-open="d0"/); assert.match(html, /data-dept-peek="d0"/);
-    assert.match(html, /data-st="studio"[^]*<b>3<\/b> Active/);
+    assert.match(html, /data-st="studio"[^]*<b>2<\/b> Active/);
   });
 
   test("with Studio on every section shares one scroller, so a short pane shows Departments instead of folding to the strip", () => {

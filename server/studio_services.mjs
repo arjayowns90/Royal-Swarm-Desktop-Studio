@@ -60,7 +60,7 @@ export function createStudioServices({ store, dataDir, orchestrator, runners, wo
   const proofs = createProofService({ store, gate: productionGateOf(store), dataDir, localImage, browserShot, acquireSlot: heavySlot, ...proofOptions });
 
   studio = createStudio({
-    prover: () => proofs, fileChecks,
+    prover: () => proofs, fileChecks, dataDir,
     store, orchestrator, registry, worktrees, snapshots, emit, getRouterState: routerState, queenProviderId: () => queenSeat().providerId, ...(runCheck ? { runCheck } : {}),
     climbSummary: (id) => honeyClimb?.summaryOf(id) || null, buzzSummary: (id) => everBuzz?.summaryOf(id) || null, proposeClimb: (o) => honeyClimb.propose(o),
   });
