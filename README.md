@@ -4,7 +4,7 @@
 
 A Windows desktop app that runs the AI coding CLIs you already use as one coordinated team, from your own computer.
 
-**Version 1.1.7 (RSDS)** · GPL-3.0-only
+**Version 1.1.8 (RSDS)** · GPL-3.0-only
 
 [Download](../../releases/latest) · [Tutorial](docs/TUTORIAL.md) · [FAQ](docs/FAQ.md) · [Changelog](CHANGELOG.md)
 
@@ -48,8 +48,9 @@ RSDS is the clean third-generation relaunch of the original multi-CLI studio eng
 
 Built directly on [Gerbzz/SkyStrike](https://github.com/Gerbzz/SkyStrike) (MIT) — Royal-Sky is based directly on Gerbzz's work, adapted with minor tweaks and integrated into RSDS.
 
-- **Say it, check it, approve it.** Royal-Sky clicks, types, scrolls and opens web pages for you. Short commands such as
-  "scroll down" or "click 11" need no AI; a free sentence becomes a list of steps from an AI you are signed in to.
+- **Say it, check it, approve it.** Royal-Sky clicks, hovers, drags, draws typed strokes, types, scrolls and opens web
+  pages for you. Short commands such as "scroll down", "click 11" or an exact button name need no AI, and up to five
+  requests can wait in a RAM-only queue; a free sentence becomes a list of steps from an AI you are signed in to.
 
 It starts in Dry-Run, where nothing is clicked, and later every step waits for your approval. Payments, sign-ins, passwords,
 links, Enter, Send and Delete are always asked one by one. If the screen changed, nothing is clicked, and `Esc` twice stops everything.

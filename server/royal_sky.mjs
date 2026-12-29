@@ -9,7 +9,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { backupFile } from "./data_layout.mjs";
-import { computeUiaDelta, formatAction, indexBadges, instantMatch, linkRequest, normalizeElements, parseLine, parseText, splitTyped } from "./royal_sky_dsl.mjs";
+import { computeUiaDelta, formatAction, indexBadges, instantMatch, linkRequest, matchTarget, normalizeElements, parseLine, parseText, splitTyped } from "./royal_sky_dsl.mjs";
 import { createEchoGuard, DEFAULT_MODE, MODES, resolveOpenUrl, SafetyGate, validateOpenUrl } from "./royal_sky_safety.mjs";
 import { writeJsonAtomic } from "./state_store.mjs";
 
@@ -22,6 +22,13 @@ export const MAX_WORKFLOWS = 100;
 export const MAX_WORKFLOW_STEPS = 40;
 export const MAX_FIELDS = 20;
 const LOG_MAX = 200;
+// Native result messages and unknown codes may contain request text.
+const QUEUED_FAILURES = new Set([
+  "admin", "alone", "blacked_out", "busy", "cancelled", "capture", "control_changed", "control_unknown", "covered",
+  "drift", "focus_moved", "front", "guard", "invalid_args", "keys_held", "mouse_moved", "moved", "moving", "no_picture",
+  "off_screen", "own", "password_field", "password_focus", "refused", "stopped", "ticket", "timeout", "uipi", "windows",
+]);
+const BADGE_TYPES = Object.freeze(["click_badge", "move_badge", "drag_badge"]);
 const OPEN = Object.freeze(["pending", "preview", "approved", "running", "blocked"]);
 const err = (status, message, code) => Object.assign(new Error(message), { status, code });
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -100,6 +107,10 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
   const key = typeof signKey === "string" && /^[0-9a-f]{64}$/.test(signKey) ? signKey : null;
   const file = path.join(dataDir, ROYAL_SKY_FILE); const ears = echo || createEchoGuard({ now });
   let mode = DEFAULT_MODE; let stopped = null; let look = null; let badges = []; let delta = null; let stale = true; let zoom = null; let plan = null; let planning = null; let log = []; let epoch = 0; let timer = null; let seq = 0; let closed = false;
+  let waiting = [];
+  let promoting = null; // The list whose first entry still owns a place while planning.
+  let lastResult = null;
+  const fresh = () => !stale && look && now() - look.at <= LOOK_MAX_AGE_MS;
   let saved = load();
 
   function load() {
@@ -115,7 +126,16 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
   }
   const persist = () => writeJsonAtomic(file, { version: 1, ...saved });
   const changed = () => { if (!closed) emit("royal_sky", { at: now() }); };
-  const note = (kind, message, extra = {}) => { log = [{ id: ++seq, at: now(), kind, text: text(message, 300), ...extra }, ...log].slice(0, LOG_MAX); };
+  const note = (kind, message, extra = {}) => {
+    if (plan?.queued && ["approved", "run", "done", "failed", "rejected"].includes(kind)) {
+      message = "Queued step";
+      if (kind === "failed") {
+        extra = QUEUED_FAILURES.has(extra.code) ? { code: extra.code } : {};
+        message = extra.code ? "Queued step failed (" + extra.code.replaceAll("_", " ") + ")" : "Queued step failed";
+      }
+    }
+    log = [{ id: ++seq, at: now(), kind, text: text(message, 300), ...extra }, ...log].slice(0, LOG_MAX);
+  };
   /** What the log and the spoken text may say about a step: never the typed words, a question, or more of a link than its host. */
   const label = (a) => (a.type === "type" ? `type ${a.text.length} characters` : a.type === "open_url" ? `open ${validateOpenUrl(a.url).host || "a link"}` : a.type === "ask" || a.type === "done" ? a.type : a.type === "click" && a.label ? `click "${a.label}"` : formatAction(a));
   const say = (s) => { if (s && saved.speakBack) ears.spoke(s); return s; };
@@ -126,19 +146,50 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
   const elementAt = (x, y) => (look?.elements || []).filter((e) => inside(e.rect, x, y)).sort((a, b) => area(a.rect) - area(b.rect))[0] || null;
   function contextOf(step) {
     const a = step.action;
-    if (a.type === "focus") { const q = a.title.toLowerCase(); return { window: look?.windows.find((w) => !w.own && w.title.toLowerCase().includes(q)) || null, element: null }; }
+    if (a.type === "focus") {
+      const q = a.title.toLowerCase();
+      const rank = (w) => {
+        const title = w.title.toLowerCase(); const app = w.process.toLowerCase().split(/[\\/]/).pop();
+        if (title === q) return 1;
+        if (w.title && !w.desktop && (app === q || app.replace(/\.exe$/, "") === q)) return 2;
+        return title.startsWith(q) ? 3 : title.includes(q) ? 4 : 0;
+      };
+      const hits = (look?.windows || []).filter((w) => !w.own && rank(w)).sort((a, b) => rank(a) - rank(b));
+      return { window: hits[0] || null, element: null, hint: hits.length > 1 ? hits.length + " windows match. Check the chosen window." : null };
+    }
+    if (a.type === "stroke") {
+      const windows = a.points.map(([x, y]) => look?.windows.find((w) => !w.own && inside(w.rect, x, y)));
+      const window = windows.every((w) => w === windows[0]) ? windows[0] : null;
+      const password = a.points.some(([x, y]) => look?.elements.some((e) => e.password && inside(e.rect, x, y)));
+      return { window, password, element: window && window.hwnd === look.targetHwnd ? elementAt(...a.points[0]) : null };
+    }
     if (a.x !== undefined) {
       const window = look?.windows.find((w) => !w.own && inside(w.rect, a.x, a.y)) || null; const el = window && window.hwnd === look.targetHwnd ? elementAt(a.x, a.y) : null;
-      const endElement = a.type === "drag" && el ? elementAt(a.x2, a.y2) : null; const end = a.type === "drag" ? look?.windows.find((w) => !w.own && inside(w.rect, a.x2, a.y2)) || null : window;
+      const endElement = a.type === "drag" && window && window.hwnd === look.targetHwnd ? elementAt(a.x2, a.y2) : null; const end = a.type === "drag" ? look?.windows.find((w) => !w.own && inside(w.rect, a.x2, a.y2)) || null : window;
       return { window: end === window ? window : null, element: el, endElement }; // a drag from one window into another counts as unknown
     }
     return { window: targetWindow(), element: null, focusPassword: look ? look.focusPassword : null };
   }
   /** A "#4" of the list becomes a fixed place. After a new look the same control is searched again by its name and kind. */
   function pin(step) {
-    if (step.pin) { const same = badges.filter((b) => b.name === step.pin.name && b.role === step.pin.role).sort((p, q) => Math.hypot(p.x - step.pin.x, p.y - step.pin.y) - Math.hypot(q.x - step.pin.x, q.y - step.pin.y)); if (!same.length) return "The control for this step is not on the screen any more"; step.pin = same[0]; }
-    else { const b = badges.find((x) => x.n === step.badge.n); if (!b) return look ? `There is no number ${step.badge.n} on the screen` : "Take a picture of the screen first, so the numbers are known"; step.pin = b; }
-    step.action = { type: "click", x: step.pin.x, y: step.pin.y, button: step.badge.button, count: step.badge.count, label: step.pin.name };
+    const { badge } = step;
+    if (!BADGE_TYPES.includes(badge.type)) return "Unknown number command";
+    function find(n, old) {
+      if (!old) return badges.find((b) => b.n === n);
+      const distance = (b) => Math.hypot(b.x - old.x, b.y - old.y);
+      return badges.filter((b) => b.name === old.name && b.role === old.role).sort((a, b) => distance(a) - distance(b))[0];
+    }
+    const start = find(badge.n, step.pin);
+    const end = badge.n2 && find(badge.n2, step.pin2);
+    if (!start || (badge.n2 && !end)) {
+      if (!look) return "Take a picture of the screen first, so the numbers are known";
+      return step.pin ? "The control for this step is not on the screen any more" : `There is no number ${!start ? badge.n : badge.n2} on the screen`;
+    }
+    step.pin = start; step.pin2 = end;
+    const { x, y } = start;
+    if (end) step.action = { type: "drag", x, y, x2: end.x, y2: end.y };
+    else if (badge.type === "move_badge") step.action = { type: "move", x, y };
+    else step.action = { type: "click", x, y, button: badge.button, count: badge.count, label: start.name };
     return "";
   }
   /** What a step really goes to: this window in this place, and this control in this place. */
@@ -150,19 +201,20 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
     const ctx = contextOf(step); const d = new SafetyGate({ mode }).decide(step.action, ctx);
     const why = miss || d.blocked || (look && !ctx.window && d.decision !== "run" && step.action.type !== "open_url" ? noWindow(step.action) : "");
     Object.assign(step, { risk: d.risk, lock: d.lock, reasons: d.reasons, codes: d.codes, window: ctx.window ? { title: ctx.window.title, process: ctx.window.process, hwnd: ctx.window.hwnd, rect: ctx.window.rect } : null, error: why || null });
+    step.hint = ctx.hint;
     step.target = step.action.type === "open_url" ? "" : targetOf(ctx);
     step.sig = crypto.createHash("sha256").update(JSON.stringify([formatAction(step.action), d.risk, d.codes, step.window?.hwnd, step.window?.title, step.target, why])).digest("hex").slice(0, 16);
     if (why) step.state = "blocked";
     else if (mode !== "approve_each") step.state = "preview";
     else if (step.state !== "approved" || d.lock || step.approvedTarget !== step.target) { step.state = "pending"; step.batch = false; } // riskier now, or another window, control or place: ask again
   }
-  const noWindow = (a) => (a.type === "focus" ? "No open window has this title" : a.type === "drag" ? "A drag must start and end in the same window" : "There is no window to control at this place");
+  const noWindow = (a) => (a.type === "focus" ? "No open window has this title" : a.type === "stroke" ? "The whole stroke must stay in one window" : a.type === "drag" ? "A drag must start and end in the same window" : "There is no window to control at this place");
   const reclassify = () => { for (const s of plan?.steps || []) classify(s); };
   const current = () => plan?.steps.find((s) => OPEN.includes(s.state)) || null;
 
   // ==== Plans ====
   function closePlan(state, why) { for (const s of plan?.steps || []) if (OPEN.includes(s.state)) { s.state = state; s.error ||= why || null; } clearTimer(timer); timer = null; }
-  const newStep = (a, { line = "", error = null } = {}) => ({ id: crypto.randomUUID(), action: a, badge: a.type === "click_badge" ? a : null, pin: null, broken: error, state: "pending", batch: false, line: line || formatAction(a), at: 0 });
+  const newStep = (a, { line = "", error = null } = {}) => ({ id: crypto.randomUUID(), action: a, badge: BADGE_TYPES.includes(a.type) ? a : null, pin: null, pin2: null, broken: error, state: "pending", batch: false, line: line || formatAction(a), at: 0 });
   /** One command -> its steps: a text with Enter or Tab inside becomes several, a broken line one that says why. */
   function stepsOf(it) {
     if (it.error || !it.action) return [newStep({ type: "done", summary: "" }, it)];
@@ -170,9 +222,10 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
     return parts.map((a) => newStep(a, { line: parts.length === 1 ? it.line : "" }));
   }
   const PLAN_FROM = Object.freeze({ instant: "a direct command", typed: "typed steps", ai: "the AI", workflow: "a workflow" });
-  function newPlan(items, { source, title, by = null }) {
+  function newPlan(items, { source, title, by = null, queued = false }) {
+    lastResult = null;
     closePlan("cancelled", "Replaced by a newer request");
-    plan = { id: crypto.randomUUID(), title: text(title, 200), source, by, at: now(), question: null, summary: null, steps: items.flatMap(stepsOf) };
+    plan = { id: crypto.randomUUID(), queued, title: text(title, 200), source, by, at: now(), question: null, summary: null, steps: items.flatMap(stepsOf) };
     reclassify(); const n = plan.steps.length; note("plan", `New plan from ${PLAN_FROM[source] || "a request"}, ${n} step${n === 1 ? "" : "s"}`, { steps: n }); advance(); changed(); return plan; // the words of the request stay out of the log
   }
   /** Steps that only look, wait or talk need nobody. In Dry-Run nothing runs, not even those. */
@@ -208,11 +261,15 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
       s.state = "done"; stale = true; note("done", `Opened ${v.host}`); advance(); changed(); return { step: view(s), opened: true };
     }
     const { label: _l, ...action } = a;
-    const t = ticket("action", { stepId: s.id, action, captureId: look.captureId, width: look.width, height: look.height, hwnd: s.window.hwnd, rect: s.window.rect, confirmed: !s.batch, sensitive: s.lock });
+    const { element, endElement } = contextOf(s);
+    s.role = element?.role;
+    const targets = a.type === "drag" ? [element, endElement] : ["click", "stroke"].includes(a.type) ? [element] : [];
+    const expect = targets.map((e) => e ? { name: e.name, role: e.role, rect: e.rect } : null);
+    const t = ticket("action", { stepId: s.id, action, expect, captureId: look.captureId, width: look.width, height: look.height, hwnd: s.window.hwnd, rect: s.window.rect, confirmed: !s.batch, sensitive: s.lock });
     note("run", label(a), { risk: s.risk }); changed(); return { step: view(s), ticket: t };
   }
   /** A step whose answer never came does not block the page for ever. */
-  function expire() { const r = current(); if (r?.state === "running" && !timer && now() - r.at > RESULT_TIMEOUT_MS) { r.state = "failed"; r.error = "The app window did not answer"; closePlan("cancelled", "An earlier step did not work"); note("failed", r.error); } }
+  function expire() { const r = current(); if (r?.state === "running" && !timer && now() - r.at > RESULT_TIMEOUT_MS + (r.action.type === "type" ? 40 * r.action.text.length : 0)) { r.state = "failed"; r.error = "The app window did not answer"; closePlan("cancelled", "An earlier step did not work"); note("failed", r.error); } }
   function due(s) {
     expire();
     if (current() !== s) throw err(409, "Another step comes first", "not_next");
@@ -221,14 +278,16 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
 
   // ==== Emergency stop ====
   function emergencyStop(reason = "user") {
+    waiting = []; lastResult = null;
     epoch++; planning?.abort.abort(); planning = null; closePlan("cancelled", "Stopped"); mode = DEFAULT_MODE; ears.clear();
     if (!stopped) { stopped = { at: now(), reason: ["user", "esc", "takeover", "voice", "end_now", "shutdown"].includes(reason) ? reason : "user" }; note("stop", { user: "Stopped by you", esc: "Stopped with Esc twice", takeover: "Stopped: you used the mouse or keyboard", voice: "Stopped by voice", end_now: "Stopped with End Now", shutdown: "Stopped: the app is closing" }[stopped.reason]); }
     changed(); return { ok: true, stopped };
   }
 
   // ==== View ====
-  const view = (s) => ({ id: s.id, line: s.broken ? s.line : s.badge && !s.pin ? formatAction(s.badge) : formatAction(s.action) || s.line, type: s.action.type, label: s.action.label || null, badge: s.badge?.n ?? null, state: s.state, risk: s.risk, lock: s.lock, reasons: s.reasons || [], codes: s.codes || [], window: s.window ? { title: s.window.title, process: s.window.process } : null, at: s.action.x === undefined ? null : { x: s.action.x, y: s.action.y, x2: s.action.x2, y2: s.action.y2 }, error: s.error || null, sig: s.sig });
+  const view = (s) => ({ id: s.id, content: s.action.text ?? s.action.url ?? null, points: s.action.points?.map((p) => [...p]), effect: s.effect || null, hint: s.hint || null, line: s.broken ? s.line : s.badge && !s.pin ? formatAction(s.badge) : formatAction(s.action) || s.line, type: s.action.type, label: s.action.label || null, badge: s.badge?.n ?? null, state: s.state, risk: s.risk, lock: s.lock, reasons: s.reasons || [], codes: s.codes || [], window: s.window ? { title: s.window.title, process: s.window.process } : null, at: s.action.x === undefined ? null : { x: s.action.x, y: s.action.y, x2: s.action.x2, y2: s.action.y2 }, error: s.error || null, sig: s.sig });
   const snapshot = () => (expire(), {
+    queue: waiting.map((item) => ({ ...item })),
     mode, stopped, executor: Boolean(key), speakBack: saved.speakBack, showNumbers: saved.showNumbers, planning: planning ? { text: planning.text, steps: planning.steps } : null, lookNeeded: stale || !look,
     plan: plan && { id: plan.id, title: plan.title, source: plan.source, by: plan.by, question: plan.question, summary: plan.summary, steps: plan.steps.map(view), currentId: current()?.id || null },
     look: look && { captureId: look.captureId, width: look.width, height: look.height, at: look.at, window: targetWindow() && { title: targetWindow().title, process: targetWindow().process, elevated: targetWindow().elevated }, elements: look.elements.length, elementsOk: look.elementsOk, redacted: look.redacted }, zoom,
@@ -243,7 +302,7 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
       if (b.mode !== undefined) {
         if (!MODES.includes(b.mode)) throw err(400, `mode must be one of: ${MODES.join(", ")}`);
         if (b.mode === "approve_each") { if (stopped) throw err(409, "Royal-Sky is stopped. Click Resume first.", "stopped"); if (!key) throw err(409, "Only the Royal-Swarm desktop window can control other programs.", "no_shell"); }
-        if (b.mode !== mode) { epoch++; if (plan?.steps.some((s) => s.state === "running")) closePlan("cancelled", "The mode was changed"); mode = b.mode; for (const s of plan?.steps || []) if (s.state === "approved") { s.state = "pending"; s.batch = false; } reclassify(); note("mode", mode === "dry_run" ? "Dry-Run is on" : "Approve Each is on"); advance(); }
+        if (b.mode !== mode) { waiting = []; lastResult = null; epoch++; if (plan?.steps.some((s) => s.state === "running")) closePlan("cancelled", "The mode was changed"); mode = b.mode; for (const s of plan?.steps || []) if (s.state === "approved") { s.state = "pending"; s.batch = false; } reclassify(); note("mode", mode === "dry_run" ? "Dry-Run is on" : "Approve Each is on"); advance(); }
       }
       if (b.zoom !== undefined) { if (b.zoom !== null) throw err(400, "zoom can only be ended here"); zoom = null; }
       for (const k of ["speakBack", "showNumbers"]) if (b[k] !== undefined) { if (typeof b[k] !== "boolean") throw err(400, `${k} must be true or false`); saved = { ...saved, [k]: b[k] }; persist(); }
@@ -252,11 +311,48 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
     /** `full`: a new picture came with it. Without one only windows and controls are looked at again, the shown picture stays. */
     observe(raw) {
       const next = cleanObservation(raw, now()); const d = computeUiaDelta(look?.targetHwnd === next.targetHwnd ? look.elements : null, next.elements); if (look?.targetHwnd !== next.targetHwnd) zoom = null; look = next; stale = false;
+      if (lastResult) {
+        const { step, role } = lastResult;
+        lastResult = null;
+        const uncertain = !Number.isInteger(raw.changedPx) || raw.changedPx < 0 ||
+          (step.action.type === "click" && ["Edit", "ComboBox", "Document"].includes(role));
+        step.effect = uncertain ? "unknown" : raw.changedPx || d.added || d.changed || d.removed ? "changed" : "no_change";
+        if (step.effect === "no_change" && ["click", "drag", "stroke", "type"].includes(step.action.type)) {
+          for (const other of plan.steps) if (other.state === "approved") {
+            other.state = "pending"; other.batch = false;
+          }
+        }
+      }
       badges = indexBadges(next.elements, next); delta = { full: d.full, added: d.added, changed: d.changed, removed: d.removed, lines: d.lines }; reclassify(); advance(); changed(); return snapshot();
     },
     /** The screen could not be looked at. The last look is of another moment, maybe of another program: it is forgotten. */
-    forgetLook() { look = null; badges = []; delta = null; zoom = null; stale = true; reclassify(); changed(); return snapshot(); },
-    async command({ text: raw, source = "text", coords } = {}) {
+    forgetLook() { lastResult = null; look = null; badges = []; delta = null; zoom = null; stale = true; reclassify(); changed(); return snapshot(); },
+    queueRemove({ id } = {}) {
+      const i = waiting.findIndex((entry) => entry.id === id);
+      if (i < 0) throw err(404, "This request is no longer waiting", "gone");
+      waiting.splice(i, 1); changed(); return snapshot();
+    },
+    queueClear() { waiting = []; changed(); return snapshot(); },
+    async queueNext({ auto = false } = {}) {
+      expire();
+      if (!waiting.length) throw err(409, "No requests are waiting", "empty");
+      if (!fresh()) throw err(409, "Look at the screen again first", "look_first");
+      if (promoting || planning || plan?.steps.some((s) => ["running", "approved"].includes(s.state))) throw err(409, "Finish the current step first", "busy");
+      if (auto && (mode !== "approve_each" || !plan?.steps.length || plan.question || !plan.steps.every((s) => s.state === "done"))) {
+        throw err(409, "Finish the current plan first", "unfinished");
+      }
+      const list = waiting;
+      const entry = list.shift();
+      const { text, coords } = entry;
+      promoting = list;
+      try { return await this.command({ text, source: "queue", coords }); }
+      catch (e) {
+        // A refusal leaves the request at the front, unless the list was cleared while planning.
+        if (list === waiting) waiting.unshift(entry);
+        throw e;
+      } finally { promoting = null; changed(); }
+    },
+    async command({ text: raw, source = "text", coords, queue = false } = {}) {
       const t = String(raw ?? "").trim(); if (!t || t.length > 4000) throw err(400, "Say or type what to do");
       const link = linkRequest(t); const unsafe = link && !validateOpenUrl(link.url).ok; // refused here, whatever else the sentence asks for: no AI ever plans around it
       const hit = unsafe ? { kind: "action", action: { type: "open_url", url: link.url } } : instantMatch(t); const answer = (kind, spoken, extra = {}) => ({ kind, spoken: say(spoken) || "", ...extra, state: snapshot() });
@@ -269,23 +365,38 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
         else if (hit.control === "dry_run") return answer("control", "Dry run stays on. Please click Approve Each", { control: "dry_run", on: true }); // a voice from a video could say it too
         return answer("control", hit.spoken, { control: hit.control, on: hit.on });
       }
+      if (queue === true) {
+        if (waiting.length + (promoting === waiting ? 1 : 0) >= 5) throw err(409, "Five requests are already waiting", "queue_full");
+        waiting.push({ id: crypto.randomUUID(), text: t, coords: coordsOpts(coords).coords });
+        changed(); return { kind: "queued", position: waiting.length, state: snapshot() };
+      }
+      const queued = source === "queue";
       planning?.abort.abort(); planning = null;
-      if (hit) { newPlan([{ action: hit.action }], { source: "instant", title: t }); if (unsafe) return answer("instant", plan.steps[0].error); return answer("instant", mode === "dry_run" ? `Dry run: ${hit.spoken}` : hit.spoken); }
+      if (hit) { newPlan([{ action: hit.action }], { queued, source: "instant", title: t }); if (unsafe) return answer("instant", plan.steps[0].error); return answer("instant", mode === "dry_run" ? `Dry run: ${hit.spoken}` : hit.spoken); }
       const typed = parseText(t, coordsOpts(coords)); const good = typed.filter((r) => r.ok);
-      if (good.length && good.length === typed.length) { newPlan(good.map((r) => ({ action: r.action, line: r.line })), { source: "typed", title: typed.length > 1 ? `${typed.length} typed steps` : label(good[0].action) }); return answer("typed", mode === "dry_run" ? "Dry run. Here are the steps" : "Please check the steps"); }
+      if (good.length && good.length === typed.length) { newPlan(good.map((r) => ({ action: r.action, line: r.line })), { queued, source: "typed", title: typed.length > 1 ? `${typed.length} typed steps` : label(good[0].action) }); return answer("typed", mode === "dry_run" ? "Dry run. Here are the steps" : "Please check the steps"); }
       if (good.length && typed.length > 1 && t.includes("\n")) { const b = typed.find((r) => !r.ok); throw err(400, `"${b.line.slice(0, 60)}": ${b.error.message}`); }
+      const invalidPoint = typed.find((r) => r.error && (r.error.message.startsWith('"point":') || /^stroke\b[\d\s.,()+-]*$/i.test(r.line)));
+      if (invalidPoint) throw err(400, invalidPoint.error.message, "invalid_args");
+      const local = fresh() && look.elementsOk !== false && matchTarget(t, badges, look.elements);
+      if (local?.control === "point") return answer("control", "Marked in the picture", { control: "point", at: local.at });
+      if (local) {
+        newPlan([{ action: local.action }], { queued, source: "instant", title: t });
+        return answer("instant", plan.question || "Please check the step");
+      }
       if (!planTask) throw err(503, "Free-form tasks need a signed-in AI. Direct commands still work.");
       const mine = { abort: new AbortController(), text: text(t, 200), steps: 0 }; planning = mine; changed();
       try {
-        const r = await planTask({ request: t, window: stale ? null : targetWindow(), badges: stale ? [] : badges, coordsOpts: coordsOpts("pixels"), signal: mine.abort.signal, onStep: (n) => { if (planning === mine) { mine.steps = n; changed(); } } });
+        const r = await planTask({ request: t, window: fresh() ? targetWindow() : null, badges: fresh() ? badges : [], coordsOpts: coordsOpts("pixels"), signal: mine.abort.signal, onStep: (n) => { if (planning === mine) { mine.steps = n; changed(); } } });
         if (planning !== mine) throw err(409, "Stopped.", "stopped");
-        planning = null; newPlan(r.steps, { source: "ai", title: t, by: r.by }); return answer("plan", plan.question || (mode === "dry_run" ? "Dry run. Here is the plan" : "Here is the plan. Please check it"));
+        planning = null; newPlan(r.steps, { queued, source: "ai", title: t, by: r.by }); return answer("plan", plan.question || (mode === "dry_run" ? "Dry run. Here is the plan" : "Here is the plan. Please check it"));
       } finally { if (planning === mine) { planning = null; changed(); } }
     },
     /** `sig` is what the card showed. When a new look changed the risk or the place, the user has to see that first. */
     async approve({ stepId, sig, rest = false } = {}) {
       mustRun(); const s = stepOf(stepId); due(s); if (s.state !== "pending") throw err(409, s.error || "This step cannot be approved", "not_pending");
       if (sig !== s.sig) throw err(409, "The screen changed. Please check this step again.", "changed");
+      if (rest === true && s.lock) throw err(409, "A risky step is approved on its own", "alone");
       s.batch = false; if (rest === true) for (const x of plan.steps) if (x !== s && x.state === "pending" && !x.lock && ["low", "medium"].includes(x.risk)) { x.state = "approved"; x.batch = true; x.approvedTarget = x.target; }
       note("approved", label(s.action), { risk: s.risk }); return issue(s);
     },
@@ -300,13 +411,13 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
     result({ stepId, ok, error, code } = {}) {
       const s = stepOf(stepId); if (s.state !== "running") return snapshot(); // stopped or answered meanwhile
       if (typeof ok !== "boolean") throw err(400, "ok must be true or false"); stale = true;
-      if (ok) { s.state = "done"; note("done", label(s.action)); if (!current()) plan.summary ||= "Done"; else advance(); }
+      if (ok) { lastResult = { step: s, role: s.role }; s.state = "done"; note("done", label(s.action)); if (!current()) plan.summary ||= "Done"; else advance(); }
       else { s.state = "failed"; s.error = text(error, 300) || "This step did not work"; closePlan("cancelled", "An earlier step did not work"); note("failed", s.error, { code: text(code, 40) }); }
       changed(); return snapshot();
     },
     /** Ends the stop, always in Dry-Run. The shell needs the ticket to clear its own flag, and gets one even when only the
      * shell was stopped: otherwise the two halves could never agree again. */
-    resume() { if (stopped || mode !== DEFAULT_MODE) { epoch++; closePlan("cancelled", "Stopped"); note("resume", "Ready again, in Dry-Run"); } stopped = null; mode = DEFAULT_MODE; stale = true; reclassify(); changed(); return { state: snapshot(), ticket: key ? ticket("resume", {}) : null }; },
+    resume() { waiting = []; lastResult = null; planning?.abort.abort(); planning = null; if (stopped || mode !== DEFAULT_MODE) { epoch++; closePlan("cancelled", "Stopped"); note("resume", "Ready again, in Dry-Run"); } stopped = null; mode = DEFAULT_MODE; stale = true; reclassify(); changed(); return { state: snapshot(), ticket: key ? ticket("resume", {}) : null }; },
     workflows: {
       save({ id, name, steps } = {}) {
         const n = text(name, 80); if (!n) throw err(400, "Please give the workflow a name"); const c = compileWorkflow(steps); const was = id ? findWf(id) : null;
@@ -315,7 +426,7 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
         const w = { id: was?.id || crypto.randomUUID(), name: n, ...c, createdAt: was?.createdAt || now() }; saved = { ...saved, workflows: was ? saved.workflows.map((x) => (x === was ? w : x)) : [...saved.workflows, w] }; persist(); changed(); return { workflow: w };
       },
       remove(id) { const w = findWf(id); saved = { ...saved, workflows: saved.workflows.filter((x) => x !== w) }; persist(); changed(); return { removed: w.id }; },
-      preview({ id, values } = {}) { const gate = new SafetyGate(); return { steps: bindWorkflow(findWf(id), values, coordsOpts()).flatMap(splitTyped).map((a) => { const s = { action: a, badge: a.type === "click_badge" ? a : null, pin: null }; const miss = s.badge ? pin(s) : ""; const d = gate.decide(s.action, contextOf(s)); return { line: formatAction(a), risk: d.risk, lock: d.lock, reasons: d.reasons, error: miss || d.blocked || null }; }) }; },
+      preview({ id, values } = {}) { const gate = new SafetyGate(); return { steps: bindWorkflow(findWf(id), values, coordsOpts()).flatMap(splitTyped).map((a) => { const s = { action: a, badge: BADGE_TYPES.includes(a.type) ? a : null, pin: null, pin2: null }; const miss = s.badge ? pin(s) : ""; const d = gate.decide(s.action, contextOf(s)); return { line: formatAction(a), risk: d.risk, lock: d.lock, reasons: d.reasons, error: miss || d.blocked || null }; }) }; },
       run({ id, values } = {}) { if (stopped) throw err(409, "Royal-Sky is stopped. Click Resume first.", "stopped"); const w = findWf(id); const actions = bindWorkflow(w, values, coordsOpts()); planning?.abort.abort(); planning = null; newPlan(actions.map((action) => ({ action })), { source: "workflow", title: w.name }); return { state: snapshot() }; },
     },
     /** For voice.mjs: every sentence the app speaks, so it is never heard as a command. */

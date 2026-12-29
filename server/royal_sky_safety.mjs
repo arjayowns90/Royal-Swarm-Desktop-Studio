@@ -12,7 +12,7 @@ export const MODES = Object.freeze(["dry_run", "approve_each"]);
 export const DEFAULT_MODE = "dry_run";
 /** Actions that only look, wait or talk. They never reach the mouse or keyboard. */
 export const SAFE_ACTIONS = Object.freeze(["wait", "zoom", "show_numbers", "done", "ask"]);
-export const INPUT_ACTIONS = Object.freeze(["click", "click_badge", "move", "drag", "scroll", "type", "press", "focus", "open_url"]);
+export const INPUT_ACTIONS = Object.freeze(["click", "click_badge", "move", "move_badge", "drag", "drag_badge", "stroke", "scroll", "type", "press", "focus", "open_url"]);
 
 // ==== Windows and words that need a person ====
 /** Programs people use every day. An action in any other program is always asked one by one. */
@@ -106,14 +106,19 @@ export function classifyAction(action, ctx = {}) {
     if (ctx.window?.own) blocked = "Royal-Sky never clicks or types into Royal-Swarm itself";
     found.push(...windowRisks(ctx.window));
   }
-  if (type === "move" || type === "scroll") add("low", "pointer", type === "move" ? "Moves the mouse" : "Scrolls");
+  if (type === "stroke") {
+    add("high", "stroke", "Draws a path while holding the mouse button down");
+    if (ctx.password || ctx.element?.password) { blocked = "A stroke cannot cross a password field"; add("critical", "password_field", blocked); }
+  }
+  if (type === "move" || type === "move_badge" || type === "scroll") add("low", "pointer", type !== "scroll" ? "Moves the mouse" : "Scrolls");
   if (type === "focus") add("low", "focus", "Brings a window to the front");
-  if (type === "click" || type === "click_badge" || type === "drag") {
-    add("medium", "click", type === "drag" ? "Drags something with the mouse" : "Clicks");
+  if (type === "click" || type === "click_badge" || type === "drag" || type === "drag_badge") {
+    add("medium", "click", type.startsWith("drag") ? "Drags something with the mouse" : "Clicks");
     if (ctx.element?.password || ctx.endElement?.password) { blocked ||= "Password fields are never clicked"; add("critical", "password_field", "This is a password field"); }
     if (ctx.window?.desktop) add("high", "desktop", "This is the Windows desktop or the taskbar. A click there can start or switch any program");
-    if (!ctx.element) add("high", "unknown_control", "It is not known what is at this place");
-    if (ctx.element && FINAL_RE.test(ctx.element.name)) add("high", "final", `"${ctx.element.name.slice(0, 60)}" may not be undoable`);
+    const page = type.startsWith("click") && ctx.element?.role === "Document" && !["notepad", "wordpad", "winword", "onenote"].includes(appOf(ctx.window));
+    if (!ctx.element || page) add("high", "unknown_control", "It is not known what is at this place");
+    if (ctx.element && FINAL_RE.test(ctx.element.riskName ?? ctx.element.name)) add("high", "final", `"${ctx.element.name.slice(0, 60)}" may not be undoable`);
   }
   if (type === "type") {
     add("medium", "typing", "Types text");

@@ -11,6 +11,7 @@ export function createRoyalSkyRoutes({ sky, readBody, send, authOn = undefined }
   const input = async (req, limit = 64 * 1024) => { const v = await readBody(req, limit); if (!v || typeof v !== "object" || Array.isArray(v)) throw err(400, "a JSON object is required"); return v; };
   const POST = {
     "settings": (b) => sky.settings(b), "observe": (b) => sky.observe(b), "forget-look": () => sky.forgetLook(), "command": (b) => sky.command(b),
+    "queue/next": (b) => sky.queueNext(b), "queue/remove": (b) => sky.queueRemove(b), "queue/clear": () => sky.queueClear(),
     "approve": (b) => sky.approve(b), "next": () => sky.next(), "reject": (b) => sky.reject(b), "edit": (b) => sky.edit(b), "result": (b) => sky.result(b),
     "stop": (b) => sky.emergencyStop(b.reason), "resume": () => sky.resume(),
     "workflows": (b) => sky.workflows.save(b), "workflows/preview": (b) => sky.workflows.preview(b), "workflows/run": (b) => sky.workflows.run(b),

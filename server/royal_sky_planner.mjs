@@ -11,6 +11,9 @@ import { pickForTask, seatsWithoutReadOnly } from "./router.mjs";
 import { NO_EFFORT } from "./runners.mjs";
 
 export const PLAN_TIMEOUT_MS = 60_000;
+export function isLongRequest(request) {
+  return request.length > 160 || /[\r\n]|\b(?:then|after\s+that)\b/i.test(request);
+}
 export const MAX_PLAN_STEPS = 20;
 const err = (status, message) => Object.assign(new Error(message), { status });
 const clean = (s, max) => String(s ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max);
@@ -22,6 +25,7 @@ export function buildPlanPrompt({ request, window = null, badges = [], tag = `sc
   return [
     "You turn one request into commands for a Windows desktop helper. Answer with commands only, one per line, no other text.",
     "Commands:",
+    "hover #N | drag #A to #B",
     "click #N | double_click #N | right_click #N   (N is a number from the list below)",
     'type "text" | press key or ctrl+key | scroll up|down|left|right STEPS | focus "part of a window title"',
     'open_url LINK (starts with https) | wait MILLISECONDS | ask "one short question" | done "one short sentence"',
@@ -40,14 +44,15 @@ export function buildPlanPrompt({ request, window = null, badges = [], tag = `sc
 export function readPlan(text, opts) {
   const p = new LineParser(opts); const out = [];
   for (const r of [...p.feed(String(text ?? "")), ...p.end()]) {
-    if (r.ok) { out.push({ line: r.line, action: r.action }); if (r.action.type === "done" || r.action.type === "ask") break; } else if (r.error.code !== "unknown_command") out.push({ line: r.line, error: r.error.message });
+    if (r.ok && r.action.type === "stroke") out.push({ line: r.line, error: "Only a typed step or a workflow can draw a stroke." });
+    else if (r.ok) { out.push({ line: r.line, action: r.action }); if (r.action.type === "done" || r.action.type === "ask") break; } else if (r.error.code !== "unknown_command") out.push({ line: r.line, error: r.error.message });
     if (out.length >= MAX_PLAN_STEPS) break;
   }
   return out;
 }
 
 /** Runs one plan. `onStep(count)` reports how many commands have arrived. Rejects with { status, message }. */
-export async function planTask({ request, window, badges, coordsOpts, getRouterState, runners, checkHardware = async () => ({ ok: true }), signal = null, timeoutMs = PLAN_TIMEOUT_MS, onStep = () => {} }) {
+export async function planTask({ request, window, badges, coordsOpts, getRouterState, runners, checkHardware = async () => ({ ok: true }), signal = null, timeoutMs = isLongRequest(request) ? 90_000 : PLAN_TIMEOUT_MS, onStep = () => {} }) {
   const state = await getRouterState(); const proto = state?.protocol || "normal";
   if (proto === "end_now" || proto === "wind_down") throw err(409, `Free-form tasks are paused under ${proto === "end_now" ? "End Now" : "Wind Down"}. Direct commands still work.`);
   const none = seatsWithoutReadOnly(state); // the planner only reads
@@ -66,7 +71,7 @@ export async function planTask({ request, window, badges, coordsOpts, getRouterS
   const live = new LineParser(coordsOpts); let count = 0;
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-sky-")); const cleanUp = () => { try { fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* the CLI still holds it: Windows clears Temp */ } };
   let run; try { run = runners.startRun({
-    provider: pick.provider, prompt: buildPlanPrompt({ request, window, badges }), cwd, effort: pick.provider.effort === NO_EFFORT ? NO_EFFORT : "low", readOnly: true,
+    provider: pick.provider, prompt: buildPlanPrompt({ request, window, badges }), cwd, effort: pick.provider.effort === NO_EFFORT ? NO_EFFORT : isLongRequest(request) ? "medium" : "low", readOnly: true,
     onEvent: (ev) => { if (ev?.type !== "text") return; const n = live.feed(ev.text).filter((r) => r.ok).length; if (n) onStep(count += n); },
   }); } catch (e) { cleanUp(); throw err(e?.status || 502, "The AI could not be started. Nothing was done."); }
   let why = ""; let release; const gone = new Promise((r) => { release = r; });

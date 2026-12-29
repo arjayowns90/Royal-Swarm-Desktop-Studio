@@ -40,13 +40,17 @@ export async function run(ctx) {
   need(RULE.window, /sky-reticle/.test(page) && /sky-num/.test(page), `${PAGE}: the page draws the reticle and the numbers`);
   const css = stripJsComments(ctx.text(CSS) || ""); const skyCss = css.split("}").filter((r) => /\.sky\b|\.sky-/.test(r)).join("}");
   need(RULE.window, skyCss.length > 500 && !/backdrop-filter|will-change/.test(skyCss), `${CSS}: the cockpit uses no backdrop-filter and no will-change`);
-  for (const t of ["SelfHidden", "Guard", "HookThread", "Hook", "Driving"]) need(RULE.window, new RegExp(`impl Drop for ${t}\\b`).test(win), `${WIN}: ${t} gives back what it took when it is dropped`);
+  for (const t of ["SelfHidden", "Guard", "HookThread", "Hook", "Driving", "Held"]) need(RULE.window, new RegExp(`impl Drop for ${t}\\b`).test(win), `${WIN}: ${t} gives back what it took when it is dropped`);
+  const heldDrop = blockAfter(win, win.indexOf("impl Drop for Held"));
+  need(RULE.window, /fn drop\(&mut self\)\s*\{\s*let _ = self\.let_go\(None\);/.test(heldDrop), `${WIN}: dropping a held button releases it in place`);
   need(RULE.window, /WDA_EXCLUDEFROMCAPTURE/.test(body(RULE.window, WIN, "fn new(windows: &[Win], screen: &Rect)")) && inOrder(body(RULE.window, WIN, "fn grab("), "let hidden = SelfHidden::new(", "hidden.exposed"), `${WIN}: our own window is left out of every picture`);
 
   need(RULE.window, count(win, /\bWH_MOUSE_LL\b/g) === 1 && inOrder(body(RULE.window, WIN, "pub fn execute("), "Driving::start()", "let _mouse = HookThread::start(WH_MOUSE_LL"), `${WIN}: the mouse is hooked only while a step runs, so no game ever has our hook in its mouse`);
   need(RULE.window, /ready\.send\(Some\(GetCurrentThreadId\(\)\)\)\.is_err\(\) \{\s*return;/.test(body(RULE.window, WIN, "pub fn hook_loop(")) && /Instant::now\(\) >= end \{\s*return;/.test(win.slice(win.indexOf("impl Drop for HookThread"))) && !/\.lock\(\)/.test(body(RULE.window, PURE, "pub(crate) fn shutdown(")), `${WIN}: a hook nobody waits for ends itself, and closing the app never waits without a limit`);
 
   // ---- SKY-02: black first, then the picture; what could not be checked is black as a whole
+  const list = body(RULE.black, WIN, "fn list_windows(");
+  need(RULE.black, /os\(unsafe \{ EnumWindows\([^\n]+\)\?;/.test(list) && /if windows\.is_empty\(\)\s*\{\s*return fail\("windows",/.test(list), `${WIN}: Windows must return a complete, nonempty window list before capture`);
   const capture = body(RULE.black, WIN, "pub fn capture(");
   need(RULE.black, inOrder(capture, "see(windows", "grab(monitor", "see(list_windows()", "same_layout(", "blackouts(&after", "own_window", "blackouts(&before", ".chain(own)", "frame.blackout(", "frame.to_rgb(", "encode_png(", "run.is_current()", "KeptFrame {"), `${WIN}: capture() must look, take the picture, look again, black out (also our own window when it could not be left out), and only then encode or keep it, and only when no stop came`);
   need(RULE.black, count(win, /\bencode_png\(/g) === 1 && count(win, /\.to_rgb\(/g) === 1 && count(pure, /\bencode_png\(/g) === 1 && count(win, /\bKeptFrame \{/g) === 1, `${WIN}: exactly one place turns pixels into a picture or keeps them`);
@@ -55,7 +59,9 @@ export async function run(ctx) {
   need(RULE.black, body(RULE.black, WIN, "fn scan_window_with(").includes("password_placed(") && /through && is_unseen\(hwnd\)/.test(body(RULE.black, WIN, "fn list_windows(")) && /WS_EX_LAYERED[\s\S]*WS_EX_TRANSPARENT[\s\S]*!shaped/.test(body(RULE.black, WIN, "pub fn covers_fully(")), `${WIN}: a password field without a place blackens its window, click-through layers are checked too, and only a plain window hides what is behind it`);
   need(RULE.black, /copy_from_slice\(&\[0, 0, 0, 255\]\)/.test(body(RULE.black, PURE, "pub fn blackout(&mut self")), `${PURE}: blackout() writes #000000 into the pixels`);
   need(RULE.black, !/std::fs|File::create|\.save\(/.test(pure + win), `${PURE}: a picture of the screen is never written to disk`);
-  need(RULE.black, inOrder(body(RULE.black, WIN, "fn check_drift("), "now.blackout(", "blacked_out", "patch_matches("), `${WIN}: a place that is black in the picture is never clicked`);
+  const drift = body(RULE.black, WIN, "fn check_drift(");
+  need(RULE.black, inOrder(drift, "!screen.has(x, y)", 'return fail("off_screen"', "list_windows()", "now.blackout(", "blacked_out", "patch_matches(")
+    && drift.indexOf('"off_screen"') < drift.indexOf("list_windows()"), `${WIN}: refuse points outside the picture before scanning windows, and blacked out points before comparing pixels`);
   need(RULE.black, !/\bimage\b/.test(body(RULE.black, PLANNER, "export async function planTask(")) && !/data:image/.test(engine), `${PLANNER}: the picture never leaves the page: the AI gets names of controls only`);
 
   // ---- SKY-03: Dry-Run after every start and stop, sensitive steps one by one, one signed ticket per step
@@ -74,6 +80,18 @@ export async function run(ctx) {
   need(RULE.gate, inOrder(body(RULE.gate, WIN, "fn take(sky: &RoyalSky"), "check_drift(", "reach(", "hands_off_keys(", "cursor()", "check_drift(", "aim.check("), `${WIN}: the picture is compared a second time after the window came to the front, and then the mouse has to be still`);
   need(RULE.gate, inOrder(body(RULE.gate, WIN, "fn fire("), "self.check(points)?", "vec![move_to(", "extend_from_slice(then)", "send(self.run, &batch)?") && !/send(?:_always)?\((?:run, )?&\[mouse_input\(/.test(win), `${WIN}: a button or the wheel always goes out in one batch with the move to its place`);
   need(RULE.gate, inOrder(run_, "typed_text(text)?", "for chunk in chunks", "keyboard_ready(h, t, focus.now())?", "send(run, &batch)?"), `${WIN}: typing asks where the keyboard is before every batch`);
+  need(RULE.gate, inOrder(body(RULE.gate, WIN, "fn take(sky: &RoyalSky"), "reach(", "probe_targets(", "hands_off_keys("), `${WIN}: confirm controls after uncovering the target and before input`);
+  const stroke = run_.split("Action::Stroke { points } => {")[1]?.split("Action::")[0] || "";
+  const release = body(RULE.gate, WIN, "fn let_go(");
+  need(RULE.gate, release.includes("may_escape(") && release.indexOf("may_escape(") < release.indexOf("VK_ESCAPE"), `${WIN}: check whether Escape is safe before sending it`);
+  const scroll = run_.split("Action::Scroll { x, y, dx, dy } => {")[1]?.split("Action::")[0] || "";
+  need(RULE.gate, inOrder(scroll, "(abs(*x, *y), true)", "shown_parts(", 'return fail("covered"', "c.1 + c.h() / 2), false)", "take(&[at], look)"), `${WIN}: compare only explicit scroll points and otherwise use a visible centre`);
+  need(RULE.gate, count(win, /Held::start\(None\)/g) === 1 && stroke.includes("Held::start(None)"), `${WIN}: a stroke releases without Escape`);
+  need(RULE.gate, inOrder(body(RULE.gate, PLANNER, "export function readPlan("), 'r.action.type === "stroke"', "error:", "else if (r.ok)"), `${PLANNER}: a generated stroke must be blocked`);
+  const promote = body(RULE.gate, ENGINE, "async queueNext(");
+  need(RULE.gate, promote.includes("this.command(") && !/\b(?:approve|issue)\s*\(/.test(promote), `${ENGINE}: waiting requests go back through command without approval`);
+  need(RULE.gate, !/\b(?:SetCursorPos|SetPhysicalCursorPos|ClipCursor|mouse_event|keybd_event|PostMessageW|SendMessageW|SendMessageTimeoutW|SendNotifyMessageW)\b|\b(?:Invoke|SetValue|DoDefaultAction|Toggle|SetFocus)\s*\(/.test(win), `${WIN}: no other path may send input or change controls`);
+  need(RULE.gate, /if \(rest === true && s\.lock\) throw err\(409, [^\n]+, "alone"\)/.test(body(RULE.gate, ENGINE, "async approve(")), `${ENGINE}: a locked step cannot approve the rest`);
   const alive = body(RULE.gate, PURE, "fn check(self)"); need(RULE.gate, alive.includes("STOPPED.load(") && alive.includes("is_current()") && inOrder(body(RULE.gate, PURE, "fn cancel_running("), "LAST_STOP.store(", "STOP_GEN.fetch_add("), `${PURE}: a step belongs to the stop number it began with, so a Resume never brings it back`);
   need(RULE.gate, !/await (?:pause|shell)\(/.test(page) && /const held = async \(mine, p\)/.test(page), `${PAGE}: every wait of a job goes through held(), so a job that was ended does nothing more`);
   need(RULE.gate, inOrder(body(RULE.gate, ENGINE, "async function issue("), "const still =", "resolveOpenUrl(", "still();", "openUrl(v.url)", "still();"), `${ENGINE}: issue() asks after every wait whether its plan is still the open one`);

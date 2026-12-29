@@ -8,7 +8,7 @@ const STATE = Object.freeze({ pending: "Waiting for you", preview: "Dry-Run", ap
 const CHIPS = Object.freeze(["Scroll down", "Scroll up", "Show numbers", "Undo", "Next tab", "Zoom in", "Press enter", "Capture screen"]);
 const BLACKOUT = Object.freeze({ password_manager: "Password manager or sign-in window", password_field: "Password field", not_checked: "This window could not be checked for password fields", own_window: "The Royal-Swarm window itself" });
 /** An older picture is taken again before a command is planned on it. */
-const PICTURE_MAX_AGE_MS = 15_000;
+const PICTURE_MAX_AGE_MS = 6000;
 const ESC_MS = 400;
 /** How long the screen gets to settle after a step and after a link, and how often a running wait is looked at. */
 const SETTLE_MS = 450; const LINK_MS = 1200; const WAIT_POLL_MS = 250;
@@ -16,6 +16,11 @@ const SETTLE_MS = 450; const LINK_MS = 1200; const WAIT_POLL_MS = 250;
 export const STOP_RE = /^(?:stop|cancel|abort|halt|never ?mind|emergency stop)(?: (?:it|that|now|everything))?[.!]*$/i;
 /** Thrown inside a job that was ended by a stop, by Dry-Run or by a newer job. It is never shown. */
 const GONE = Symbol("ended");
+/** Make formatting marks visible before approval, including direction overrides and zero-width spaces. */
+export function visibleText(text) {
+  return text.replace(/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\p{Zl}\p{Zp}\p{Zs}]/gu,
+    (c) => c === " " ? c : "[U+" + c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0") + "]");
+}
 const pct = (v, of) => `${Math.round((v / of) * 1e4) / 100}%`;
 /** "AMD Radeon RX 6950 XT · DirectML / Vulkan / CPU" of the best real card. */
 export function gpuText(list) { const a = (list || []).find((x) => !x.software) || (list || [])[0]; return a ? `${a.name} · ${a.backend}` : ""; }
@@ -29,6 +34,7 @@ export function zoomStyle(z, { width, height }) {
 
 export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, shell = null, voice = null, now = () => Date.now(), pause = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   const base = "/api/royal-sky"; let S = null; let shown = false; let shot = null; let gpu = ""; let busy = ""; let editing = null; let heldKey = false; let guardOn = false; let escAt = 0; let seenStop = 0; let aim = null; let loadError = ""; let gen = 0;
+  let cardKey = ""; let shownAt = 0; let lastSend = null; let paused = false;
   const wf = { open: false, form: null, run: null }; const html = new Map(); let loading = null; let again = false;
   root.classList.add("sky");
   root.innerHTML = `<div class="sky-bar" data-sky="bar"></div><div class="sky-body"><div class="sky-main"><div data-sky="notice"></div><div data-sky="stage"></div><form class="sky-ask" data-sky-form><button type="button" class="sky-orb" data-sky-act="talk" aria-label="Talk" data-tip="Click, or hold Right Ctrl, and talk"><svg><use href="#i-mic"/></svg></button><textarea rows="1" maxlength="4000" data-sky-input aria-label="Command" placeholder="Say or type a command"></textarea><button type="submit" class="btn primary" data-sky-send>Go</button></form><div class="sky-chips">${CHIPS.map((c) => `<button type="button" class="pill-btn" data-sky-say="${esc(c)}">${esc(c)}</button>`).join("")}</div></div><div class="sky-side"><div data-sky="queue"></div><div data-sky="flows"></div><div data-sky="log"></div></div></div>`;
@@ -45,7 +51,8 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
   const act = (id, label, { cls = "", on = null, tip = "", off = false, data = "" } = {}) => `<button type="button" class="btn sm ${cls}" data-sky-act="${id}"${on === null ? "" : ` aria-pressed="${on}"`}${tip ? ` data-tip="${esc(tip)}"` : ""}${off ? " disabled" : ""}${data}>${label}</button>`;
   function barHtml() {
     const live = S.mode === "approve_each"; const can = Boolean(shell && S.executor);
-    return `<span class="sky-gpu" data-tip="The graphics card of this PC and what it can use"><i></i>${esc(gpu || (shell ? "Looking for the graphics card" : "Desktop app needed for screen control"))}</span>`
+    const status = S.stopped ? "Stopped" : S.planning ? "Planning" : busy === "look" ? "Looking" : busy ? "Working" : STATE[step()?.state] || (live ? "Ready" : "Dry-Run");
+    return `<span class="sky-pill" role="status">${status}</span><span class="sky-gpu" data-tip="The graphics card of this PC and what it can use"><i></i>${esc(gpu || (shell ? "Looking for the graphics card" : "Desktop app needed for screen control"))}</span>`
       + `<span class="sky-seg" role="group" aria-label="Mode"><button type="button" data-sky-act="mode-dry" aria-pressed="${!live}" data-tip="Shows every step. Nothing is clicked or typed">Dry-Run</button><button type="button" data-sky-act="mode-live" aria-pressed="${live}"${can && !S.stopped ? "" : " disabled"} data-tip="Asks you before every step">Approve Each</button></span>`
       + act("speak", "Speak Back", { cls: "sky-toggle", on: S.speakBack, tip: "Reads short confirmations aloud" }) + act("numbers", "Show Numbers", { cls: "sky-toggle", on: S.showNumbers, tip: "Puts a number on every button, so you can say: click number 4" })
       + `<span class="sky-gap"></span>${S.stopped ? act("resume", "Resume", { cls: "go" }) : ""}<button type="button" class="sky-stop" data-sky-act="stop" data-tip="Stops everything at once. Pressing Esc twice does the same"><svg><use href="#i-stop"/></svg>Emergency Stop<kbd>Esc x2</kbd></button>`;
@@ -63,8 +70,11 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
     if (!shot) return `${head}<div class="sky-stage empty"><span>${shell ? "No picture yet. A picture is only taken when you ask for one or send a command. It stays on this PC." : "The preview needs the desktop window."}</span></div>`;
     const size = { width: shot.width, height: shot.height }; const s = step(); const marks = [];
     for (const r of shot.redactions || []) marks.push(`<i class="sky-black" style="${markStyle(r.rect, size)}" data-tip="Blacked out: ${esc(BLACKOUT[r.reason] || "hidden")}"></i>`);
-    if (S.showNumbers) for (const b of S.badges) marks.push(`<button type="button" class="sky-num${s?.badge === b.n ? " on" : ""}" style="left:${pct(b.x, size.width)};top:${pct(b.y, size.height)}" data-sky-num="${b.n}" data-tip="${esc(`${b.role}: ${b.name}`)}">${b.n}</button>`);
-    const at = s?.at || aim; if (at) marks.push(`<i class="sky-reticle ${s?.lock ? "hot" : ""}" style="left:${pct(at.x, size.width)};top:${pct(at.y, size.height)}"></i>`);
+    if (S.showNumbers) for (const b of S.badges) marks.push(`<button type="button" class="sky-num${s?.badge === b.n ? " on" : ""}" style="left:${pct(b.x, size.width)};top:${pct(b.y, size.height)}" data-sky-num="${b.n}" aria-label="${esc(`${b.n} ${b.role} ${b.name}`)}" data-tip="${esc(`${b.role}: ${b.name}`)}">${b.n}</button>`);
+    const path = s?.points || (s?.at?.x2 != null ? [[s.at.x, s.at.y], [s.at.x2, s.at.y2]] : null);
+    if (path) marks.push(`<svg class="sky-path" viewBox="0 0 ${size.width} ${size.height}" preserveAspectRatio="none" aria-hidden="true"><polyline points="${path.map((p) => p.join(",")).join(" ")}" vector-effect="non-scaling-stroke"/></svg>`);
+    if (aim && (s?.at || path)) marks.push(`<i class="sky-reticle end" style="left:${pct(aim.x, size.width)};top:${pct(aim.y, size.height)}"></i>`);
+    const at = s?.at || (path && { x: path[0][0], y: path[0][1] }) || aim; if (at) marks.push(`<i class="sky-reticle ${s?.lock ? "hot" : ""}" style="left:${pct(at.x, size.width)};top:${pct(at.y, size.height)}"></i>`);
     if (s?.at?.x2 !== undefined && s?.at?.x2 !== null) marks.push(`<i class="sky-reticle end" style="left:${pct(s.at.x2, size.width)};top:${pct(s.at.y2, size.height)}"></i>`);
     const n = (shot.redactions || []).length; const unchecked = (shot.redactions || []).some((r) => r.reason === "not_checked");
     const facts = [`<span>${size.width} x ${size.height}</span>`, `<span class="${n ? "gold" : ""}" data-tip="Password fields and password managers are painted black before the picture is made">${n ? `${n} area${n === 1 ? "" : "s"} blacked out` : "Nothing to black out"}</span>`,
@@ -79,14 +89,23 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
     const buttons = !waiting ? "" : editing?.id === s.id
       ? `<div class="sky-edit"><input type="text" data-sky-key="edit" value="${esc(editing.line)}" maxlength="4000" aria-label="Command of this step">${act("edit-save", "Save", { cls: "primary" })}${act("edit-cancel", "Cancel", { cls: "ghost" })}</div>`
       : `<div class="sky-row">${ready ? act("run", "Run", { cls: "primary", off: !shell }) : ""}${s.state === "pending" ? act("approve", hot ? "Approve this one" : "Approve<kbd>F8</kbd>", { cls: hot ? "danger" : "primary", off: Boolean(busy) || !shell }) : ""}${s.state === "pending" && !hot && rest ? act("approve-rest", `Approve ${rest + 1} safe steps`, { off: Boolean(busy) || !shell, tip: "Risky steps are still asked one by one" }) : ""}${act("edit", "Edit", { off: Boolean(busy) })}${act("reject", "Reject", { off: Boolean(busy) })}</div>`;
-    return `<li class="sky-card ${current ? "on" : ""} ${hot ? "hot" : ""} is-${s.state}"><div class="sky-row"><code class="sky-cut" data-tip="${esc(s.line)}">${esc(s.label ? `${s.type} "${s.label}"` : s.line)}</code><span class="sky-gap"></span><span class="sky-risk r-${s.risk}">${RISK[s.risk] || ""}</span></div>`
+    return `<li class="sky-card ${current ? "on" : ""} ${hot ? "hot" : ""} is-${s.state}"><div class="sky-row"><code class="sky-cut" data-tip="${esc(visibleText(s.line))}">${esc(visibleText(s.label ? `${s.type} "${s.label}"` : s.line))}</code><span class="sky-gap"></span><span class="sky-risk r-${s.risk}">${RISK[s.risk] || ""}</span></div>`
       + (current || s.error ? `<p class="sky-dim">${s.window ? `${esc(s.window.process)}${s.window.title ? ` · ${esc(s.window.title)}` : ""}` : ""}</p>` : "")
+      + (current && s.hint ? `<p class="sky-dim">${esc(s.hint)}</p>` : "")
+      + (current && s.content != null ? `<span class="sky-dim">${[...s.content].length} characters</span><code class="sky-full" tabindex="0">${esc(visibleText(s.content))}</code>` : "")
+      + (s.effect === "changed" || s.effect === "no_change" ? `<span class="sky-effect">${s.effect === "changed" ? "The window changed" : "Nothing changed"}</span>` : "")
       + (current && hot ? `<ul class="sky-why">${s.reasons.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : "") + (s.error ? `<p class="sky-err">${esc(s.error)}</p>` : "")
       + `<div class="sky-row"><span class="sky-dim">${STATE[s.state] || ""}</span></div>${buttons}</li>`;
   }
+  function waitingHtml() {
+    if (!S.queue?.length) return "";
+    const off = Boolean(!shell || busy || S.planning || S.plan?.steps.some((s) => ["approved", "running"].includes(s.state)));
+    const rows = S.queue.map((item) => `<li><span class="sky-cut">${esc(visibleText(item.text))}</span>${act("queue-remove", "Remove", { cls: "ghost", data: ` data-id="${esc(item.id)}"` })}</li>`);
+    return `<section class="sky-box sky-waiting"><div class="sky-row"><b>Waiting (${rows.length} of 5)</b><span class="sky-gap"></span>${act("queue-next", "Run next", { off })}${act("queue-clear", "Clear", { cls: "ghost" })}</div><ol>${rows.join("")}</ol></section>`;
+  }
   function queueHtml() {
     const p = S.plan; const open = p?.currentId;
-    return `<section class="sky-box"><div class="sky-row"><b>Approval queue</b><span class="sky-gap"></span>${p?.by ? `<span class="sky-dim">Planned by ${esc(p.by)}</span>` : ""}</div>${p?.steps.length ? `<p class="sky-dim sky-cut">${esc(p.title)}</p><ol class="sky-cards">${p.steps.map((s) => cardHtml(s, s.id === open)).join("")}</ol>${p.summary && !open ? `<p class="sky-ok">${esc(p.summary)}</p>` : ""}` : `<p class="sky-dim">Nothing is waiting. Every click and every key press shows up here first.</p>`}</section>`;
+    return `<section class="sky-box"><div class="sky-row"><b>Approval queue</b><span class="sky-gap"></span>${p?.by ? `<span class="sky-dim">Planned by ${esc(p.by)}</span>` : ""}</div>${p?.steps.length ? `<p class="sky-dim sky-cut">${esc(visibleText(p.title))}</p><ol class="sky-cards">${p.steps.map((s) => cardHtml(s, s.id === open)).join("")}</ol>${p.summary && !open ? `<p class="sky-ok">${esc(p.summary)}</p>` : ""}` : `<p class="sky-dim">Nothing is waiting. Every click and every key press shows up here first.</p>`}</section>`;
   }
   function flowsHtml() {
     const f = wf.form; const r = wf.run;
@@ -100,7 +119,10 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
   function render() {
     if (loadError && !S) { put("notice", `<div class="sky-note bad"><span>${esc(loadError)}</span>${act("reload", "Try again")}</div>`); return; }
     if (!S || !shown) return;
-    put("bar", barHtml()); put("notice", noticeHtml()); put("stage", stageHtml()); put("queue", queueHtml()); put("flows", flowsHtml()); put("log", logHtml());
+    put("bar", barHtml()); put("notice", noticeHtml()); put("stage", stageHtml()); put("queue", queueHtml() + waitingHtml()); put("flows", flowsHtml()); put("log", logHtml());
+    const s = step();
+    const key = s?.state === "pending" && !editing ? s.id + "/" + s.sig : "";
+    if (key !== cardKey) { cardKey = key; shownAt = now(); }
     root.classList.toggle("is-stopped", Boolean(S.stopped)); const talking = Boolean(voice?.active()); orb.classList.toggle("on", talking); orb.setAttribute("aria-pressed", String(talking)); root.querySelector("[data-sky-send]").disabled = Boolean(busy);
   }
 
@@ -110,9 +132,14 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
   /** Waits for `p`, and goes on only when the job `mine` has not been ended meanwhile. Stands around every wait of a job. */
   const held = async (mine, p) => { let v; try { v = await p; } catch (e) { throw mine === gen ? e : GONE; } if (mine !== gen) throw GONE; return v; };
   function take(next) {
+    if (next.stopped || S?.mode !== next.mode) lastSend = null;
+    if (!next.queue?.length) paused = false;
+    else if (next.mode === "dry_run" || next.plan?.steps.some((s) => ["failed", "rejected"].includes(s.state))) paused = true;
     S = next; loadError = ""; if (S.stopped && S.stopped.at !== seenStop) { seenStop = S.stopped.at; end(); if (shell) shell("sky_stop").catch(() => {}); }
     if (!step() || editing?.id !== step().id) editing = null;
-    syncGuard(); render(); return S;
+    syncGuard(); render();
+    if (!busy && S.queue?.length) queueMicrotask(maybePromote);
+    return S;
   }
   /** The newest state. Several updates at once become one more read, never a queue of them. */
   function load() {
@@ -127,18 +154,50 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
    * work, the old picture is gone on both sides: nothing is ever planned or approved on a moment that is over. */
   async function look(full, mine) {
     let o; try { try { o = await held(mine, shell(full ? "sky_capture" : "sky_observe")); } catch (e) { if (full || e?.code !== "no_picture") throw e; o = await held(mine, shell("sky_capture")); } }
-    catch (e) { if (e !== GONE) { shot = null; aim = null; await held(mine, post("forget-look")); } throw e; }
+    catch (e) { if (e !== GONE) { paused = true; shot = null; aim = null; await held(mine, post("forget-look")); } throw e; }
     const { image, redactions, ...rest } = o; if (image) { shot = { image, redactions, width: o.width, height: o.height, at: now() }; aim = null; drift = DRIFT_ON; }
     return held(mine, post("observe", rest));
   }
   /** Runs one job at a time. A stop and Dry-Run always get through. */
-  async function work(name, fn) { if (busy) return; end(); busy = name; const mine = gen; render(); try { await fn(mine); } catch (e) { if (mine === gen) { oops(e); await load(); } } finally { if (mine === gen) busy = ""; render(); } }
+  async function work(name, fn) { if (busy) return; end(); busy = name; const mine = gen; render(); try { await fn(mine); } catch (e) { if (mine === gen) { paused = true; oops(e); await load(); } } finally { if (mine === gen) { busy = ""; render(); maybePromote(); } } }
+
+  function maybePromote() {
+    if (!shown || busy || paused || !shell || !S?.queue?.length || S.planning || S.stopped || S.mode !== "approve_each") return;
+    if (S.plan?.steps.length && !S.plan.question && S.plan.steps.every((s) => s.state === "done")) promote(true);
+  }
+  function promote(auto) {
+    const id = S?.queue?.[0]?.id;
+    if (!id || !shell) return;
+    return work("queue", async (mine) => {
+      await look(true, mine);
+      if (id !== S.queue?.[0]?.id || (auto && paused)) return;
+      const r = await held(mine, post("queue/next", { auto }));
+      if (!auto) paused = false;
+      if (r.control === "point") { aim = r.at; paused = true; }
+      if (r.spoken && S.speakBack) voice?.speak(r.spoken);
+    });
+  }
 
   async function send(raw, source = "text") {
     const text = String(raw || "").trim(); if (!text) return; if (STOP_RE.test(text)) { input.value = ""; return stop(source === "voice" ? "voice" : "user"); }
+    if (busy && !shell) return; // Keep the draft. A browser tab cannot refresh a waiting request.
+    if (lastSend?.text === text && now() - lastSend.at < 1000) return;
+    lastSend = { text, at: now() };
+    const clear = () => { if (input.value.trim() === text) { input.value = ""; grow(); } };
+    if (busy) {
+      try {
+        const r = await post("command", { text, source, queue: true });
+        if (r.kind === "echo") return;
+        if (r.control === "dry_run" && r.on && S.mode === "dry_run") { end(); render(); }
+        clear();
+      } catch (e) { oops(e); }
+      return;
+    }
     await work("command", async (mine) => {
+      aim = null;
       if (shell && !S.stopped && (!shot || S.lookNeeded || now() - shot.at > PICTURE_MAX_AGE_MS)) { try { await look(true, mine); } catch (e) { if (e === GONE) throw e; oops(e); } }
-      const r = await held(mine, post("command", { text, source })); if (r.kind === "echo") return; input.value = ""; grow();
+      const r = await held(mine, post("command", { text, source })); if (r.kind === "echo") return; clear();
+      if (r.control === "point") aim = r.at;
       if (r.spoken && S.speakBack) voice?.speak(r.spoken);
       if (r.control === "capture") { if (!shell) return toast("Pictures need the desktop window."); await look(true, mine); }
     });
@@ -179,6 +238,9 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
   // ==== Clicks and keys ====
   const value = (k) => root.querySelector(`[data-sky-key="${k}"]`)?.value || ""; const keepRun = () => { if (wf.run) for (const el of root.querySelectorAll("[data-sky-value]")) wf.run.values[el.dataset.skyValue] = el.value; };
   const ACT = {
+    "queue-next": () => promote(false),
+    "queue-remove": (id) => post("queue/remove", { id }).catch(oops),
+    "queue-clear": () => post("queue/clear").catch(oops),
     reload: () => load(), stop: () => stop("user"), talk, capture: () => work("look", (mine) => look(true, mine)), approve: () => approve(false), run: goOn, "zoom-fit": () => post("settings", { zoom: null }).catch(oops), "approve-rest": () => approve(true),
     resume: () => work("resume", async (mine) => { const r = await held(mine, post("resume")); if (r.ticket && shell) try { await held(mine, shell("sky_resume", r.ticket)); } catch (e) { if (e === GONE) throw e; oops(e); await stop("user"); } }), // both sides ready, or both stopped
     // Dry-Run never waits for a job that runs.
@@ -213,14 +275,14 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
     if (e.key === "Escape" && !e.repeat) { const t = now(); if (t - escAt <= ESC_MS && S && !S.stopped && (here() || S.mode === "approve_each")) { escAt = 0; e.preventDefault(); e.stopPropagation(); stop("esc"); } else escAt = t; return; }
     escAt = 0; if (!here() || !S) return;
     if (e.code === "ControlRight" && !e.repeat && !heldKey && voice && !voice.active() && !S.stopped) { heldKey = true; e.stopPropagation(); talk(); }
-    if (e.code === "F8" && !e.repeat && voice?.talkKey() !== "F8") { const s = step(); if (s?.state === "pending" && !s.lock && !busy) { e.preventDefault(); e.stopPropagation(); approve(false); } } // a red card always needs a click
+    if (e.code === "F8" && !e.repeat && voice?.talkKey() !== "F8") { const s = step(); if (s?.state === "pending" && !s.lock && !busy && cardKey === s.id + "/" + s.sig && now() - shownAt >= 150) { e.preventDefault(); e.stopPropagation(); approve(false); } } // a red card always needs a click
   };
   const release = () => { if (!heldKey) return; heldKey = false; if (voice?.active()) voice.stop(); };
   window.addEventListener("keydown", onKeyDown, true); window.addEventListener("keyup", (e) => { if (e.code === "ControlRight") release(); }, true); window.addEventListener("blur", release);
 
   return {
     show() { shown = true; load(); if (shell && !gpu) shell("detect_gpu_adapters").then((l) => { gpu = gpuText(l) || "Graphics card not found"; render(); }, () => { gpu = "Graphics card not found"; render(); }); },
-    hide() { shown = false; release(); },
+    hide() { shown = false; cardKey = ""; release(); },
     onUpdate() { if (shown || guardOn) load(); },
     send, stop, get state() { return S; },
   };

@@ -1,7 +1,7 @@
-# Royal-Sky: Architecture Plan (v1.1.0)
+# Royal-Sky design and safety limits
 
 Royal-Sky lets the user talk or type a command and have it carried out in another Windows app, one approved step at a time.
-It is inspired by SkyStrike v0.3.0 (MIT). The ideas were rebuilt for RSDS. No SkyStrike logo or icon is shipped; the credit is in THIRD_PARTY_LICENSES.md.
+It adapts ideas from Gerbzz/SkyStrike v0.3.0 through v0.4.9. The ideas were rebuilt for RSDS. No SkyStrike logo or icon is shipped; the credit is in THIRD_PARTY_LICENSES.md.
 
 ## 1. One path from words to a click
 
@@ -90,7 +90,34 @@ expires after 20 seconds, and is void after any stop.
 9. **What leaves the PC:** nothing for instant commands. A free-form task sends the request, the window title and the names
    of its controls to the user's own signed-in AI. The picture is never sent.
 
-## 6. Known limits
+## 6. Commands and review
+
+- Use `hover #2`, `drag #2 to #4` or `type #2 "hello"`. The quoted form makes a click and a separate typing step.
+  A numbered drag follows both named controls when the screen is checked again.
+- `where is Save` marks a location in the picture. `click Save` needs an exact name on a fresh screen.
+  Several matching controls prompt a question. Missing names and incomplete lists fall back to planning.
+  The planner uses the same summarize route. Long or multi-step tasks get medium effort and 90 seconds where supported.
+- A typed or saved `stroke` takes 2 to 64 coordinate pairs in one window, up to 400 moves and ten seconds.
+  It always needs its own approval. The planner cannot draw a stroke.
+- Enter or speak another request while busy to queue it. Up to five wait in memory, in order.
+  After a completed plan, a fresh picture comes before the next request. Each request still needs its own cards.
+  Failure, rejection or Dry-Run pauses the queue until Run next. Stop, Resume, mode changes and closing clear it.
+- The card shows the complete text or address and spells out hidden marks. F8 needs 150 ms on the same unlocked card.
+  A click on a Document needs separate approval outside Notepad, WordPad, Word and OneNote.
+- The shell rechecks signed controls at the pointer and refuses password hits. Classic Edit and RichEdit fields
+  get one character at a time. The input timeout grows with text length.
+- A changed window shows a visual difference only. Unchanged pixels and controls after clicking, dragging,
+  drawing or typing pause the remaining approved steps. Missing pixel counts and clicks into text fields
+  are inconclusive. No input is retried automatically.
+
+## 7. Known limits
+
+- "The window changed" compares the current picture with the previous picture, which may be older than the step.
+- Moving pictures can fail the strict drift check. Games may also block simulated input.
+- A cancelled drag releases where it stopped. Check where it landed. Escape is only attempted between signed controls
+  with the window in front, all modifiers up and no physical Escape in the last second. Strokes never send Escape.
+- Focus can find visible windows on other screens. Minimized windows cannot be restored. The picture follows the front window.
+- A failed or empty window scan stops the picture. A signed control that cannot be confirmed stops input.
 
 - A see-through layer over the whole screen (some game and recording tools draw one) is checked like any window. When it
   does not answer, everything it covers is black in the picture. Closing that tool helps.

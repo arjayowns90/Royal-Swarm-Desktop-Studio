@@ -438,3 +438,82 @@ mod live {
         println!("{}", win::tests_support::grab_report());
     }
 }
+
+#[test]
+fn names_match_the_server() {
+    let cases: Vec<(String, String)> = serde_json::from_str(include_str!("../../tests/fixtures/royal_sky_names.json")).unwrap();
+    for (input, expected) in cases {
+        let name = control_name(&input);
+        assert_eq!(name, expected);
+        assert_eq!(control_name(&name), name);
+        assert_eq!(control_name(&clean_control_name(&input, 120)), name);
+    }
+    let long = format!("{} Delete", "a".repeat(72));
+    assert_eq!(clean_control_name(&long, 120), long);
+    assert_eq!(control_name(&long), "a".repeat(60));
+}
+
+#[test]
+fn stroke_ticket_preserves_signed_and_empty_targets() {
+    let p = serde_json::json!({
+        "v": 1, "kind": "action", "nonce": "b".repeat(32), "iat": 1000, "exp": 21000,
+        "action": { "type": "stroke", "points": [[5, 6], [8, 9]] },
+        "expect": [{ "name": "Canvas", "role": "Document", "rect": [0, 0, 10, 10] }, null],
+        "confirmed": true, "sensitive": true
+    }).to_string();
+    let sig = hex(&hmac_sha256(&unhex(KEY).unwrap(), p.as_bytes()));
+    let t = open_ticket(Some(KEY), &mut HashMap::new(), &p, &sig, "action", 2000, 0).unwrap();
+    assert_eq!(t.action, Some(Action::Stroke { points: vec![(5, 6), (8, 9)] }));
+    let [Some(first), None] = t.expect.as_slice() else { panic!("unexpected targets") };
+    assert_eq!((first.name.as_str(), first.role.as_str(), first.rect), ("Canvas", "Document", Rect(0, 0, 10, 10)));
+}
+
+#[test]
+fn escape_needs_a_target_a_quiet_second_and_free_keys() {
+    assert!(may_escape(true, 100, 1100, true));
+    assert!(may_escape(true, 0, 100, true));
+    assert!(!may_escape(false, 0, 1100, true));
+    assert!(!may_escape(true, 101, 1100, true));
+    assert!(!may_escape(true, 100, 1100, false));
+}
+
+#[test]
+fn paced_typing_preserves_code_points() {
+    let input = format!("{}\u{1d11e}ab", "a".repeat(31));
+    let chars = one_by_one(typed_text(&input).unwrap());
+    assert_eq!(chars.len(), 34);
+    assert_eq!(chars[31].len(), 2);
+    assert_eq!(String::from_utf16(&chars.concat()).unwrap(), input);
+}
+
+#[test]
+fn effect_excludes_both_masks_and_other_windows() {
+    let a = frame(5, 1, 0);
+    let mut b = frame(5, 1, 100);
+    b.px[8..11].fill(28);
+    let area = Rect(0, 0, 4, 1);
+    assert_eq!(frame_change(&a, &[Rect(0, 0, 1, 1)], &b, &[Rect(1, 0, 2, 1)], area), Some(1));
+    assert_eq!(frame_change(&a, &[], &frame(1, 1, 0), &[], area), None);
+}
+
+#[test]
+fn old_ticket_shape_allowed_but_never_more_than_twenty_seconds() {
+    let mut used = HashMap::new();
+    let (p, s) = signed("action", 'a', 1000, 21_001);
+    assert!(open_ticket(Some(KEY), &mut used, &p, &s, "action", 2000, 0).is_err());
+    let (p, s) = signed("action", 'a', 1000, 21_000);
+    assert!(open_ticket(Some(KEY), &mut used, &p, &s, "action", 2000, 0).unwrap().expect.is_empty());
+}
+
+#[test]
+fn a_stroke_visits_every_corner_within_budget() {
+    for n in 2..=64 {
+        let corners: Vec<_> = (0..n).map(|i| (i * 50, (i % 2) * 32000)).collect();
+        let path = stroke_path(&corners).unwrap();
+        assert!(path.len() <= 400);
+        assert!(corners[1..].iter().all(|p| path.contains(p)));
+        assert_eq!(path.last(), corners.last());
+    }
+    assert!(stroke_path(&[(0, 0)]).is_err());
+    assert!(stroke_path(&[(0, 0); 65]).is_err());
+}

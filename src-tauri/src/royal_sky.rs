@@ -362,6 +362,30 @@ pub fn patch_matches(before: &Frame, now: &Frame, cx: i32, cy: i32) -> bool {
     changed <= limit
 }
 
+/// Compare only visible pixels of the target. A mask appearing or disappearing proves nothing.
+fn frame_change(old: &Frame, old_black: &[Rect], new: &Frame, black: &[Rect], area: Rect) -> Option<u32> {
+    let size = old.w as usize * old.h as usize * 4;
+    if size == 0 || (old.w, old.h) != (new.w, new.h) || old.px.len() != size || new.px.len() != size {
+        return None;
+    }
+    let area = area.cut(&Rect(0, 0, old.w as i32, old.h as i32));
+    let masks: Vec<_> = old_black.iter().chain(black).copied().collect();
+    let mut changed = 0;
+    if !area.empty() {
+        for r in visible_parts(area, &masks) {
+            for y in r.1..r.3 {
+                let row = y as usize * old.w as usize;
+                for x in r.0..r.2 {
+                    let i = (row + x as usize) * 4;
+                    let diff: u32 = (i..i + 3).map(|j| u32::from(old.px[j].abs_diff(new.px[j]))).sum();
+                    changed += u32::from(diff > PATCH_L1);
+                }
+            }
+        }
+    }
+    Some(changed)
+}
+
 // ==== What must never be in a picture ====
 
 const SECRET_PROCESSES: &[&str] = &[
@@ -388,6 +412,7 @@ pub enum Action {
     Click { x: i32, y: i32, button: String, count: u8 },
     Move { x: i32, y: i32 },
     Drag { x: i32, y: i32, x2: i32, y2: i32 },
+    Stroke { points: Vec<(i32, i32)> },
     Scroll { dx: i32, dy: i32, x: Option<i32>, y: Option<i32> },
     Type { text: String },
     Press { combo: String },
@@ -398,6 +423,8 @@ pub enum Action {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(not(windows), allow(dead_code))]
 struct Ticket {
+    #[serde(default)]
+    expect: Vec<Option<Expect>>,
     v: u32,
     kind: String,
     nonce: String,
@@ -415,6 +442,60 @@ struct Ticket {
     /// The card showed the red warning.
     #[serde(default)]
     sensitive: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct Expect {
+    name: String,
+    role: String,
+    rect: Rect,
+}
+
+fn control_name(name: &str) -> String {
+    clean_control_name(name, 60)
+}
+
+fn clean_control_name(name: &str, limit: usize) -> String {
+    let mut control = false;
+    let clean: String = name.chars().filter_map(|c| {
+        let previous = control;
+        control = c.is_control();
+        if control { (!previous).then_some(' ') } else { Some(c) }
+    }).collect();
+    let edge = |c: char| c.is_whitespace() || c == '\u{feff}';
+    clean.trim_matches(edge).chars().take(limit).collect::<String>().trim_end_matches(edge).to_string()
+}
+
+/// Movement after the initial press. Reserve one rounding step per segment to retain every vertex.
+fn stroke_path(points: &[(i32, i32)]) -> Res<Vec<(i32, i32)>> {
+    if !(2..=64).contains(&points.len()) {
+        return fail("invalid_args", "A stroke needs 2 to 64 points.");
+    }
+    let distance = |pair: &[(i32, i32)]| {
+        let (a, b) = (pair[0], pair[1]);
+        (f64::from(b.0) - f64::from(a.0)).hypot(f64::from(b.1) - f64::from(a.1))
+    };
+    let length: f64 = points.windows(2).map(distance).sum();
+    let step = (length / (400 - (points.len() - 1)) as f64).max(4.0);
+    let mut out = Vec::new();
+    for pair in points.windows(2) {
+        let n = (distance(pair) / step).ceil().max(1.0) as u32;
+        for i in 1..=n {
+            let lerp = |a: i32, b: i32| (a as f64 + (b as f64 - a as f64) * i as f64 / n as f64).round() as i32;
+            out.push((lerp(pair[0].0, pair[1].0), lerp(pair[0].1, pair[1].1)));
+        }
+    }
+    Ok(out)
+}
+
+fn may_escape(front: bool, last_esc_ms: u64, now: u64, modifiers_up: bool) -> bool {
+    front && modifiers_up && (last_esc_ms == 0 || now.saturating_sub(last_esc_ms) >= 1000)
+}
+
+fn one_by_one(chunks: Vec<Vec<u16>>) -> Vec<Vec<u16>> {
+    char::decode_utf16(chunks.into_iter().flatten())
+        .map(|c| c.expect("typed_text produces valid UTF-16").encode_utf16(&mut [0; 2]).to_vec())
+        .collect()
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
@@ -446,7 +527,7 @@ fn open_ticket(key: Option<&str>, used: &mut HashMap<String, u64>, payload: &str
         return Err(bad());
     }
     let t: Ticket = serde_json::from_str(payload).map_err(|_| bad())?;
-    let fresh = t.iat <= now + 2000 && t.exp > now && t.exp.saturating_sub(t.iat) <= 30_000 && t.iat > last_stop;
+    let fresh = t.iat <= now + 2000 && t.exp > now && t.exp > t.iat && t.exp - t.iat <= 20_000 && t.iat > last_stop;
     if t.v != 1 || t.kind != kind || t.nonce.len() != 32 || !fresh {
         return Err(bad());
     }
@@ -616,6 +697,7 @@ pub struct Look {
     image: Option<String>,
     source: &'static str,
     took_ms: u64,
+    changed_px: Option<u32>,
 }
 
 // ==== Commands ====

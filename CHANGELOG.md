@@ -2,6 +2,14 @@
 
 All notable changes to Royal-Swarm Desktop Studio (RSDS). Build files are on the GitHub releases page.
 
+## v1.1.8
+
+**Royal-Sky upgrade: upstream Gerbzz/SkyStrike v0.3.1-v0.4.9 fixes, safer native input, exact name matching & request queue**
+
+- **Native input safety & drag cancellation:** enforces a single `SendInput` gateway with reverse-order cleanup on partial sends and bounded release retries; releases held mouse buttons in place via RAII `Drop` (never yanking the cursor back), sending `OWN_INPUT` `Esc` before release only when both ends were signed controls, the target is still in front, no physical `Esc` was pressed in the last second, and no modifier keys are held; refuses out-of-bounds coordinates everywhere without clamping; fails closed if Windows enumeration returns an error or empty list; paces typing one character at a time in classic `Edit` / `RichEdit` fields; computes post-blackout screen-change pixel counts after every action; and caps signed ticket lifetimes natively at 20 seconds.
+- **New Royal-Sky actions & tighter approval rules:** adds `hover`, numbered `drag`, targeted `type #N "text"`, and typed/workflow `stroke` paths (2-64 points, up to 400 moves, 10 s limit, always high-risk and locked, never AI-emitted, never sending `Esc`); clicks on `Document` surfaces now show red locked approval cards outside plain text editors (`notepad`, `wordpad`, `winword`, `onenote`); point-free scroll aims at the largest visible portion of the target window while keeping moving content scrollable; `focus` ranks exact title, app name (excluding untitled/desktop windows such as the taskbar), prefix, and substring across monitors; and long names preserve 120 cleaned characters for risky-word detection while signing an idempotent 60-character name.
+- **Exact name matching, 5-request FIFO queue & cockpit polish:** adds local exact-name matching (with trailing dictation punctuation support, 8 px twin deduplication preserving badge numbers, and automatic AI fallback on large or incomplete trees), a RAM-only 5-request FIFO queue (`queue/next`, `queue/remove`, `queue/clear`) whose requests never reach logs or disk and pause on failure/Dry-Run/point highlights, automatic planner effort (`medium`) and 90 s timeout scaling for long multi-step requests, visible control/BiDi/zero-width character escaping and scrollable full text on approval cards, a 150 ms `F8` dwell check, and 19 additional Royal-Sky guard mutations (`49/49` passing).
+
 ## v1.1.7
 
 **Full 4-model QA sweep: 65 fixes across vault safety, secret masking, Studio recovery, workflows, and desktop UI**

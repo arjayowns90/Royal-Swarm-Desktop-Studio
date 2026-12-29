@@ -113,10 +113,22 @@ export function parseLine(line, opts = {}) {
     case "click_badge": case "click_el": { const n = badgeOf(rest) || (/^\d{1,3}$/.test(rest) && Number(rest)) || null; if (!n) throw bad(verb, "it needs a number such as #4"); return { type: "click_badge", n, button: "left", count: 1 }; }
     case "double_click": case "double": return click("left", 2);
     case "right_click": case "right": return click("right", 1);
-    case "move": { const t = words(rest); if (t.length !== 2) throw bad(verb, "it needs x and y"); return { type: "move", ...at(t[0], t[1]) }; }
+    case "hover": case "move": { const n = badgeOf(rest); if (n) return { type: "move_badge", n }; const t = words(rest); if (t.length !== 2) throw bad(verb, "it needs x and y"); return { type: "move", ...at(t[0], t[1]) }; }
     case "drag": {
+      const pair = /^(#\d{1,3})\s+to\s+(#\d{1,3})$/i.exec(rest);
+      if (pair && badgeOf(pair[1]) && badgeOf(pair[2])) return { type: "drag_badge", n: badgeOf(pair[1]), n2: badgeOf(pair[2]) };
       const t = words(rest).filter((w) => w !== "to"); if (t.length !== 4) throw bad(verb, "it needs x and y of the start and of the end");
       const a = at(t[0], t[1]); const b = at(t[2], t[3]); return { type: "drag", ...a, x2: b.x, y2: b.y };
+    }
+    case "stroke": {
+      const t = words(rest);
+      if (t.length < 4 || t.length > 128 || t.length % 2) throw bad(verb, "give 2 to 64 pairs of coordinates");
+      const points = [];
+      for (let i = 0; i < t.length; i += 2) {
+        const { x, y } = at(t[i], t[i + 1]);
+        points.push([x, y]);
+      }
+      return { type: "stroke", points };
     }
     case "scroll": {
       const t = words(rest); const dir = { up: [0, 1], down: [0, -1], left: [-1, 0], right: [1, 0] }[String(t[0] || "").toLowerCase()];
@@ -125,7 +137,11 @@ export function parseLine(line, opts = {}) {
       if (t.length === 4) return { type: "scroll", ...at(t[0], t[1]), dx: clampNotch(num(verb, t[2])), dy: clampNotch(num(verb, t[3])) };
       throw bad(verb, "it needs a direction, or dx and dy");
     }
-    case "type": return { type: "type", text: textArg(verb, rest, "the text") };
+    case "type": {
+      const target = /^(#\d{1,3})\s+("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')$/.exec(rest);
+      if (target && badgeOf(target[1])) return { type: "type", n: badgeOf(target[1]), text: textArg(verb, target[2], "the text") };
+      return { type: "type", text: textArg(verb, rest, "the text") };
+    }
     case "press": case "hotkey": return { type: "press", combo: normalizeCombo(rest, verb) };
     case "open_url": { const url = unquote(rest); if (!url) throw bad(verb, "the address is missing"); return { type: "open_url", url }; }
     case "focus": { const title = textArg(verb, rest, "the window title"); if (title.length > 200) throw bad(verb, "the title is too long"); return { type: "focus", title }; }
@@ -181,6 +197,11 @@ export function parseText(text, opts) { const p = new LineParser(opts); return [
  * asked for alone. The shell refuses a text that still holds one. */
 export const MAX_SPLIT_STEPS = 40;
 export function splitTyped(a) {
+  if (a?.type === "type" && a.n) {
+    const parts = splitTyped({ type: "type", text: a.text });
+    if (parts.length >= MAX_SPLIT_STEPS) throw bad("type", "too many steps with the click");
+    return [{ type: "click_badge", n: a.n, count: 1, button: "left" }, ...parts];
+  }
   if (a?.type !== "type" || !/[\r\n\t]/.test(a.text)) return [a];
   const out = a.text.replace(/\r\n?/g, "\n").split(/([\n\t])/).filter(Boolean).map((s) => (s === "\n" ? { type: "press", combo: "enter" } : s === "\t" ? { type: "press", combo: "tab" } : { type: "type", text: s }));
   if (out.length > MAX_SPLIT_STEPS) throw bad("type", `the text has too many lines, at most ${MAX_SPLIT_STEPS} parts fit into one step`);
@@ -194,10 +215,13 @@ export function formatAction(a) {
   switch (a?.type) {
     case "click": return `click ${a.x} ${a.y}${extra(a)}`;
     case "click_badge": return `click #${a.n}${extra(a)}`;
+    case "move_badge": return `hover #${a.n}`;
+    case "drag_badge": return `drag #${a.n} to #${a.n2}`;
+    case "stroke": return `stroke ${a.points.flat().join(" ")}`;
     case "move": return `move ${a.x} ${a.y}`;
     case "drag": return `drag ${a.x} ${a.y} ${a.x2} ${a.y2}`;
     case "scroll": return a.x === undefined ? `scroll ${a.dx} ${a.dy}` : `scroll ${a.x} ${a.y} ${a.dx} ${a.dy}`;
-    case "type": return `type ${q(a.text)}`;
+    case "type": return `type ${a.n ? `#${a.n} ` : ""}${q(a.text)}`;
     case "press": return `press ${a.combo}`;
     case "open_url": return `open_url ${a.url}`;
     case "focus": return `focus ${q(a.title)}`;
@@ -311,7 +335,11 @@ export function normalizeElements(list) {
     const rect = Array.isArray(e?.rect) && e.rect.length === 4 && e.rect.every((v) => Number.isFinite(v) && Math.abs(v) < 1e6) ? e.rect.map(Math.round) : null;
     if (!rect || rect[2] <= rect[0] || rect[3] <= rect[1]) continue;
     const password = e.password !== false; // unknown counts as a password field
-    out.push({ name: password ? "[password field]" : String(e.name ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 120), role: String(e.role ?? "").replace(/[^\w ]/g, "").slice(0, 30) || "Control", rect, enabled: e.enabled !== false, password });
+    // Keep the longer name only for the risk check. Badges and tickets use the native 60-character name.
+    const chars = password ? [] : [...String(e.name ?? "").replace(/\p{Cc}+/gu, " ").trim()];
+    const name = password ? "[password field]" : chars.slice(0, 60).join("").trimEnd();
+    const riskName = chars.length > 60 ? chars.slice(0, 120).join("").trimEnd() : name;
+    out.push({ name, riskName, role: String(e.role ?? "").replace(/[^\w ]/g, "").slice(0, 30) || "Control", rect, enabled: e.enabled !== false, password });
   }
   return out;
 }
@@ -348,4 +376,46 @@ export function indexBadges(elements, { width = Infinity, height = Infinity, max
   const out = [];
   for (const e of fit) { if (out.length >= max) break; if (!out.some((o) => Math.abs(o.x - e.x) < 8 && Math.abs(o.y - e.y) < 8)) out.push({ n: out.length + 1, ...e }); }
   return out;
+}
+
+const ROLE_WORDS = new Map([
+  ["button", ["button", "splitbutton", "radiobutton"]], ["link", ["hyperlink"]], ["tab", ["tabitem"]],
+  ["checkbox", ["checkbox"]], ["box", ["edit", "combobox"]], ["menu", ["menuitem"]], ["field", ["edit"]],
+]);
+
+/** An exact name is usable only if the entire control list rules out a second target. */
+export function matchTarget(text, badges, elements) {
+  if (!elements || elements.length >= MAX_ELEMENTS || /[\r\n]/.test(text)) return null;
+  const clean = (s) => s.trim().toLowerCase().replace(/\s+/g, " ");
+  const m = /^(?:(?:(double|right) )?click (?:on )?|(where is) )(.+)$/.exec(clean(text));
+  if (!m) return null;
+  const full = m[2] ? m[3].replace(/\?$/, "").trim() : m[3];
+  const candidates = [];
+  for (const target of new Set([full, full.replace(/[.!,;]+$/, "").trimEnd()])) {
+    const plain = target.replace(/^the /, "");
+    candidates.push([target]);
+    if (plain !== target) candidates.push([plain]);
+    const suffix = /^(.+) (\w+)$/.exec(plain);
+    if (suffix && ROLE_WORDS.has(suffix[2])) candidates.push([suffix[1], ROLE_WORDS.get(suffix[2])]);
+  }
+  for (const [name, roles] of candidates) {
+    const hits = [];
+    for (const e of elements) {
+      if (!e.enabled || e.password || !name || clean(e.name) !== name || (roles && !roles.includes(clean(e.role)))) continue;
+      const [x, y] = centerOf(e);
+      const badge = badges.find((b) => b.x === x && b.y === y && b.name === e.name && b.role === e.role);
+      const near = hits.find((p) => Math.abs(p.x - x) <= 8 && Math.abs(p.y - y) <= 8);
+      if (near) { near.n ??= badge?.n; continue; }
+      hits.push({ x, y, n: badge?.n });
+    }
+    if (!hits.length) continue;
+    if (hits.length > 1) {
+      const choices = hits.map(({ n }) => n ? "#" + n : "an unnumbered control");
+      return { kind: "action", action: { type: "ask", question: "Which one? " + choices.join(", ") } };
+    }
+    const [{ x, y, n }] = hits;
+    if (m[2]) return { kind: "control", control: "point", at: { x, y } };
+    return n ? { kind: "action", action: { type: "click_badge", n, button: m[1] === "right" ? "right" : "left", count: m[1] === "double" ? 2 : 1 } } : null;
+  }
+  return null;
 }

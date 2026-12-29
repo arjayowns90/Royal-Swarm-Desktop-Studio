@@ -160,15 +160,15 @@ fn bounds(h: HWND) -> Option<Rect> {
     (!r.empty()).then_some(r)
 }
 /// Every visible top-level window, front to back.
-fn list_windows() -> Vec<Win> {
+fn list_windows() -> Res<Vec<Win>> {
     unsafe extern "system" fn each(h: HWND, l: LPARAM) -> BOOL {
         (*(l.0 as *mut Vec<HWND>)).push(h);
         BOOL(1)
     }
     let mut all: Vec<HWND> = vec![];
-    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut all as isize)) };
+    os(unsafe { EnumWindows(Some(each), LPARAM(&raw mut all as isize)) }, "windows", "Windows did not list its windows")?;
     let mut names: HashMap<u32, (String, bool)> = HashMap::new();
-    all.into_iter()
+    let windows: Vec<_> = all.into_iter()
         .filter_map(|hwnd| unsafe {
             if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
                 return None;
@@ -194,7 +194,11 @@ fn list_windows() -> Vec<Win> {
             let solid = covers_fully(GetWindowLongW(hwnd, GWL_STYLE) as u32, ex, shaped);
             Some(Win { hwnd, pid, title, class, process, rect, own, desktop, main, solid, through, elevated })
         })
-        .collect()
+        .collect();
+    if windows.is_empty() {
+        return fail("windows", "Windows did not list any visible windows.");
+    }
+    Ok(windows)
 }
 fn id_of(h: HWND) -> String {
     (h.0 as usize).to_string()
@@ -459,7 +463,8 @@ fn scan_window_with(a: &IUIAutomation2, h: HWND, chromium: bool, with_elements: 
                 let password = e.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true);
                 let name = if password { String::new() } else { e.CachedName().map(|n| n.to_string()).unwrap_or_default() };
                 out.elements.push(SeenElement {
-                    name: name.chars().take(160).collect(),
+                    // The server checks 120 characters for risk, but signs only control_name's 60.
+                    name: clean_control_name(&name, 120),
                     role: ROLES.iter().find(|(id, _)| *id == kind).map_or("Control", |(_, n)| n),
                     rect,
                     enabled: e.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false),
@@ -644,6 +649,7 @@ fn look_of(seen: &Seen, id: &str, screen: &Rect, black: Vec<Blackout>, image: Op
             .windows
             .iter()
             .filter(|w| !w.through && !w.rect.cut(screen).empty())
+            .chain(seen.windows.iter().filter(|w| !w.through && w.rect.cut(screen).empty()))
             .take(80)
             .map(|w| SeenWindow { hwnd: id_of(w.hwnd), title: w.title.clone(), process: w.process.clone(), rect: w.rect.shift(dx, dy), elevated: w.elevated, own: w.own, desktop: w.desktop })
             .collect(),
@@ -655,6 +661,7 @@ fn look_of(seen: &Seen, id: &str, screen: &Rect, black: Vec<Blackout>, image: Op
         redactions: black.into_iter().map(|b| Blackout { rect: b.rect.shift(dx, dy), ..b }).collect(),
         image,
         source,
+        changed_px: None,
         took_ms: t0.elapsed().as_millis() as u64,
     }
 }
@@ -664,13 +671,13 @@ pub fn capture(sky: &RoyalSky, max_w: u32) -> Res<Look> {
     let t0 = Instant::now();
     let run = Run::begin();
     for _ in 0..3 {
-        let windows = list_windows();
+        let windows = list_windows()?;
         let target = windows.iter().find(|w| w.main).map(|w| w.hwnd);
         let (monitor, screen) = monitor_rect(target.or_else(|| windows.iter().find(|w| w.own).map(|w| w.hwnd)))?;
         let before = see(windows, &screen);
         let (mut frame, source, exposed) = grab(monitor, &screen, &before.windows)?;
         // A password field that appeared or left while the picture was taken is found by one of the two looks.
-        let after = see(list_windows(), &screen);
+        let after = see(list_windows()?, &screen);
         if !same_layout(&before.windows, &after.windows) {
             continue;
         }
@@ -686,11 +693,16 @@ pub fn capture(sky: &RoyalSky, max_w: u32) -> Res<Look> {
         let (w, h, rgb) = frame.to_rgb(max_w);
         let image = format!("data:image/png;base64,{}", crate::native_browser::base64(&encode_png(w, h, &rgb)?));
         let id = crate::random_token()[..24].to_string();
-        let look = look_of(&after, &id, &screen, black, Some(image), source, t0);
+        let mut look = look_of(&after, &id, &screen, black, Some(image), source, t0);
         if !run.is_current() {
             return fail("cancelled", "Royal-Sky was stopped while the picture was taken.");
         }
         if let Ok(mut f) = sky.frame.lock() {
+            if let (Some(old), Some(i)) = (f.as_ref().filter(|k| k.rect == screen), after.target) {
+                let area = after.windows[i].rect.shift(-screen.0, -screen.1);
+                look.changed_px = frame_change(&old.frame, &old.black, &frame, &rects, area);
+                look.took_ms = t0.elapsed().as_millis() as u64;
+            }
             *f = Some(KeptFrame { id, rect: screen, frame, black: rects });
         }
         return Ok(look);
@@ -702,7 +714,7 @@ pub fn observe(sky: &RoyalSky) -> Res<Look> {
     let Ok(_one) = sky.busy.try_lock() else { return fail("busy", "Royal-Sky is still busy with the last step.") };
     let t0 = Instant::now();
     let Some((id, screen)) = sky.frame.lock().ok().and_then(|f| f.as_ref().map(|k| (k.id.clone(), k.rect))) else { return fail("no_picture", "Take a picture of the screen first.") };
-    let windows = list_windows();
+    let windows = list_windows()?;
     if let Some(w) = windows.iter().find(|w| w.main) {
         if monitor_rect(Some(w.hwnd))?.1 != screen {
             return fail("no_picture", "The window is on another screen now. Take a new picture.");
@@ -716,6 +728,7 @@ pub fn observe(sky: &RoyalSky) -> Res<Look> {
 // ==== Double Esc and hands off: each hook on a message thread of its own ====
 
 static HOOK_TX: Mutex<Option<mpsc::Sender<&'static str>>> = Mutex::new(None);
+static LAST_ESC: AtomicU64 = AtomicU64::new(0);
 static ESC: Mutex<EscTwice> = Mutex::new(EscTwice { down: false, last: None });
 
 fn hook_stop(reason: &'static str) {
@@ -732,6 +745,9 @@ unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         if k.dwExtraInfo != OWN_INPUT {
             let injected = k.flags.0 & LLKHF_INJECTED.0 != 0;
             let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+            if !injected && down && k.vkCode == u32::from(VK_ESCAPE.0) {
+                LAST_ESC.store(now_ms(), Ordering::SeqCst);
+            }
             let twice = !injected && ESC.try_lock().is_ok_and(|mut e| e.key(k.vkCode == u32::from(VK_ESCAPE.0), down, now_ms()));
             if twice {
                 hook_stop("esc");
@@ -884,11 +900,119 @@ fn send(run: Run, batch: &[INPUT]) -> Res<()> {
     run.check()?;
     send_always(batch)
 }
+fn raw_send(batch: &[INPUT]) -> usize {
+    #[cfg(test)]
+    if let Some(n) = tests_support::record_batch(batch) {
+        return n;
+    }
+    unsafe { SendInput(batch, size_of::<INPUT>() as i32) as usize }
+}
+
+/// Releases for the accepted prefix, in reverse order. Never repeat a press or a move.
+fn left_down(prefix: &[INPUT]) -> Vec<INPUT> {
+    let mut ups: Vec<INPUT> = Vec::new();
+    for input in prefix {
+        if input.r#type == INPUT_KEYBOARD {
+            let k = unsafe { input.Anonymous.ki };
+            if k.dwFlags.contains(KEYEVENTF_KEYUP) {
+                if let Some(i) = ups.iter().rposition(|u| u.r#type == INPUT_KEYBOARD && unsafe {
+                    let other = u.Anonymous.ki;
+                    (other.wVk, other.wScan, other.dwFlags) == (k.wVk, k.wScan, k.dwFlags)
+                }) {
+                    ups.remove(i);
+                }
+            } else {
+                ups.push(key_input(k.wVk.0, k.wScan, k.dwFlags | KEYEVENTF_KEYUP));
+            }
+        } else if input.r#type == INPUT_MOUSE {
+            let flags = unsafe { input.Anonymous.mi.dwFlags };
+            for (down, up) in [(MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP), (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP), (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP)] {
+                if flags.contains(down) {
+                    ups.push(mouse_input(0, 0, 0, up));
+                }
+                if flags.contains(up) {
+                    ups.retain(|u| u.r#type != INPUT_MOUSE || unsafe { u.Anonymous.mi.dwFlags != up });
+                }
+            }
+        }
+    }
+    ups.reverse();
+    ups
+}
+
 fn send_always(batch: &[INPUT]) -> Res<()> {
-    if unsafe { SendInput(batch, size_of::<INPUT>() as i32) } as usize == batch.len() {
-        Ok(())
+    let n = raw_send(batch);
+    if n == batch.len() {
+        return Ok(());
+    }
+    recover_short_send(batch, n)
+}
+
+fn recover_short_send(batch: &[INPUT], n: usize) -> Res<()> {
+    let mut cleanup = left_down(&batch[..n]);
+    // A held drag was pressed in an earlier batch. Its release may itself have been cut short.
+    let left = |i: &INPUT, flag| i.r#type == INPUT_MOUSE && unsafe { i.Anonymous.mi.dwFlags == flag };
+    if batch.last().is_some_and(|i| left(i, MOUSEEVENTF_LEFTUP)) && !batch.iter().any(|i| left(i, MOUSEEVENTF_LEFTDOWN)) {
+        cleanup.push(mouse_input(0, 0, 0, MOUSEEVENTF_LEFTUP));
+    }
+    // Retry only the missing releases. Never replay a move, a press or an accepted release.
+    let mut pending = cleanup.as_slice();
+    for attempt in 0..=3 {
+        if pending.is_empty() { break; }
+        if attempt > 0 { pause(15); }
+        pending = &pending[raw_send(pending)..];
+    }
+    let mut message = if !pending.is_empty() {
+        String::from("Windows refused the input and could not release every key or button.")
     } else {
-        fail("refused", "Windows refused the input for this window.")
+        String::from("Windows refused part or all of the input for this window.")
+    };
+    let units = batch[..n].iter().filter_map(|i| {
+        if i.r#type != INPUT_KEYBOARD { return None; }
+        let k = unsafe { i.Anonymous.ki };
+        (k.dwFlags == KEYEVENTF_UNICODE).then_some(k.wScan)
+    });
+    let partial = char::decode_utf16(units).filter(Result::is_ok).count();
+    if partial > 0 {
+        message.push_str(&format!(" {partial} additional characters sent in the interrupted batch."));
+    }
+    fail("refused", message)
+}
+
+struct Held {
+    esc: Option<HWND>,
+    done: bool,
+}
+impl Held {
+    fn start(esc: Option<HWND>) -> Self {
+        Self { esc, done: false }
+    }
+    fn let_go(&mut self, end: Option<(i32, i32)>) -> Res<()> {
+        if self.done {
+            return Ok(());
+        }
+        let mut batch: Vec<INPUT> = Vec::with_capacity(3);
+        if let Some((x, y)) = end {
+            batch.push(move_to(x, y));
+        } else if self.esc.is_some_and(|h| may_escape(unsafe { GetForegroundWindow() } == h, LAST_ESC.load(Ordering::SeqCst), now_ms(), modifiers_up())) {
+            batch.push(key_input(VK_ESCAPE.0, 0, KEYBD_EVENT_FLAGS(0)));
+            batch.push(key_input(VK_ESCAPE.0, 0, KEYEVENTF_KEYUP));
+        }
+        batch.push(mouse_input(0, 0, 0, MOUSEEVENTF_LEFTUP));
+        self.done = true;
+        send_always(&batch)
+    }
+    fn cancel(&mut self, mut error: SkyError) -> SkyError {
+        if let Err(release) = self.let_go(None) {
+            error.message.push(' ');
+            error.message.push_str(&release.message);
+        }
+        error
+    }
+}
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = self.let_go(None);
     }
 }
 fn move_to(x: i32, y: i32) -> INPUT {
@@ -953,6 +1077,89 @@ fn control_in(all: &[SeenElement], (x, y): (i32, i32)) -> Option<Control> {
     (!e.password).then(|| (e.name.clone(), e.role, e.rect, e.enabled))
 }
 
+fn matches_expected(want: &Expect, name: &str, role: &str, r: Rect) -> bool {
+    let b = want.rect;
+    want.name == control_name(name) && want.role == role && near((r.0, r.1), (b.0, b.1), 2) && near((r.2, r.3), (b.2, b.3), 2)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hit { Password, Match, Changed, Surface, Unknown }
+
+fn point_hit(a: &IUIAutomation2, (x, y): (i32, i32), want: Option<&Expect>) -> windows::core::Result<Hit> {
+    unsafe {
+        let mut el = a.ElementFromPoint(POINT { x, y })?;
+        let walker = a.RawViewWalker()?;
+        let mut hit = Hit::Surface;
+        for depth in 0..=16 {
+            if el.CurrentIsPassword()?.as_bool() {
+                return Ok(Hit::Password);
+            }
+            if let Some(want) = want.filter(|_| hit != Hit::Match) {
+                let kind = el.CurrentControlType()?;
+                if let Some((_, role)) = ROLES.iter().find(|(id, _)| *id == kind) {
+                    let r = el.CurrentBoundingRectangle()?;
+                    let name = control_name(&el.CurrentName()?.to_string());
+                    if matches_expected(want, &name, role, Rect(r.left, r.top, r.right, r.bottom)) && el.CurrentIsEnabled()?.as_bool() {
+                        hit = Hit::Match;
+                    } else if *role != "Document" {
+                        hit = Hit::Changed;
+                    }
+                }
+            }
+            if depth == 16 { break; }
+            let Ok(parent) = walker.GetParentElement(&el) else { break };
+            el = parent;
+        }
+        Ok(hit)
+    }
+}
+
+fn accept_hit(hit: Hit, signed: bool, start: bool, approved_alone: bool) -> Res<()> {
+    if hit == Hit::Password {
+        return fail("password_field", "A password field is here now.");
+    }
+    if !signed && (!start || approved_alone) || signed && hit == Hit::Match {
+        return Ok(());
+    }
+    if signed && hit == Hit::Changed {
+        return fail("control_changed", "Another control is here now. Check the picture again.");
+    }
+    fail("control_unknown", "The approved control could not be confirmed.")
+}
+
+/// One deadline for both endpoints, including any fallback scan. Only owned values cross the thread boundary.
+fn probe_targets(h: HWND, points: &[(i32, i32)], expect: Vec<Option<Expect>>, approved_alone: bool) -> Res<()> {
+    let (tx, rx) = mpsc::channel();
+    let end = Instant::now() + Duration::from_millis(1500);
+    let id = h.0 as usize;
+    let jobs = points.to_vec();
+    let signed: Vec<_> = (0..points.len()).map(|i| expect.get(i).is_some_and(Option::is_some)).collect();
+    std::thread::spawn(move || {
+        if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_err() { return; }
+        let _com = Com;
+        let Ok(a) = automation() else { return };
+        for (i, p) in jobs.into_iter().enumerate() {
+            if Instant::now() >= end { return; }
+            let want = expect.get(i).and_then(Option::as_ref);
+            let mut hit = point_hit(&a, p, want).unwrap_or(Hit::Unknown);
+            if Instant::now() >= end { return; }
+            if let (Hit::Surface, Some(w)) = (hit, want) {
+                hit = match controls_at(HWND(id as *mut _), &[p]).and_then(|mut v| v.pop()) {
+                    Some((name, role, r, true)) if matches_expected(w, &name, role, r) => Hit::Match,
+                    Some(_) => Hit::Changed,
+                    None => Hit::Unknown,
+                };
+            }
+            if tx.send(hit).is_err() { return; }
+        }
+    });
+    for (i, known) in signed.into_iter().enumerate() {
+        let hit = rx.recv_timeout(end.saturating_duration_since(Instant::now())).unwrap_or(Hit::Unknown);
+        accept_hit(hit, known, i == 0, approved_alone)?;
+    }
+    Ok(())
+}
+
 /// One place in one window, approved by the user. Everything that has to be true right before a button goes down.
 struct Aim {
     run: Run,
@@ -964,7 +1171,7 @@ struct Aim {
 }
 impl Aim {
     /// Compares the picture, clears the way, and compares again: the program had time to change while it came to the front.
-    fn take(sky: &RoyalSky, run: Run, h: HWND, rect: Rect, screen: &Rect, points: &[(i32, i32)], look: bool) -> Res<Self> {
+    fn take(sky: &RoyalSky, run: Run, h: HWND, rect: Rect, screen: &Rect, points: &[(i32, i32)], look: bool, t: &Ticket) -> Res<Self> {
         if look {
             check_drift(sky, screen, points)?;
         }
@@ -972,6 +1179,13 @@ impl Aim {
         let before = if look && covered { controls_at(h, points) } else { None };
         for p in points {
             reach(run, h, *p)?;
+        }
+        if matches!(t.action, Some(Action::Click { .. } | Action::Drag { .. } | Action::Stroke { .. })) {
+            let mut expect = t.expect.clone();
+            for e in expect.iter_mut().flatten() {
+                e.rect = e.rect.shift(screen.0, screen.1);
+            }
+            probe_targets(h, points, expect, t.sensitive && t.confirmed)?;
         }
         hands_off_keys(run)?;
         let aim = Self { run, h, rect, hand: cursor()? };
@@ -1004,6 +1218,14 @@ impl Aim {
         } else {
             fail("mouse_moved", "The mouse was moved, so this step was ended.")
         }
+    }
+    fn check_drop(&self, end: (i32, i32)) -> Res<()> {
+        self.hand_is_still(DRAG_SLACK)?;
+        let pid = pid_of(self.h);
+        if pid == 0 || pid_of(unsafe { GetForegroundWindow() }) != pid || pid_of(root_at(end.0, end.1)) != pid {
+            return fail("covered", "Another program is in front.");
+        }
+        self.run.check()
     }
     /// Checks everything, then sends the move and what belongs to it as ONE batch: no hand and no hover fits in between.
     fn fire(&mut self, points: &[(i32, i32)], then: &[INPUT]) -> Res<()> {
@@ -1046,7 +1268,7 @@ pub fn execute(sky: &RoyalSky, run: Run, t: &Ticket) -> Res<()> {
     }
     // 2. The place still looks like the picture the user approved, and 3. the input.
     let abs = |x: i32, y: i32| (x + screen.0, y + screen.1);
-    let take = |points: &[(i32, i32)], look: bool| Aim::take(sky, run, h, rect, &screen, points, look);
+    let take = |points: &[(i32, i32)], look: bool| Aim::take(sky, run, h, rect, &screen, points, look, t);
     match action {
         Action::Click { x, y, button, count } => {
             let (down, up) = match button.as_str() {
@@ -1067,7 +1289,9 @@ pub fn execute(sky: &RoyalSky, run: Run, t: &Ticket) -> Res<()> {
             let (a, b) = (abs(*x, *y), abs(*x2, *y2));
             let mut aim = take(&[a, b], true)?;
             aim.fire(&[a, b], &[mouse_input(0, 0, 0, MOUSEEVENTF_LEFTDOWN)])?;
+            let mut held = Held::start((t.expect.len() == 2 && t.expect.iter().all(Option::is_some)).then_some(h));
             let mut pull = || {
+                pause(16);
                 for i in 1..=20 {
                     pause(12);
                     aim.hand_is_still(DRAG_SLACK)?;
@@ -1075,21 +1299,70 @@ pub fn execute(sky: &RoyalSky, run: Run, t: &Ticket) -> Res<()> {
                     send(run, &[move_to(next.0, next.1)])?;
                     aim.hand = next;
                 }
-                pause(12);
-                aim.hand_is_still(DRAG_SLACK)
+                pause(16);
+                aim.check_drop(b)?;
+                held.let_go(Some(b))
             };
-            let moved = pull();
-            // Also after a stop: a button is never left pressed. A drag that was ended goes back to where it began.
-            let end = if moved.is_ok() { b } else { a };
-            send_always(&[move_to(end.0, end.1), mouse_input(0, 0, 0, MOUSEEVENTF_LEFTUP)])?;
-            moved
+            pull().map_err(|e| {
+                let mut e = held.cancel(e);
+                e.message.push_str(" The drag ended early. Check where it landed.");
+                e
+            })
+        }
+        Action::Stroke { points } => {
+            if !(t.sensitive && t.confirmed) {
+                return fail("alone", "A stroke needs its own approval.");
+            }
+            let path = stroke_path(points)?;
+            {
+                let kept = sky.frame.lock().map_err(|_| SkyError { code: "no_picture", message: "Take a new picture.".into() })?;
+                let Some(k) = kept.as_ref() else { return fail("no_picture", "Take a new picture.") };
+                for &(x, y) in points.iter().chain(&path) {
+                    if !Rect(0, 0, screen.w(), screen.h()).has(x, y) {
+                        return fail("off_screen", "The stroke leaves the picture.");
+                    }
+                    if !rect.has(x + screen.0, y + screen.1) || k.black.iter().any(|r| r.has(x, y)) {
+                        return fail("covered", "The stroke leaves the window or crosses a blacked out area.");
+                    }
+                }
+            }
+            let at = [abs(points[0].0, points[0].1)];
+            let mut aim = take(&at, true)?;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            aim.fire(&at, &[mouse_input(0, 0, 0, MOUSEEVENTF_LEFTDOWN)])?;
+            let mut held = Held::start(None);
+            let draw = || {
+                for (x, y) in path {
+                    pause(12);
+                    let next = abs(x, y);
+                    aim.hand_is_still(DRAG_SLACK)?;
+                    aim.check(&[next])?;
+                    if Instant::now() >= deadline {
+                        return fail("timeout", "The stroke stopped after ten seconds.");
+                    }
+                    send(run, &[move_to(next.0, next.1)])?;
+                    aim.hand = next;
+                }
+                pause(12);
+                aim.check_drop(aim.hand)?;
+                if Instant::now() >= deadline {
+                    return fail("timeout", "The stroke stopped after ten seconds.");
+                }
+                held.let_go(Some(aim.hand))
+            };
+            draw().map_err(|e| held.cancel(e))
         }
         Action::Scroll { x, y, dx, dy } => {
             let (at, look) = match (x, y) {
                 (Some(x), Some(y)) => (abs(*x, *y), true),
                 _ => {
-                    let c = rect.cut(&screen);
-                    (((c.0 + c.2) / 2, (c.1 + c.3) / 2), false)
+                    let windows = list_windows()?;
+                    let Some(c) = shown_parts(&windows, &screen).into_iter()
+                        .find(|(i, _)| windows[*i].hwnd == h)
+                        .and_then(|(_, parts)| parts.into_iter().max_by_key(|p| i64::from(p.w()) * i64::from(p.h()))) else {
+                        return fail("covered", "No part of this window is visible.");
+                    };
+                    ((c.0 + c.w() / 2, c.1 + c.h() / 2), false)
                 }
             };
             let mut aim = take(&[at], look)?; // it also waits for free keys: Ctrl + wheel would zoom
@@ -1108,14 +1381,30 @@ pub fn execute(sky: &RoyalSky, run: Run, t: &Ticket) -> Res<()> {
             let chunks = typed_text(text)?;
             hands_off_keys(run)?;
             bring_to_front(run, h)?;
+            let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+            let paced = unsafe { GetGUIThreadInfo(0, &mut info) }.is_ok() && {
+                let class = class_of(info.hwndFocus).to_ascii_lowercase();
+                class == "edit" || class.starts_with("richedit")
+            };
+            let chunks = if paced { one_by_one(chunks) } else { chunks };
             let mut focus = FocusProbe::start();
-            for chunk in chunks {
-                keyboard_ready(h, t, focus.now())?; // before every batch: a page can move the keyboard at any time
-                let batch: Vec<INPUT> = chunk.into_iter().flat_map(|u| [key_input(0, u, KEYEVENTF_UNICODE), key_input(0, u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]).collect();
-                send(run, &batch)?;
-                pause(12);
-            }
-            Ok(())
+            let mut sent = 0;
+            let result = (|| -> Res<()> {
+                for chunk in chunks {
+                    run.check()?;
+                    keyboard_ready(h, t, focus.now())?;
+                    let count = char::decode_utf16(chunk.iter().copied()).count();
+                    let batch: Vec<INPUT> = chunk.into_iter().flat_map(|u| [key_input(0, u, KEYEVENTF_UNICODE), key_input(0, u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)]).collect();
+                    send(run, &batch)?;
+                    sent += count;
+                    pause(if paced { 15 } else { 12 });
+                }
+                Ok(())
+            })();
+            result.map_err(|mut e| {
+                e.message.push_str(&format!(" {sent} characters sent in completed batches."));
+                e
+            })
         }
         Action::Press { combo } => {
             let Some(keys) = combo_keys(combo) else { return fail("ticket", "This key is not known.") };
@@ -1146,9 +1435,11 @@ fn keyboard_ready(h: HWND, t: &Ticket, focus: Option<Focus>) -> Res<()> {
     Ok(())
 }
 /// A held Ctrl, Alt, Shift or Win would change what our keys mean.
+fn modifiers_up() -> bool {
+    [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN].iter().all(|k| unsafe { GetAsyncKeyState(i32::from(k.0)) } >= 0)
+}
 fn hands_off_keys(run: Run) -> Res<()> {
-    let free = || [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN].iter().all(|k| unsafe { GetAsyncKeyState(i32::from(k.0)) } >= 0);
-    if wait_for(run, 1200, free)? {
+    if wait_for(run, 1200, modifiers_up)? {
         Ok(())
     } else {
         fail("keys_held", "Please let go of Ctrl, Alt, Shift and the Windows key.")
@@ -1156,7 +1447,10 @@ fn hands_off_keys(run: Run) -> Res<()> {
 }
 /// `points` are places on the screen; the pictures begin at the corner of their monitor.
 fn check_drift(sky: &RoyalSky, screen: &Rect, points: &[(i32, i32)]) -> Res<()> {
-    let windows = list_windows();
+    if points.iter().any(|&(x, y)| !screen.has(x, y)) {
+        return fail("off_screen", "This point is outside the picture.");
+    }
+    let windows = list_windows()?;
     let monitor = unsafe { MonitorFromPoint(POINT { x: screen.0, y: screen.1 }, MONITOR_DEFAULTTONEAREST) };
     let (mut now, _, exposed) = grab(monitor, screen, &windows)?;
     let Ok(kept) = sky.frame.lock() else { return fail("no_picture", "Take a picture of the screen first.") };
@@ -1179,6 +1473,124 @@ fn check_drift(sky: &RoyalSky, screen: &Rect, points: &[(i32, i32)]) -> Res<()> 
 pub mod tests_support {
     use super::*;
     use windows::core::w;
+
+    thread_local! {
+        static ACCEPT: std::cell::RefCell<std::collections::VecDeque<usize>> = const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+        static RECORDED: std::cell::RefCell<Option<Vec<Vec<INPUT>>>> = const { std::cell::RefCell::new(None) };
+    }
+    pub(super) fn record_batch(batch: &[INPUT]) -> Option<usize> {
+        RECORDED.with_borrow_mut(|log| {
+            log.as_mut()?.push(batch.to_vec());
+            Some(batch.len().min(ACCEPT.with_borrow_mut(|counts| counts.pop_front().unwrap_or(usize::MAX))))
+        })
+    }
+
+    #[test]
+    fn release_once_even_with_drop() {
+        RECORDED.with_borrow_mut(|log| *log = Some(vec![]));
+        for explicit in [true, false] {
+            let mut held = Held::start(Option::default());
+            if explicit { held.let_go(None).unwrap(); }
+        }
+        let sent = RECORDED.take().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert!(sent.iter().all(|b| b.len() == 1 && unsafe { b[0].Anonymous.mi.dwFlags == MOUSEEVENTF_LEFTUP }));
+    }
+
+    #[test]
+    fn short_release_retries_only_the_missing_ups() {
+        RECORDED.with_borrow_mut(|log| *log = Some(vec![]));
+        ACCEPT.with_borrow_mut(|counts| counts.push_back(1));
+        let mut held = Held::start(Option::default());
+        assert_eq!(held.let_go(Some((4, 4))).unwrap_err().code, "refused");
+        drop(held);
+        let sent = RECORDED.take().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[1].len(), 1);
+        assert_eq!(unsafe { sent[1][0].Anonymous.mi.dwFlags }, MOUSEEVENTF_LEFTUP);
+    }
+
+    #[test]
+    fn cleanup_retries_only_unreleased_inputs_and_stops_after_three_retries() {
+        for (last, failed) in [(1, false), (0, true)] {
+            RECORDED.with_borrow_mut(|log| *log = Some(vec![]));
+            ACCEPT.with_borrow_mut(|counts| counts.extend([1, 0, 0, last]));
+            let batch = [
+                key_input(VK_CONTROL.0, 0, KEYBD_EVENT_FLAGS(0)),
+                key_input(0, 97, KEYEVENTF_UNICODE),
+                key_input(0, 97, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+                key_input(VK_CONTROL.0, 0, KEYEVENTF_KEYUP),
+            ];
+            let err = recover_short_send(&batch, 2).unwrap_err();
+            assert_eq!(err.message.contains("could not release"), failed);
+            let sent = RECORDED.take().unwrap();
+            assert_eq!(sent.iter().map(Vec::len).collect::<Vec<_>>(), [2, 1, 1, 1]);
+            assert!(sent[1..].iter().all(|b| unsafe {
+                b[0].Anonymous.ki.wVk == VK_CONTROL && b[0].Anonymous.ki.dwFlags == KEYEVENTF_KEYUP
+            }));
+        }
+    }
+
+    #[test]
+    fn cancelled_stroke_reports_a_failed_release() {
+        RECORDED.with_borrow_mut(|log| *log = Some(vec![]));
+        ACCEPT.with_borrow_mut(|counts| counts.extend([0; 5]));
+        let mut held = Held::start(Option::default());
+        let err = held.cancel(SkyError { code: "cancelled", message: "Cancelled.".into() });
+        drop(held);
+        assert_eq!(err.code, "cancelled");
+        assert!(err.message.starts_with("Cancelled.") && err.message.contains("could not release"));
+        assert_eq!(RECORDED.take().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn drift_refuses_outside_points_before_needing_a_picture() {
+        let sky = RoyalSky::default();
+        let screen = Rect(-20, 5, 10, 25);
+        for p in [(-21, 5), (-20, 4), (10, 5), (0, 25)] {
+            assert_eq!(check_drift(&sky, &screen, &[(-20, 5), p]).unwrap_err().code, "off_screen");
+        }
+    }
+
+    #[test]
+    fn signed_controls_allow_two_pixels_but_no_name_or_role_change() {
+        let want = Expect { name: "Save".into(), role: "Button".into(), rect: Rect(-90, 5, -10, 50) };
+        assert!(matches_expected(&want, "Save", "Button", Rect(-92, 4, -9, 52)));
+        assert!(!matches_expected(&want, "Save", "Button", Rect(-93, 4, -9, 52)));
+        assert!(!matches_expected(&want, "Buy", "Button", want.rect));
+        assert!(!matches_expected(&want, "Save", "Edit", want.rect));
+        let long = format!("{} Delete", "a".repeat(72));
+        let cut = Expect { name: control_name(&long), ..want.clone() };
+        assert!(matches_expected(&cut, &long, "Button", want.rect));
+    }
+
+    #[test]
+    fn cleanup_of_each_accepted_prefix() {
+        let input = [
+            key_input(VK_CONTROL.0, 0, KEYBD_EVENT_FLAGS(0)),
+            key_input(0, 97, KEYEVENTF_UNICODE),
+            key_input(0, 97, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP),
+            mouse_input(0, 0, 0, MOUSEEVENTF_RIGHTDOWN),
+            mouse_input(0, 0, 0, MOUSEEVENTF_RIGHTUP),
+            key_input(VK_CONTROL.0, 0, KEYEVENTF_KEYUP),
+        ];
+        for (n, count) in [0, 1, 2, 1, 2, 1, 0].into_iter().enumerate() {
+            let releases = left_down(&input[..n]);
+            assert_eq!(releases.len(), count);
+            assert!(left_down(&[&input[..n], &releases].concat()).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_known_start_and_an_empty_drop_are_allowed() {
+        assert!(accept_hit(Hit::Match, true, true, false).is_ok());
+        assert!(accept_hit(Hit::Unknown, false, false, false).is_ok());
+        assert!(accept_hit(Hit::Unknown, false, true, false).is_err());
+        assert!(accept_hit(Hit::Unknown, false, true, true).is_ok());
+        assert!(accept_hit(Hit::Unknown, true, true, true).is_err());
+        assert!(accept_hit(Hit::Password, false, false, true).is_err());
+        assert!(accept_hit(Hit::Changed, true, true, true).is_err());
+    }
 
     /// A window with a button and a password field, far outside every screen, never active.
     pub fn with_test_window(run: impl FnOnce(usize)) {
@@ -1248,7 +1660,7 @@ pub mod tests_support {
     }
     pub fn grab_report() -> String {
         let t = Instant::now();
-        let windows = list_windows();
+        let windows = list_windows().unwrap();
         let (m, r) = monitor_rect(windows.iter().find(|w| w.main).map(|w| w.hwnd)).unwrap();
         let listed = t.elapsed();
         let d = grab_dxgi(m, &r).map(|f| f.map(|f| (f.w, f.h, f.all_black())));
