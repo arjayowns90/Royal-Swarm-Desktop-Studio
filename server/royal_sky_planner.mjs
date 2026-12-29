@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { LineParser } from "./royal_sky_dsl.mjs";
-import { pickForTask } from "./router.mjs";
+import { pickForTask, seatsWithoutReadOnly } from "./router.mjs";
 import { NO_EFFORT } from "./runners.mjs";
 
 export const PLAN_TIMEOUT_MS = 60_000;
@@ -50,9 +50,18 @@ export function readPlan(text, opts) {
 export async function planTask({ request, window, badges, coordsOpts, getRouterState, runners, checkHardware = async () => ({ ok: true }), signal = null, timeoutMs = PLAN_TIMEOUT_MS, onStep = () => {} }) {
   const state = await getRouterState(); const proto = state?.protocol || "normal";
   if (proto === "end_now" || proto === "wind_down") throw err(409, `Free-form tasks are paused under ${proto === "end_now" ? "End Now" : "Wind Down"}. Direct commands still work.`);
-  const pick = pickForTask("summarize", { ...state, activeCount: 0 });
+  const none = seatsWithoutReadOnly(state); // the planner only reads
+  let pick = pickForTask("summarize", { ...state, activeCount: 0 }, { exclude: none });
   if (!pick.ok || !pick.provider) throw err(503, "No signed-in AI is free for this task (seats on Save or at their limit are skipped). Direct commands still work.");
-  const hw = await checkHardware({ isLocal: pick.provider.tier === "local", isHeavy: false }); if (!hw.ok) throw err(503, hw.reason || "Blocked by the hardware guard.");
+  let hw = await checkHardware({ isLocal: pick.provider.tier === "local", isHeavy: false });
+  // Only a busy graphics card holds the local model back: the next seat the user allows takes over, as in Fix grammar. pickForTask() never
+  // returns a seat that is switched off, on Save, signed out or at its limit, so with local models only the reason below is the answer.
+  if (!hw.ok && pick.provider.tier === "local" && ["maxGpuPct", "maxVramPct"].includes(hw.guard)) {
+    const locals = Object.values(state?.providers || {}).filter((p) => p?.tier === "local").map((p) => p.id);
+    const next = pickForTask("summarize", { ...state, activeCount: 0 }, { exclude: [...none, ...locals] });
+    if (next.ok && next.provider) { pick = next; hw = await checkHardware({ isLocal: false, isHeavy: false }); }
+  }
+  if (!hw.ok) throw err(503, hw.reason || "Blocked by the hardware guard.");
   if (signal?.aborted) throw err(499, "Stopped.");
   const live = new LineParser(coordsOpts); let count = 0;
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-sky-")); const cleanUp = () => { try { fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* the CLI still holds it: Windows clears Temp */ } };

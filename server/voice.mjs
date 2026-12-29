@@ -99,7 +99,7 @@ export function parseToolArgs(a) {
  */
 export const FULL_TILT_CONFIRM_TTL_MS = 60_000;
 
-export function createVoiceService({ store, keystore, orchestrator, endNow, getUsage = async () => [], getHardware = () => null, onSecretsChanged = () => {}, fetchImpl = (...a) => globalThis.fetch(...a), emit = () => {}, pollMs = 250, now = () => Date.now(), confirmTtlMs = FULL_TILT_CONFIRM_TTL_MS, models = null, sherpa = null, edgeSynth = edgeSynthesize, onSpoken = () => {} } = {}) {
+export function createVoiceService({ store, keystore, orchestrator, endNow, getUsage = async () => [], getHardware = () => null, onSecretsChanged = () => {}, fetchImpl = (...a) => globalThis.fetch(...a), emit = () => {}, pollMs = 250, now = () => Date.now(), confirmTtlMs = FULL_TILT_CONFIRM_TTL_MS, models = null, sherpa = null, edgeSynth = edgeSynthesize, onSpoken = () => {}, sttSweepMs = STT_SESSION_TTL_MS / 2 } = {}) {
   const voiceSettings = () => migrateVoice(store.state.settings.voice);
   // Server-side confirmation gate for full_tilt: { expiresAt } after the user was asked, else null. A client cannot
   // skip the question by sending confirmed: true on the first turn - the server must have asked within the TTL.
@@ -228,7 +228,9 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
       // v1.2.6: a thread pinned to a Direct model answers with a direct reply (role "direct", or a worker
       // message flagged meta.direct) instead of a Queen reply.
       const isDirect = (m) => m.role === "direct" || (m.role === "worker" && m.meta?.direct === true);
-      const reply = msgs.slice(i + 1).find((m) => m.role === "queen" || isDirect(m) || m.role === "system");
+      // A system line while the turn still runs is only a notice on the way (a seat change, a retry). It is the answer once nothing else follows.
+      const later = msgs.slice(i + 1);
+      const reply = later.find((m) => m.role === "queen" || isDirect(m)) || (orchestrator.isThreadBusy?.(thread.id) ? null : later.findLast((m) => m.role === "system"));
       if (reply) {
         const answered = reply.role === "queen" || isDirect(reply);
         const spoken = answered ? plainSpeech(reply.text) : `Queen Bee could not answer: ${plainSpeech(reply.text)}`;
@@ -420,8 +422,18 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
 
   // Dictation sessions: id -> { engine, lastAt }. Audio arrives as base64 16 kHz 16-bit PCM pushes.
   const sttSessions = new Map();
+  let sttTimer = null; // runs only while a session is open: a dictation nobody finishes must not hold its audio until the next one
+  const dropSession = (id) => { sttSessions.delete(id); try { Promise.resolve(sherpa?.streamDrop?.(id)).catch(() => {}); } catch { /* the voice worker is gone */ } };
   function sweepSessions() {
-    for (const [id, s] of sttSessions) if (now() - s.lastAt > STT_SESSION_TTL_MS) { sttSessions.delete(id); sherpa?.streamDrop(id); }
+    for (const [id, s] of sttSessions) if (now() - s.lastAt > STT_SESSION_TTL_MS) dropSession(id);
+    if (sttSessions.size) return;
+    clearInterval(sttTimer);
+    sttTimer = null;
+  }
+  /** The app closes: no open dictation and no timer is left. */
+  function close() {
+    for (const id of [...sttSessions.keys()]) dropSession(id);
+    sweepSessions();
   }
   /**
    * POST /api/voice/stt { engine?, session?, pcm (base64), final }. Streaming engines return live { partial };
@@ -449,8 +461,9 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
     const known = sttSessions.get(session);
     if (known && known.engine !== engine) throw httpError(400, "session belongs to another engine");
     sttSessions.set(session, { engine, lastAt: now() });
+    if (!sttTimer) { sttTimer = setInterval(sweepSessions, sttSweepMs); sttTimer.unref?.(); }
     const r = await trackSherpa(() => sherpa.streamPush(setup, session, samples, STT_SAMPLE_RATE, { final, rolling: STREAMING_STT.includes(engine) }));
-    if (final) { sttSessions.delete(session); return { engine, session, text: r.text || "", partial: r.partial || "" }; }
+    if (final) { sttSessions.delete(session); sweepSessions(); return { engine, session, text: r.text || "", partial: r.partial || "" }; }
     return { engine, session, partial: r.partial || "" };
   }
 
@@ -461,5 +474,5 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
 
   /** True while an offline TTS / STT call is running (SET-06 busy lock). */
   const sherpaBusy = () => activeSherpaCalls > 0;
-  return { status, updateSettings, setKey, createSession, runTool, tts, stt, modelStatus, modelDownload, modelRemove, sherpaBusy };
+  return { status, updateSettings, setKey, createSession, runTool, tts, stt, modelStatus, modelDownload, modelRemove, sherpaBusy, close };
 }

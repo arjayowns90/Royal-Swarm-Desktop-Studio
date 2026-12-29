@@ -102,6 +102,7 @@ export function exportResultHtml(res, esc = defaultEsc, fallbackPath = "") {
   if (missedMedia.length) parts.push(`<br><b class="kb-warn" data-bs-media-skipped role="alert">${esc(missedMedia.length)} Media Studio reference file${missedMedia.length === 1 ? " was" : "s were"} NOT included${res?.mediaCapBytes ? ` (size ceiling ${esc(fmtBytes(res.mediaCapBytes))})` : ""}: ${mediaNames(missedMedia, esc)}.</b>`);
   const renders = res?.excludedRenders;
   if (Number(renders?.count)) parts.push(`<br><b class="kb-warn" data-bs-renders-excluded role="alert">${esc(renders.count)} finished Media Studio render${renders.count === 1 ? " is" : "s are"} NOT in this backup (${esc(fmtBytes(renders.bytes) || "0 B")}). Copy ${renders.count === 1 ? "it" : "them"} yourself from <code>${esc(renders.folder || "")}</code>.</b>`);
+  if (res?.vaultOmitted) parts.push(`<br><b class="kb-warn" data-bs-vault-omitted role="alert">${esc(res.vaultOmitted)}</b>`); // DAT-15
   if (res?.sha256) parts.push(`<br><small>SHA-256 ${esc(res.sha256)}</small>`);
   return parts.join("");
 }
@@ -245,7 +246,7 @@ export function wireBackupSyncCard(container, { api = defaultApi, toast = defaul
       if (restorePw) restorePw.value = "";
       const vaultN = Number(res?.restoredVaultCount) || 0;
       const lostMedia = Array.isArray(res?.skippedMediaFiles) ? res.skippedMediaFiles : [];
-      show(restoreMsg, `<b>Restore complete</b>${res?.sourceType ? ` (${esc(res.sourceType)})` : ""}${vaultN ? ` · ${esc(vaultN)} saved login${vaultN === 1 ? "" : "s"} restored` : ""}. <b>Restart Royal-Swarm Desktop Studio after restoring</b> to load the restored data.${lostMedia.length ? `<br><b class="kb-warn" data-bs-restore-media-skipped role="alert">${esc(lostMedia.length)} Media Studio reference file${lostMedia.length === 1 ? " is" : "s are"} not in this restore: ${mediaNames(lostMedia, esc)}.</b>` : ""}`);
+      show(restoreMsg, `<b>Restore complete</b>${res?.sourceType ? ` (${esc(res.sourceType)})` : ""}${vaultN ? ` · ${esc(vaultN)} saved login${vaultN === 1 ? "" : "s"} restored` : ""}. <b>Restart Royal-Swarm Desktop Studio after restoring</b> to load the restored data.${lostMedia.length ? `<br><b class="kb-warn" data-bs-restore-media-skipped role="alert">${esc(lostMedia.length)} Media Studio reference file${lostMedia.length === 1 ? " is" : "s are"} not in this restore: ${mediaNames(lostMedia, esc)}.</b>` : ""}${res?.vaultOmitted ? `<br><b class="kb-warn" data-bs-vault-omitted role="alert">${esc(res.vaultOmitted)}</b>` : ""}`);
       toast("Restore complete — restart Royal-Swarm Desktop Studio", { ms: 4500 });
     } catch (err) {
       show(restoreMsg, `Restore failed: ${esc(errText(err))}`);
@@ -277,7 +278,7 @@ export function wireBackupSyncCard(container, { api = defaultApi, toast = defaul
       const res = await api("/api/sync/publish", { syncDir: dir, password, includeVault: Boolean(syncVault?.checked) });
       if (syncPw) syncPw.value = "";
       const pruned = Number(res?.pruned) || 0;
-      show(syncMsg, `Published <code>${esc(res?.filename || "snapshot")}</code>${res?.revision != null ? ` · revision ${esc(res.revision)}` : ""}${pruned ? ` · ${esc(pruned)} old snapshot${pruned === 1 ? "" : "s"} pruned` : ""}.`);
+      show(syncMsg, `Published <code>${esc(res?.filename || "snapshot")}</code>${res?.revision != null ? ` · revision ${esc(res.revision)}` : ""}${pruned ? ` · ${esc(pruned)} old snapshot${pruned === 1 ? "" : "s"} pruned` : ""}.${res?.vaultOmitted ? `<br><b class="kb-warn" data-bs-vault-omitted role="alert">${esc(res.vaultOmitted)}</b>` : ""}`);
       toast("Snapshot published", { ms: 2600 });
     } catch (err) {
       show(syncMsg, `Publish failed: ${esc(errText(err))}`);

@@ -182,7 +182,7 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
     for (let s = current(); s && s.risk === "safe_read" && s.state === "pending"; s = current()) {
       const a = s.action;
       if (a.type === "wait") { s.state = "running"; s.at = now(); const mine = epoch; const planId = plan.id; timer = setTimer(() => { timer = null; if (mine !== epoch || plan?.id !== planId || s.state !== "running") return; s.state = "done"; advance(); changed(); }, a.ms); timer?.unref?.(); return; }
-      if (a.type === "show_numbers") saved.showNumbers = a.on;
+      if (a.type === "show_numbers" && saved.showNumbers !== a.on) { saved = { ...saved, showNumbers: a.on }; try { persist(); } catch { note("failed", "This setting could not be saved"); } }
       if (a.type === "zoom") zoom = { x: a.x, y: a.y, w: a.w, h: a.h, n: ++seq }; // the page enlarges this part of its picture
       if (a.type === "ask") { s.state = "done"; plan.question = a.question; closePlan("cancelled", "Waiting for your answer"); return; }
       if (a.type === "done") { s.state = "done"; plan.summary = a.summary || "Done"; closePlan("cancelled"); note("done", "Plan finished"); return; }

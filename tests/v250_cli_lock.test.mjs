@@ -12,8 +12,9 @@ import * as runners from "../server/runners.mjs";
 import { StateStore } from "../server/state_store.mjs";
 import { Orchestrator, looksLikeResumeFailure, queenSessionCompatible } from "../server/orchestrator.mjs";
 import { buildRouterState } from "../server/router.mjs";
+import { tempDir } from "./temp_dirs.mjs";
 
-const tmp = (name) => fs.mkdtempSync(path.join(os.tmpdir(), `hmd-v250-lock-${name}-`));
+const tmp = (name) => tempDir(`hmd-v250-lock-${name}-`);
 const tick = () => new Promise((r) => setImmediate(r));
 
 test("SEAT_TO_CLI is the one frozen seat -> CLI map; gclaude / gemini run on agy; :account suffixes are stripped", () => {
@@ -215,7 +216,7 @@ test("#10 warm Queen sessions are only resumed for the same tier and the same ex
   assert.equal(queenSessionCompatible({ sessionTier: "deep", tier: "deep", sessionModel: "claude-opus-5-5" }), true, "an auto-promoted default keeps the warm session");
   assert.equal(queenSessionCompatible({ sessionModel: "claude-sonnet-5-5", explicitModel: "claude-fable-5-2" }), false);
   assert.equal(queenSessionCompatible({ sessionModel: "claude-sonnet-5-5", explicitModel: "claude-sonnet-5-5" }), true);
-  const data = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v250-warm-"));
+  const data = tempDir("hmd-v250-warm-");
   const store = new StateStore({ dataDir: data, swarmStatePath: path.join(data, "s.json"), storage: "json" });
   const th = store.addThread({ title: "t" });
   const PROVS = { fable: { id: "fable", label: "Fable", tier: "flagship", runner: "claude", binPath: "fake", capabilities: ["queen", "plan", "review"], queenOnly: true, readOnly: true, quotaGroup: "claude", defaultPrio: "burn", available: true, model: "claude-fable-5-2", modelSource: "builtin" } };
@@ -239,7 +240,7 @@ test("#11 unsupported-model errors are never treated as a resume failure (no aut
   assert.equal(looksLikeResumeFailure({ ok: false, text: "", error: "API Error: 404 model: claude-opus-5-6 is not supported" }), false);
   assert.equal(looksLikeResumeFailure({ ok: false, text: "", error: "x", unsupportedModel: { model: "m" } }), false);
   assert.equal(looksLikeResumeFailure({ ok: false, text: "", error: "No conversation found with session ID" }), true);
-  const data = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v250-unsup-"));
+  const data = tempDir("hmd-v250-unsup-");
   const store = new StateStore({ dataDir: data, swarmStatePath: path.join(data, "s.json"), storage: "json" });
   const th = store.addThread({ title: "t" });
   const suppressed = []; let runs = 0;

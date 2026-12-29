@@ -4,7 +4,6 @@
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as K from "../web/keybinds.js";
@@ -18,10 +17,11 @@ import { threadToMarkdown, markdownFileName, uiBootstrap, safeScriptJson, inject
 import { threadMenu } from "../web/menu_items.js";
 import { normalizeItems } from "../web/context_menu.js";
 import { startServer } from "../server/index.mjs";
+import { tempDir } from "./temp_dirs.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (...p) => fs.readFileSync(path.join(root, ...p), "utf8");
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "hmd-w2-"));
+const tmp = () => tempDir("hmd-w2-");
 
 describe("v1.2.3 Wave 2: keybinds model", () => {
   test("every spec action exists, grouped in the three Discord-style groups", () => {

@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { git, gitEnv, headCommit, repoRoot } from "./checkpoints.mjs";
+import { PRIVATE_KEY, SECRET_TEXT, isSourceCode, secretName, secretText } from "./secret_patterns.mjs";
 import { spawnHidden } from "./subprocess.mjs";
 
 export const FILE_CHOICES = Object.freeze(["save", "folder", "without", "cancel"]);
@@ -47,49 +48,7 @@ export async function withProjectLock(root, fn) {
 }
 
 // ==== Secrets — a file that matches is never saved to Git by the app, whatever the user or a client asks for ====
-const SECRET_NAMES = [
-  /^\.env/i, /\.env$/i, /\.(?:pem|key|p12|pfx|ppk|jks|keystore|kdbx)$/i, /^id_(?:rsa|dsa|ecdsa|ed25519)$/i, /^(?:\.netrc|_netrc|\.pypirc|\.git-credentials|\.htpasswd|credentials)$/i,
-  /^(?:credentials?|secrets?)\.(?:json|ya?ml|toml|ini|txt|xml)$/i, /^(?:service[-_]?account|client[-_]secret)[^/]*\.json$/i,
-];
-const SECRET_FOLDERS = /(?:^|\/)\.(?:ssh|aws|gnupg)\//i;
-const SECRET_WORD = "(?:api[_-]?key|secret|access[_-]?token|auth[_-]?token|refresh[_-]?token|password|passwd|passphrase|private[_-]?key)";
-const PRIVATE_KEY = /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----/;
-export const SECRET_TEXT = [
-  PRIVATE_KEY, /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/, /\bgh[pousr]_[A-Za-z0-9]{30,}/, /\bgithub_pat_\w{40,}/, /\bglpat-[\w-]{20,}/,
-  /\bsk-(?=[\w-]*[A-Z])(?=[\w-]*\d)[\w-]{20,}/, /\b[sr]k_live_[A-Za-z0-9]{16,}/, /\bAIza[\w-]{35}/, /\bxox[abeprs]-[\w-]{10,}/, /\bnpm_[A-Za-z0-9]{36}/, /\bhf_[A-Za-z0-9]{30,}/,
-  /\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}/, /\b_auth(?:Token)?\s*=\s*(?!\$)\S{8,}/, /\bBearer\s+(?=[\w.~+/-]*\d)[\w.~+/-]{24,}/, /:\/\/[^\s/:@"'<>${}]+:(?=[^\s/@"'<>]*\d)[^\s/@"'<>${}]{8,}@/,
-];
-const PLACEHOLDER = /example|placeholder|changeme|your[-_]|xxxx|<|\$\{|process\.env/i;
-const SECRET_PAIRS = [new RegExp(`${SECRET_WORD}\\w*["']?\\s*[:=]\\s*["']([^"'\\s]{12,})["']`, "gi"), new RegExp(`^[ \\t]*[\\w.-]*${SECRET_WORD}[\\w.-]*[ \\t]*=[ \\t]*([\\w+/=-]{16,})[ \\t]*\\r?$`, "gim")];
-// "password: value" of YAML and notes, with or without quotes around the value. Only a key that ENDS in a secret word counts (not secretName or password_file), and the
-// value must be one word that mixes letters with digits or signs. In source code an unquoted value is a type or a call, never a secret.
-const YAML_PAIR = /^[ \t]*(?:-[ \t]+)?["']?[\w.-]*?(password|passwd|passphrase|api[_-]?key|secret|(?:access|auth|refresh)[_-]?token|private[_-]?key|(?:secret|access)[_-]?(?:access[_-]?)?key(?:[_-]?base)?)["']?[ \t]*:[ \t]+(?:"([^\s"]{6,})"[ \t]*,?|'([^\s']{6,})'[ \t]*,?|([^\s"'#]\S{5,}))[ \t]*(?:#.*)?\r?$/gim;
-const SOURCE_CODE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|pyi?|go|rs|java|kts?|scala|groovy|swift|dart|cs|fsx?|vb|c|cc|cpp|cxx|h|hh|hpp|mm?|php|rb|lua|gd|gdshader|shader|hlsl|glsl|wgsl|graphqls?|gql|proto|prisma|sql|css|scss|sass|less|r|jl|exs?|erl|hs|mli?|clj|sol|zig|nim|pas)$/i;
-const NOT_A_VALUE = [
-  /[,;({[]$|[(){}]|=>|::|\[\]/, /^(?:[!*|>]|&\w|\$\{?[a-z_]|%\w+%?$)/i, // code, YAML tags and anchors, variables
-  /^(?:https?:|\.{0,2}[\\/]|~[\\/]|[a-z]:[\\/])|\.(?:pem|key|crt|cer|txt|json|ya?ml|env|p12|pfx)$/i, // where the secret is, not the secret
-  /^[a-z_$][\w$]*(?:\??\.[a-z_$][\w$]*)+$/i, // config.password1
-  /^(?:u?int|float|double|bytes?|n?varchar2?|n?char|string|sha|md|base|utf|rsa|ed|aes|argon|bcrypt|scrypt|pbkdf)[-_]?\d+\w{0,2}$/i, // types and methods
-];
-const NAME_LIKE = /^[a-z]+(?:[-_.](?:[a-z]+|v?\d{1,4}))+$/i; // my-app-secret-2, OPENAI_KEY_V2: the name of a secret
-function yamlSecret([, key, double, single, bare]) {
-  const value = double ?? single ?? bare;
-  if (PLACEHOLDER.test(value) || NOT_A_VALUE.some((re) => re.test(value)) || !/[a-z]/i.test(value)) return false;
-  if (/^pass/i.test(key)) return /\d|[@#$%^&*+=~]|!(?=.)/.test(value);
-  return value.length >= 12 && /\d/.test(value) && !NAME_LIKE.test(value);
-}
-
-export function secretName(rel) {
-  const p = String(rel || "").replace(/\\/g, "/");
-  return SECRET_FOLDERS.test(`${p}`) || SECRET_NAMES.some((re) => re.test(p.split("/").pop() || ""));
-}
-export const isSourceCode = (file) => SOURCE_CODE.test(String(file || ""));
-/** code: the text is source code, where "password: string" is a type and an unquoted value is never the secret itself. */
-export function secretText(text, { code = false } = {}) {
-  if (SECRET_TEXT.some((re) => re.test(text))) return true;
-  if (!code) for (const m of text.matchAll(YAML_PAIR)) if (yamlSecret(m)) return true;
-  return SECRET_PAIRS.some((re) => [...text.matchAll(re)].some((m) => /\d/.test(m[1]) && /[a-z]/i.test(m[1]) && !PLACEHOLDER.test(m[1])));
-}
+export { SECRET_TEXT, isSourceCode, secretName, secretText }; // server/secret_patterns.mjs: the one list
 const scanned = new Map(); // file|size|mtime -> true (looks like a secret) | false
 const scanKey = (file, st) => `${file}|${st.size}|${st.mtimeMs}`;
 /** utf8 | utf16le | utf16be, or null for a binary file. Without a mark, UTF-16 shows in its zero bytes: (nearly) all on the same side of each pair. */
@@ -209,6 +168,38 @@ export function objectSizes(root, ids) {
     p.stdin.end(`${want.join("\n")}\n`);
   });
 }
+/** What Git LFS leaves in Git in place of a file: its three lines, and optional ext- lines. */
+const LFS_POINTER = /^version https:\/\/git-lfs\.github\.com\/spec\/v1\n(?:ext-\d-[^\n]+\n)*oid sha256:[0-9a-f]{64}\nsize \d+\n$/;
+/**
+ * HST-34: what is staged (cwd, env: which index), looked at right before a commit. GitHub refuses a blob over 100 MB, whatever is set up for Git
+ * LFS: a filter that hands the file on as it is keeps nothing. A file over 100 MB on the disk that is marked for LFS must have become a real pointer,
+ * so a broken filter never saves half a file. entries: [{ path, blob }], paths from the top of the repository. -> [{ path, size }]
+ */
+export async function heavyBlobs(root, entries) {
+  const heavy = await tooLargeOf(root, entries); const named = new Set(heavy.map((f) => f.path));
+  for (const e of entries) {
+    if (named.has(e.path)) continue;
+    let size = 0;
+    try { const st = await fs.promises.lstat(path.join(root, e.path)); size = st.isFile() ? st.size : 0; } catch { /* gone from the disk: its blob counts */ }
+    if (size <= GITHUB_MAX_FILE_BYTES || !(await markedLfs(root, e.path))) continue;
+    const stored = (await objectSizes(root, [e.blob])).get(e.blob).size;
+    const text = stored <= 1024 ? await git(["cat-file", "blob", e.blob], { cwd: root }) : null;
+    if (!text?.ok || !LFS_POINTER.test(text.stdout)) heavy.push({ path: e.path, size });
+  }
+  return heavy;
+}
+/** The same for everything that is staged in this folder's own index. Throws when Git's answer cannot be read, so nothing is committed unseen. */
+export async function heavyStaged(cwd) {
+  const raw = await git(["diff", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", "--"], { cwd });
+  if (!raw.ok) throw fail(errText(raw, "the prepared files could not be read"), 500);
+  const rec = raw.stdout.split("\0"); const blobs = [];
+  for (let i = 0; i + 1 < rec.length; i += 2) {
+    const m = /^:\d+ (\d+) [0-9a-f]+ ([0-9a-f]+) ([A-Z])/.exec(rec[i]);
+    if (!m) throw fail("the prepared files could not be read", 500);
+    if (m[3] !== "D" && m[3] !== "U" && m[1] !== "160000") blobs.push({ path: rec[i + 1], blob: m[2] }); // U: an open conflict, Git itself commits nothing then
+  }
+  return heavyBlobs(cwd, blobs);
+}
 /** entries: [{ path, blob }] -> [{ path, size }] of the ones GitHub refuses, each path once. */
 export async function tooLargeOf(root, entries) {
   const sizes = await objectSizes(root, entries.map((e) => e.blob));
@@ -217,10 +208,15 @@ export async function tooLargeOf(root, entries) {
   return [...found].map(([path, size]) => ({ path, size }));
 }
 const TOO_LARGE = "Larger than 100 MB. GitHub refuses it, so it is not saved. Use Git LFS for it, or add it to .gitignore.";
-/** Does this path go through Git LFS? Then Git itself holds only a small pointer. */
+const markedLfs = async (root, file) => { const r = await git(["check-attr", "-z", "filter", "--", file], { cwd: root }); return r.ok && r.stdout.split("\0")[2] === "lfs"; };
+/**
+ * Does this path look like it goes through Git LFS? A line in .gitattributes alone does nothing: the filter must be set up, and the program must be
+ * there. Only good for the list on the card: whether the filter does its work is seen in what it staged (heavyBlobs()).
+ */
 async function inLfs(root, file) {
-  const r = await git(["check-attr", "-z", "filter", "--", file], { cwd: root });
-  return r.ok && r.stdout.split("\0")[2] === "lfs";
+  if (!(await markedLfs(root, file))) return false;
+  const set = async (key) => { const c = await git(["config", "--get", `filter.lfs.${key}`], { cwd: root }); return c.ok && Boolean(c.stdout.trim()); };
+  return ((await set("clean")) || (await set("process"))) && (await git(["lfs", "version"], { cwd: root })).ok;
 }
 
 // ==== The list — what the project folder holds that its last commit does not ====
@@ -463,7 +459,7 @@ async function saveLocked(projectPath, root, { paths, fingerprint, message, ownF
       if (m[1] === "160000") throw fail(...locked(rec[i + 1], { reason: "This is a Git project of its own." }));
       if (m[3] !== "D") blobs.push({ path: rec[i + 1], blob: m[2] });
     }
-    const [heavy] = await tooLargeOf(root, blobs); // HST-34: what Git holds counts, e.g. when Git LFS is set up for a file but not installed
+    const [heavy] = await heavyBlobs(root, blobs); // HST-34: what Git holds counts, e.g. when the filter of Git LFS is set up but does nothing
     if (heavy) throw fail(...locked(heavy.path, { reason: TOO_LARGE }));
     const leak = await blobWithSecret(root, blobs);
     if (leak) throw fail(...locked(leak, { reason: "This looks like a password or key, so it is never saved to Git." }));

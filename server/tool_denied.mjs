@@ -10,7 +10,7 @@ import { scrubWorkerText } from "./keystore.mjs";
 
 const STATUS_LINES = 30;
 const STATUS_CHARS = 2000;
-const oneLine = (s, max) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
+const oneLine = (s, max) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "")}…` : t; };
 
 /** Did this run end because a tool was refused? A real answer next to a refused tool is a normal result (ok). */
 export const isToolDenied = (res) => Boolean(res && !res.ok && !res.stopped && !res.blocked && Array.isArray(res.deniedActions) && res.deniedActions.length);

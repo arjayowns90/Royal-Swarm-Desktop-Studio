@@ -121,18 +121,18 @@ describe("v1.2.31 (a) autonomous work still respects END NOW / WIND DOWN strictl
     }
   });
 
-  test("quota auto-resume and permission retries drop chatText (retryOptions keeps only web flags)", async () => {
+  test("quota auto-resume and permission retries drop chatText (retryOptions keeps web flags and the kind of run)", async () => {
     const src = fs.readFileSync(path.join(ROOT, "server", "orchestrator.mjs"), "utf8");
-    const ro = src.slice(src.indexOf("function retryOptions(o)"), src.indexOf("function retryOptions(o)") + 220);
+    const ro = src.slice(src.indexOf("function retryOptions(o)"), src.indexOf("\n}", src.indexOf("function retryOptions(o)")));
     assert.doesNotMatch(ro, /chatText|chatStartIntent/);
     assert.match(src, /quotaPaused\.set\(threadId, \{ text: retry\?\.text \|\| userText, options: retryOptions\(/);
     const idx = fs.readFileSync(path.join(ROOT, "server", "index.mjs"), "utf8");
     const timer = idx.slice(idx.indexOf("Start timer fired") - 1200, idx.indexOf("Start timer fired"));
-    // v2.3 WRK-12: the timer goes through the whole-plan entry point, whose wave passes carry no chat options at all
+    // v2.3 WRK-12: the timer goes through the whole-plan entry point, whose wave passes carry only { planRun: true }
     assert.match(timer, /startPlanRun\(\{ projectId: proj\.id, threadId: savedThread\?\.id \|\| null, source: "timer" \}\)/, "work timers use startPlanRun()");
     const passes = [...src.matchAll(/this\.submitMessage\([^;]*planRunPrompt\([^;]*;/g)].map((m) => m[0]);
     assert.equal(passes.length, 2, "startPlanRun + advancePlanRun");
-    for (const p of passes) { assert.match(p, /meta: \{ planRun: true \} \}\)/); assert.doesNotMatch(p, /options|chatText|chatStartIntent/, "work timers never pass chatText"); }
+    for (const p of passes) { assert.match(p, /meta: \{ planRun: true \}, options: \{ planRun: true \} \}\)/); assert.doesNotMatch(p, /chatText|chatStartIntent|forceQueen/, "work timers never pass chatText"); }
   });
 
   test("a question about starting is answered read-only; END NOW stays on", async () => {

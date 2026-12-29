@@ -20,7 +20,7 @@ export const BLIND_STATUSES = Object.freeze(["passed", "findings", "partly_revie
 const MAX_FINDINGS = 12;
 const TMP_PREFIX = "hmd-blind-review-";
 
-const oneLine = (s, max = 200) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
+const oneLine = (s, max = 200) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "")}…` : t; };
 const squash = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 
 /** How many reviews may this job have? Outside Full Tilt there is never an automatic fix, so one look is enough. */

@@ -1,5 +1,5 @@
 // Remote Companion Gateway core (v2.0 Phase 6, Pillar #17).
-// Security rules: docs/V2_REMOTE_SECURITY_SPEC.md. Node built-ins only.
+// Security rules: docs/V2_REMOTE_SECURITY_SPEC.md. Node built-ins and the shared secret cleaner only.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -7,6 +7,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { scrubWorkerText } from "./keystore.mjs";
 
 // ---------------------------------------------------------------------------
 // Route allowlist (deny by default)
@@ -528,7 +529,7 @@ function stripSensitive(value, depth = 0) {
     }
     return out;
   }
-  return value;
+  return typeof value === "string" ? scrubWorkerText(value) : value;
 }
 
 export function createAuditLogger(logPath, { now = Date.now } = {}) {
@@ -631,7 +632,9 @@ function safeData(value) {
   try { return stripSensitive(JSON.parse(JSON.stringify(value ?? null))); } catch { return null; }
 }
 const cleanLabel = (v) => (typeof v === "string" ? v.replace(/[^\p{L}\p{N} ._()-]/gu, "").trim().slice(0, 80) : "") || "Remote device";
-const auditPath = (p) => String(p || "").slice(0, 200);
+/** What the audit log keeps of an address: the route it belongs to, never the text a client typed (an id or a wrong path can hold a token). */
+const auditPath = (p) => REMOTE_ROUTE_ALLOWLIST.find((r) => matchPattern(r.pattern, String(p || "")))?.pattern || (Object.hasOwn(STATIC_ROUTES, String(p)) ? String(p) : p === "[invalid]" ? p : "[unknown path]");
+const plainReason = (v, max = 80) => (typeof v === "string" && v ? scrubWorkerText(v).slice(0, max) : "failed"); // cleaned while the token is still whole
 
 /**
  * Create the optional Remote Companion listener. Nothing listens until `.start()`.
@@ -790,20 +793,20 @@ export function createRemoteGatewayServer({
       const approve = action === "approve";
       let binding = typeof body.binding === "string" ? body.binding : "";
       if (approve && !/^[0-9a-f]{64}$/.test(binding)) {
-        audit("command_decision", { deviceId, ticketId: id, decision: "approve", ok: false, reason: "binding_required" });
+        audit("command_decision", { deviceId, ticketId: approvals.get(id) ? id : "[unknown]", decision: "approve", ok: false, reason: "binding_required" });
         sendJsonRes(res, 400, { ok: false, reason: "binding_required" });
         return;
       }
       if (!approve && !binding) binding = approvals.get(id)?.binding || ""; // denying never runs anything
       const r = approvals.decide(id, { decision: approve ? "approve" : "deny", deviceId, binding });
-      audit("command_decision", { deviceId, ticketId: id, decision: approve ? "approve" : "deny", ok: r.ok, reason: r.ok ? undefined : r.reason });
+      audit("command_decision", { deviceId, ticketId: r.reason === "not_found" ? "[unknown]" : id, decision: approve ? "approve" : "deny", ok: r.ok, reason: r.ok ? undefined : r.reason });
       if (!r.ok) { sendJsonRes(res, decisionStatus(r.reason), { ok: false, reason: r.reason }); return; }
       // v2.4.2 R2-M1: the desktop action behind the decision must succeed before the phone hears `ok`. A throw or an
       // `{ ok: false }` result marks the ticket `failed` (terminal) and is surfaced, never swallowed.
       let applied;
       try { applied = await (approve ? onApprove : onDeny)?.(r.ticket, { deviceId }); } catch (e) { applied = { ok: false, reason: String(e?.message || e || "failed") }; }
       if (applied && typeof applied === "object" && applied.ok === false) {
-        const why = typeof applied.reason === "string" && applied.reason ? applied.reason.slice(0, 80) : "failed";
+        const why = plainReason(applied.reason);
         approvals.markFailed(r.ticket.id, why);
         audit("command_apply_failed", { deviceId, ticketId: r.ticket.id, decision: approve ? "approve" : "deny", reason: why });
         sendJsonRes(res, 502, { ok: false, reason: "apply_failed", detail: why, id: r.ticket.id, status: "failed" });
@@ -825,8 +828,8 @@ export function createRemoteGatewayServer({
       let out;
       try { out = await fn(args); } catch { out = { ok: false, reason: "failed" }; }
       const ok = out === true || (out && typeof out === "object" && out.ok !== false);
-      audit(action === "answer" ? "choice_answer" : "bee_stop", { deviceId, targetId: id, ok });
-      sendJsonRes(res, ok ? 200 : 400, ok ? { ok: true } : { ok: false, reason: typeof out?.reason === "string" ? out.reason.slice(0, 80) : "failed" });
+      audit(action === "answer" ? "choice_answer" : "bee_stop", { deviceId, targetId: ok ? id : "[unknown]", ok });
+      sendJsonRes(res, ok ? 200 : 400, ok ? { ok: true } : { ok: false, reason: plainReason(out?.reason) });
       return;
     }
 

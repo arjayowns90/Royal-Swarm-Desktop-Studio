@@ -183,7 +183,7 @@ function planHarness({ waves = [{ title: "Wave 1", done: 0, total: 2 }], busy = 
   const self = Object.create(Orchestrator.prototype);
   Object.assign(self, {
     updateHold: false,
-    quotaPaused: new Set(),
+    quotaPaused: new Set(), authOutUntil: new Map(),
     store: {
       state: { activeProjectId: "p1", threads: [thread] },
       getProject: (id) => (id === "p1" ? { id: "p1" } : null),

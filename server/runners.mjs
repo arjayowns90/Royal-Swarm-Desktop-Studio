@@ -841,7 +841,12 @@ export const CLAUDE_READONLY_SETTINGS = Object.freeze({ disableAllHooks: true })
 export function emptyMcpConfigPath(dir = null) {
   let targetDir = dir || mcpLaunch.dataDir;
   if (!targetDir) {
-    if (!fallbackMcpDir) fallbackMcpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-mcp-"));
+    if (!fallbackMcpDir) {
+      const own = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-mcp-"));
+      fallbackMcpDir = own;
+      // Runs read the file for as long as this process lives, so its own folder goes when it ends. Folders of other processes are never touched.
+      process.once("exit", () => { try { fs.rmSync(own, { recursive: true, force: true }); } catch { /* a CLI still holds it */ } });
+    }
     targetDir = fallbackMcpDir;
   }
   const file = path.join(targetDir, "hivemind-mcp-none.json");

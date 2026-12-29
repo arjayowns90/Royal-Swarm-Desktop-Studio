@@ -4,6 +4,7 @@
 //
 // Does NOT own: reading or saving chat messages (studio.mjs). Nothing in here starts work.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 /** Characters of worker reports in one review. */
@@ -44,28 +45,43 @@ export function clipReport(text, max, { file = null } = {}) {
   return { text: `${s.slice(0, head).trimEnd()}${mark(room)}${s.slice(s.length - (room - head)).trimStart()}`, clipped: true };
 }
 
+/**
+ * v1.1.7: an error of the system names files with their full path, and that holds the name of the Windows account. What goes into a chat or a
+ * prompt keeps the file name, or the place in the project folder.
+ */
+export function withoutPaths(text, root = null) {
+  let s = String(text ?? "");
+  for (const [dir, as] of [[root, "<project>"], [os.homedir(), "<home>"]]) if (dir) for (const d of new Set([dir, dir.replace(/\\/g, "/")])) for (let at = s.toLowerCase().indexOf(d.toLowerCase()); at >= 0; at = s.toLowerCase().indexOf(d.toLowerCase(), at + as.length)) s = s.slice(0, at) + as + s.slice(at + d.length);
+  return s.replace(/(["'])(?:\\\\\?\\)?(?:[A-Za-z]:[\\/]|\\\\|<home>)[^"'\r\n]*?([^\\/"'\r\n]*)\1/g, "$1$2$1").replace(/[A-Za-z]:[\\/]+Users[\\/]+(?:[^\\/:*?"'<>|\r\n]+(?=[\\/])|[^\\/\s"']+)/gi, "<home>"); // a name may hold spaces: up to the next separator
+}
+
 const bytes = (s) => Buffer.byteLength(s, "utf8");
 const oneLine = (s, max) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1).toWellFormed().replace(/\ufffd$/, "")}…` : t; };
 /** Characters of one note in the review, from the most to the least the notes are cut down to before any of them is left out. */
 const NOTE_CHARS = Object.freeze([700, 400, 200, 120]);
 /**
  * HST-33: the notes section of Queen Bee's review in at most `room` bytes, the newest notes first in line. Shortened and missing notes are
- * always told. "" = there are no notes. Only the line that says so is left when there is no room at all.
+ * always told; when there is only room for the line that says so, that line is left. "" = there are no notes, or not even that line fits. onShown(list) hears which notes are in it.
  */
-export function fitNotes(notes, { room = Infinity, most = 30 } = {}) {
-  if (!notes.length) return "";
+export function fitNotes(notes, { room = Infinity, most = 30, onShown = null } = {}) {
+  if (!notes.length || room <= 0) { onShown?.([]); return ""; }
   const text = (list, chars) => {
     const gone = notes.length - list.length; const cut = list.some((n) => oneLine(n, chars) !== oneLine(n, NOTE_CHARS[0]));
     return ["\n## Notes", ...list.map((n) => `- ${oneLine(n, chars)}`), ...(cut ? ["- (long notes are shortened here to fit)"] : []), ...(gone ? [`- (${gone} older notes are not shown)`] : [])].join("\n");
   };
   let list = notes.slice(-most);
-  for (const chars of NOTE_CHARS) { const t = text(list, chars); if (bytes(t) <= room) return t; }
+  for (const chars of NOTE_CHARS) { const t = text(list, chars); if (bytes(t) <= room) { onShown?.(list); return t; } }
   while (list.length && bytes(text(list, NOTE_CHARS.at(-1))) > room) list = list.slice(1);
-  return text(list, NOTE_CHARS.at(-1));
+  onShown?.(list);
+  const t = text(list, NOTE_CHARS.at(-1));
+  return bytes(t) <= room ? t : "";
 }
+/** The least that is ever said about a department: its name and its status, one line each. */
+export const reportLines = (items, chars = 60) => ["(no room for this report or any other: they are in the chats of the departments)", ...items.map((r) => `- ${oneLine(r.name || r.head, chars)}${r.status ? `: ${r.status}` : ""}`)].join("\n");
 /**
- * HST-33: the department reports of Queen Bee's review in at most `room` bytes. items: [{ head, body, end }]. They share the room, and every
- * cut carries its mark. Without room for the shortest useful piece only the heads are left, each with a line that says so.
+ * HST-33: the department reports of Queen Bee's review in at most `room` bytes. items: [{ head, body, end, name, status }]. They share the room,
+ * and every cut carries its mark. Without room for the shortest useful piece only the heads are left, each with a line that says so, then one
+ * line per department. "" = not even those fit: a list never leaves a department out silently, and never goes over its room.
  */
 export function fitReports(items, { room = Infinity, chars = REVIEW_REPORT_CHARS_INLINE } = {}) {
   const share = (n) => { const each = shareBudget(items.map((r) => r.body.length), n); return items.map((r, i) => `${r.head}\n${clipReport(r.body, each[i]).text.toWellFormed()}${r.end}`).join("\n\n"); };
@@ -73,10 +89,8 @@ export function fitReports(items, { room = Infinity, chars = REVIEW_REPORT_CHARS
   let text = share(n);
   while (bytes(text) > room && n > 200) { n = Math.floor(n * Math.min(0.9, Math.max(0.5, room / bytes(text)))); text = share(n); }
   if (bytes(text) <= room) return text;
-  const bare = (list) => [...list.map((r) => `${r.head}\n(There was no room for this report. It is in the chat of the department.)${r.end}`), ...(list.length < items.length ? [`(${items.length - list.length} more departments are not shown)`] : [])].join("\n\n");
-  let list = items;
-  while (list.length && bytes(bare(list)) > room) list = list.slice(0, -1);
-  return bare(list);
+  const bare = items.map((r) => `${r.head}\n(There was no room for this report. It is in the chat of the department.)${r.end}`).join("\n\n");
+  return [bare, reportLines(items), reportLines(items, 24)].find((t) => bytes(t) <= room) ?? "";
 }
 
 /**

@@ -2,10 +2,11 @@
 // streamed backups, priority-ordered rules cap, honest byte-cap Context meter, thread-pinned sends, project-scoped
 // drafts/diff comments + New Chat isolation, and no personal literals in shipped code
 // incremental SQLite row writes, debounced compact browser_data.json, slim sequence-guarded state refreshes
-// (docs/DESIGN_RULES.md DAT-01..08, CTX-01..05), bounded backup hygiene (DAT-09), safe attachment GC (DAT-10) the confined project scaffold (DAT-11) and the tidy data folder (DAT-12).
+// (docs/DESIGN_RULES.md DAT-01..08, CTX-01..05), bounded backup hygiene (DAT-09), safe attachment GC (DAT-10) the confined project scaffold (DAT-11), the tidy data folder (DAT-12),
+// the vault that is never replaced on its own (DAT-15), and secrets kept out of worker output (DAT-16) and the Diffs tab (DAT-17).
 import os from "node:os";
 import { contractProblems } from "./_contracts.mjs";
-import { verdict, blockAfter, stripJsComments } from "./_scan.mjs";
+import { verdict, blockAfter, matchParen, stripJsComments } from "./_scan.mjs";
 
 // DAT-04 helpers. The retired personal Stop Work default is assembled from parts so no file in this repo carries it.
 const LEGACY_PERSONAL_TIME = new RegExp(String.raw`\b${"09"}:${"58"}\b`);
@@ -49,6 +50,7 @@ export const guardMeta = {
     "data_safety:attachment-gc-safe",
     "data_safety:clean-data-layout",
     "data_safety:legacy-data-copied-once", "data_safety:legacy-cleanup-verified",
+    "data_safety:vault-never-reset", "data_safety:worker-secrets-masked", "data_safety:diff-secrets-hidden",
   ],
 };
 
@@ -514,6 +516,78 @@ export async function run(ctx) {
     else if (/exePath|binPath|installPath|\.path\b|\benv\b|apiKey|accessToken|token|credential|homedir/i.test(save)) personal.push("server/cli_plugins.mjs: cli_plugins_cache.json must never store an exePath, path, env, token or credential");
   }
   out.push(verdict("data_safety:no-personal-literals", personal));
+
+  // DAT-15 (v1.1.7): a vault that cannot be read is an error, never an empty vault that the next save writes over it
+  {
+    const F = "server/password_vault.mjs";
+    const pv = stripJsComments(ctx.text(F) || "");
+    const part = (head, tail) => { const i = pv.indexOf(head); const j = i < 0 ? -1 : pv.indexOf(tail, i + head.length); return j < 0 ? "" : pv.slice(i, j); };
+    const p = [];
+    const reads = part("function readVaultFile()", "async function ensureLoaded(");
+    if (!/if \(err\?\.code === "ENOENT"\) return null;\s*throw err;/.test(reads) || (reads.match(/return null/g) || []).length !== 1) p.push(`${F}: readVaultFile() may treat only a missing file as "no vault yet"`);
+    const loads = part("async function ensureLoaded()", "function inOrder(");
+    if (!/catch \(err\) \{\s*throw unreadableErr\(err\);/.test(loads) || /entries = \[\]/.test(loads)) p.push(`${F}: ensureLoaded() must throw when the vault cannot be read, never start with an empty list`);
+    if (!/load\.catch\(\(\) => \{ if \(loadPromise === load\) loadPromise = null; \}\)/.test(loads)) p.push(`${F}: a failed load must not be remembered`);
+    const opens = part("async unprotect(", "export function createPasswordVault(");
+    if (!/if \(!createIfMissing\) throw /.test(part("function getKey(", "async protect(")) || /createIfMissing\s*:(?!\s*false\b)/.test(opens) || !/createDecipheriv\([^;]*\bgetKey\(\{\s*createIfMissing\s*:\s*false\s*\}\)/.test(opens) || (opens.match(/\bgetKey\(/g) || []).length !== 1) p.push(`${F}: reading must never make a new vault key`);
+    const change = part("function mutate(", "function toPublicMeta(");
+    const wrote = change.indexOf("await writeFileAtomic(vaultPath");
+    if (!/structuredClone\(await ensureLoaded\(\)\)/.test(change) || wrote < 0 || change.indexOf("entries = next;") < wrote) p.push(`${F}: mutate() must change a copy and keep it only after it is on disk`);
+    const fresh = part("startNewVault() {", "async upsert(");
+    const moved = fresh.indexOf("await renameWithRetry(vaultPath, keptAs");
+    if (!/if \(readable\) throw /.test(fresh) || moved < 0 || fresh.indexOf("entries = [];") < moved || /unlink|rmSync/.test(fresh)) p.push(`${F}: startNewVault() must refuse a readable vault and move the old file to a backup first`);
+    out.push(verdict("data_safety:vault-never-reset", p));
+  }
+
+  // DAT-16 (v1.1.7): one list of token shapes for Git saving, reviewers and worker output
+  {
+    const S = "server/secret_patterns.mjs"; const K = "server/keystore.mjs"; const U = "server/uncommitted_files.mjs";
+    const sp = stripJsComments(ctx.text(S) || ""); const ks = stripJsComments(ctx.text(K) || ""); const uf = stripJsComments(ctx.text(U) || "");
+    const p = [];
+    const shapes = /const SERVICE_TOKENS = \[([\s\S]*?)\n\];/.exec(sp)?.[1] || "";
+    for (const [name, text] of [["GitLab", "\\bgl(?:pat|"], ["Slack", "\\bxox["], ["Slack app", "\\bxapp-"], ["npm", "\\bnpm_["], ["Hugging Face", "\\bhf_["]]) if (!shapes.includes(text)) p.push(`${S}: SERVICE_TOKENS lost the ${name} token shape`);
+    if (!/SERVICE_TOKENS_ALL = Object\.freeze\(SERVICE_TOKENS\.map\(/.test(sp) || !/export const SECRET_TEXT = \[[\s\S]*?\.\.\.SERVICE_TOKENS,/.test(sp)) p.push(`${S}: SERVICE_TOKENS_ALL and SECRET_TEXT must both come from SERVICE_TOKENS`);
+    // Every start of a token is held back in the live stream: the list below, and every GitLab kind the shape knows
+    const kinds = /\\bgl\(\?:([a-z|]+)\)-/.exec(shapes)?.[1].split("|") || [];
+    const starts = [...(/SERVICE_TOKEN_STARTS = Object\.freeze\(\[([^\]]*)\]\)/.exec(sp)?.[1] || "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+    const GITLAB = ["pat", "dt", "rt", "rtr", "ptt", "cbt", "soat", "ft", "agent", "oas", "imt", "ffct", "wt", "jsrt", "hcat"];
+    for (const k of GITLAB) if (!kinds.includes(k)) p.push(`${S}: SERVICE_TOKENS lost the GitLab token gl${k}-`);
+    for (const s of new Set([...[...GITLAB, ...kinds].map((k) => `gl${k}-`), "xoxa-", "xoxb-", "xoxe-", "xoxe.", "xoxp-", "xoxr-", "xoxs-", "xapp-", "npm_", "hf_"])) if (!starts.includes(s)) p.push(`${S}: SERVICE_TOKEN_STARTS must hold back ${s}`);
+    if (/^\s*import\b/m.test(sp)) p.push(`${S}: must import nothing (every module may use it)`);
+    const at = ks.indexOf("export function scrubWorkerText("); const b = at < 0 ? -1 : ks.indexOf(") {\n", at);
+    if (b < 0 || !/for \(const re of SERVICE_TOKENS_ALL\) s = s\.replace\(re, "\[redacted\]"\);/.test(blockAfter(ks, b + 2))) p.push(`${K}: scrubWorkerText() must remove every shape of SERVICE_TOKENS_ALL`);
+    if (!/const CRED_PREFIXES = Object\.freeze\(\[[^\]]*\.\.\.SERVICE_TOKEN_STARTS\]\)/.test(ks)) p.push(`${K}: CRED_PREFIXES must hold back the start of every service token`);
+    if (!/from "\.\/secret_patterns\.mjs"/.test(uf) || /const SECRET_(?:TEXT|NAMES) = /.test(uf)) p.push(`${U}: must use server/secret_patterns.mjs and keep no own list`);
+    out.push(verdict("data_safety:worker-secrets-masked", p));
+  }
+
+  // DAT-17 (v1.1.7): what the Diffs tab gets never shows the content of a file with a password or key
+  {
+    const D = "server/diff_parts.mjs"; const C = "server/checkpoints.mjs"; const W = "server/git_worktrees.mjs"; const I = "server/index.mjs";
+    const [dp, cp, wt, ix] = [D, C, W, I].map((f) => stripJsComments(ctx.text(f) || ""));
+    const p = [];
+    if (!/safeParts\(p\.text, checks\)\.skipped\[0\]\?\.why/.test(dp) || !/out \+= why \? `\$\{headOf\(p\.text\)\.trimEnd\(\)\}\\n\$\{HIDDEN_NOTE\[why\]\}\\n` : p\.text;/.test(dp)) p.push(`${D}: maskSecretParts() must put a note in place of the lines of a file with a secret`);
+    if (!/const shown = \(text, secrets\) => cap\(secrets \? maskSecretParts\(text, secrets, /.test(cp)) p.push(`${C}: shown() must mask before it cuts`);
+    for (const [what, re] of [["diffTrees()", /return shown\(r\.stdout, secrets\);/], ["branchDiff()", /\.\.\.shown\(d\.stdout, secrets\)/], ["uncommittedDiff()", /let text = secrets \? maskSecretParts\(d\.stdout, secrets, /], ["uncommittedDiff() for new files", /untrackedPreview\(root, rel, \{ secrets \}\)/]]) if (!re.test(cp)) p.push(`${C}: ${what} must mask with the caller's secrets`);
+    const named = cp.indexOf("if (secrets?.secretName(rel)) return"); const opened = cp.indexOf("fs.", cp.indexOf("export function untrackedPreview("));
+    if (named < 0 || opened < named || !/if \(secrets\?\.secretText\(/.test(cp)) p.push(`${C}: untrackedPreview() must check the name before it opens the file, and then the text`);
+    if (!/diffTrees\(wt\.path, forkPoint, snap\.tree, \{ secrets \}\)/.test(wt)) p.push(`${W}: diff() must pass its secrets on`);
+    if (!/const SCREEN_SECRETS = Object\.freeze\(\{ secretName, secretText, isCode: isSourceCode \}\);/.test(ix)) p.push(`${I}: SCREEN_SECRETS must hold all three checks`);
+    // Every call, on one line or on many, sent at once or kept in a variable first. A bare name (another name for the function) is refused too.
+    const code = ix.replace(/^import\b[^;]*;/gm, "");
+    const calls = [...code.matchAll(/\b(?:worktrees\s*\??\.\s*diff|uncommittedDiff|diffTrees|branchDiff)\b(?!\s*:)/g)];
+    for (const m of calls) {
+      const open = m.index + m[0].length + /^\s*/.exec(code.slice(m.index + m[0].length))[0].length;
+      const end = code[open] === "(" ? matchParen(code, open) : -1;
+      if (end < 0 || !/[{,]\s*secrets\s*:\s*SCREEN_SECRETS\s*,?\s*\}\s*,?\s*$/.test(code.slice(open + 1, end))) p.push(`${I}: a difference goes to the screen without SCREEN_SECRETS: ${code.slice(m.index, m.index + 100).replace(/\s+/g, " ")}`);
+    }
+    if (calls.length < 5) p.push(`${I}: the routes of the Diffs tab were not found`);
+    if (!/const FILE_START = \/\^diff --\(\?:git\|cc\|combined\) \/gm;/.test(dp) || (dp.match(/fileStarts\((?:s|text)\)/g) || []).length < 2) p.push(`${D}: a file with an open merge conflict (diff --cc, diff --combined) must be a part of its own`);
+    const g = ix.indexOf('"/api/git/diff"'); const route = g < 0 ? "" : blockAfter(ix, g);
+    const masked = (route.match(/maskSecretParts\(\s*r\.stdout\s*,\s*SCREEN_SECRETS\s*\)/g) || []).length;
+    if (!masked || (route.match(/\bstdout\b/g) || []).length !== masked) p.push(`${I}: /api/git/diff must mask what it sends`);
+    out.push(verdict("data_safety:diff-secrets-hidden", p));
+  }
 
   return out;
 }

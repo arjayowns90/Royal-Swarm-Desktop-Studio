@@ -1667,6 +1667,12 @@ export function antigravityTranscript(root, id) {
   return CHAT_ID_RE.test(String(id || "")) ? antigravityFile(root, id) : null;
 }
 
+const NAME_UUID_RE = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+/** v1.1.7: does the file name itself carry a chat id? (A Codex log is named by its uuid, every other log by its stem.) */
+function nameHoldsId(c) {
+  return c.source === "codex" ? NAME_UUID_RE.test(String(c.stem || "")) : CHAT_ID_RE.test(String(c.stem || ""));
+}
+
 /** Stable chat id from the file name (Claude forks share their parent's sessionId, so the file stem is the id). */
 export function idOf(c) {
   if (c.source === "codex") {
@@ -2062,8 +2068,15 @@ export async function loadChat({ homeDir = os.homedir(), source, id, file = null
     const all = roots.flatMap((r) => FINDERS[source](r)); // v1.2.26 audit R3: never pass flatMap's index as `ls`
     cands = all.filter((c) => c.stem === id || idOf(c) === id);
     if (!cands.length) {
-      // The id may come from inside the file (sessionId / session_meta) rather than the file name.
-      for (const c of all) { if ((await readHead(c.file, 64 * 1024, { zstd })).includes(id)) cands.push(c); }
+      // V2M-08: the id may come from inside the file (sessionId / session_meta), but only when its name carries none,
+      // the log's own id is exactly this one, and one single log says so. A log that merely mentions the id is another chat.
+      for (const c of all) {
+        if (nameHoldsId(c)) continue;
+        let own = null;
+        try { own = (await parseChatFile({ ...c, mtime: 0 }, { zstd, max: 1 }))?.id; } catch { continue; } // unreadable: never a match
+        if (own === id) cands.push(c);
+      }
+      if (cands.length !== 1) cands = [];
     }
   }
   // v2.4.2 R2-H5: stat every duplicate, then walk them in the SAME canonical order the listing used (newest mtime, path

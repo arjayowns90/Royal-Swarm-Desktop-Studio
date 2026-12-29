@@ -29,10 +29,11 @@ import { StateStore } from "../server/state_store.mjs";
 import { rmDirRetry } from "../scripts/boot_probe.mjs";
 import { startDemo } from "../scripts/demo_server.mjs";
 import { openCdpPage } from "../scripts/v1210_scrubber_proof.mjs";
+import { tempDir } from "./temp_dirs.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const mkTmp = (n) => fs.mkdtempSync(path.join(os.tmpdir(), `hmd-v1230-${n}-`));
+const mkTmp = (n) => tempDir(`hmd-v1230-${n}-`);
 const FAKE_TOKEN = "sk-ant-oat01-FAKE-v1230-TOKEN-never-leak-0000";
 
 // ---- tiny dependency-free PNG writer (synthetic gradient + soft honeycomb rings) for the slideshow fixtures

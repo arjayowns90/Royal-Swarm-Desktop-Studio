@@ -81,7 +81,7 @@ Royal-Swarm stops trying the same thing again and asks the user with one card. N
 
 | Constant | Value | Where | Meaning |
 |---|---|---|---|
-| `STUCK_TRIGGERS` | task_exhausted, same_attempt_twice, wax_seal_repeat, blind_review_repeat, qa_findings | server/stuck_loop.mjs | What counts as stuck |
+| `STUCK_TRIGGERS` | task_exhausted, same_attempt_twice, wax_seal_repeat, blind_review_repeat, qa_findings, open_findings | server/stuck_loop.mjs | What counts as stuck |
 | `STUCK_EXCLUDED` | quota, auth, conflict, timeout, stall, blocked_asset, stopped, tool_denied | server/stuck_loop.mjs | What never counts |
 | `STUCK_ACTIONS` | investigate, council, retry, leave | server/stuck_loop.mjs | The four buttons |
 | `STUCK_TAIL_MAX_CHARS` | 1600 | server/stuck_loop.mjs | Longest piece of check output that is kept |
@@ -93,6 +93,7 @@ Royal-Swarm stops trying the same thing again and asks the user with one card. N
 - `wax_seal_repeat`: the same check fails with the same error again after the rework, or in the project's next job.
 - `blind_review_repeat`: a confirmed Blind Review finding is still there after its fix round.
 - `qa_findings`: Check and live test still finds a confirmed problem after its one fix pass (HST-23).
+- `open_findings`: a Checkpointed job finished, and shapes or labels it drew in code hold the production gate closed (MTH-09).
 - Errors are compared without times, paths and numbers. A bare "exit code 1" says nothing about the error, so it never repeats.
 - Buttons: Fresh-Eyes Investigator (one read-only run that sees the failure and the code, never an older diagnosis), Ask a
   Council (opens the start card of a stuck-bug council; its answer becomes a new brief on this card and starts nothing), Try a

@@ -25,7 +25,7 @@ import { DatabaseSync, backup as sqliteBackup } from "node:sqlite";
 import { DB_FILENAME, DB_SCHEMA_VERSION, canonicalJson, openDatabase, readMeta, readFullState, writeFullState, quickCheck, checkpoint, foldCompactedArchivesIntoState } from "./db_store.mjs";
 import { V2_MARKER_NAME } from "./db_migrate.mjs";
 import { insideWithoutLinks, isUncPath } from "./local_open.mjs";
-import { createPasswordVault } from "./password_vault.mjs";
+import { createPasswordVault, isVaultUnreadable } from "./password_vault.mjs";
 import { hygieneLock, reconcileQuarantineForBackup, enforceBackupRetention, HYGIENE_STATE_FILE, HYGIENE_TRASH_DIR } from "./storage_hygiene.mjs"; // v2.4.3 DAT-03 / DAT-09 / DAT-10
 import { CACHE_DIR, CACHE_FILES, backupFile, backupLabel, cacheFile, readableCacheFile } from "./data_layout.mjs"; // v2.12.1 (DAT-12)
 import { MACHINE_LOCAL_FILE } from "./voice_models.mjs"; // v2.4.3 SET-06 machine-local models folder
@@ -561,10 +561,16 @@ async function writeEncryptedBackup({ dataDir, password, includeVault = true, de
   const dir = assertLocalPath(dataDir, "dataDir");
   const src = await readSourceData({ dataDir: dir, dbWorkerClient });
   let vault = null;
+  let vaultOmitted = null; // DAT-15: the saved logins could not be read; the rest is still backed up and the result says so
   if (includeVault) {
     const fn = typeof vaultExport === "function" ? vaultExport : defaultVaultExport(dir);
-    const list = fn ? await fn() : [];
-    vault = Array.isArray(list) ? list : [];
+    try {
+      const list = fn ? await fn() : [];
+      vault = Array.isArray(list) ? list : [];
+    } catch (e) {
+      if (!isVaultUnreadable(e)) throw e;
+      vaultOmitted = "Your saved logins could not be read, so they are NOT in this backup.";
+    }
   }
   const createdAt = Number(now());
   const header = {
@@ -577,7 +583,7 @@ async function writeEncryptedBackup({ dataDir, password, includeVault = true, de
     deviceId: String(deviceId || src.meta?.device_id || "dev_unknown").slice(0, 128),
     revision: toRevision(revision ?? src.meta?.revision ?? 0),
     createdAt,
-    includesVault: Boolean(includeVault),
+    includesVault: Boolean(includeVault) && !vaultOmitted,
     sourceType: src.sourceType,
     appVersion: String(appVersion || "").slice(0, 64),
   };
@@ -628,6 +634,7 @@ async function writeEncryptedBackup({ dataDir, password, includeVault = true, de
     mediaCapBytes: maxMediaBytes ?? BACKUP_MEDIA_MAX_BYTES,
     excludedRenders: extras.excludedRenders || { count: 0, bytes: 0, folder: null }, // never silent: these stay on this PC
     machineLocalNotExported: [...BACKUP_MACHINE_LOCAL],
+    ...(vaultOmitted ? { vaultOmitted } : {}),
   };
   return { header, outPath, bytes, sha256: digest, report };
 }
@@ -846,14 +853,20 @@ export async function restoreEncryptedBackup({ filePath, password, dataDir, vaul
   const { header, bundle } = await decryptBackupFile({ filePath, password });
   const applied = await hygieneLock.run("restore", () => applyRestorePayload({ dataDir, bundle, backupExisting, targetStorage, now }));
   void enforceBackupRetention(dataDir, { now }); // v2.4.3 DAT-09 writer-side cap for the new pre-restore copy
-  const restoredVaultCount = await importVault(bundle, vaultImport);
-  return { ok: true, sourceType: bundle.sourceType, restoredVaultCount, header: publicHeader(header), ...applied };
+  const logins = await importVault(bundle, vaultImport);
+  return { ok: true, sourceType: bundle.sourceType, ...logins, header: publicHeader(header), ...applied };
 }
 
 async function importVault(bundle, vaultImport) {
-  if (!Array.isArray(bundle.vault) || typeof vaultImport !== "function") return 0;
-  const r = await vaultImport(bundle.vault);
-  return Number.isFinite(r?.added) ? r.added : bundle.vault.length;
+  if (!Array.isArray(bundle.vault) || !bundle.vault.length || typeof vaultImport !== "function") return { restoredVaultCount: 0 };
+  try {
+    const r = await vaultImport(bundle.vault);
+    return { restoredVaultCount: Number.isFinite(r?.added) ? r.added : bundle.vault.length };
+  } catch (e) {
+    if (!isVaultUnreadable(e)) throw e;
+    // DAT-15: everything else is restored; the backup still holds the logins, so they can be restored later
+    return { restoredVaultCount: 0, vaultOmitted: "The saved logins on this PC could not be read, so the logins in this backup were NOT restored. Start a new vault, then restore again." };
+  }
 }
 
 /**
@@ -879,8 +892,8 @@ async function stageEncryptedRestoreUnlocked({ filePath, password, dataDir, vaul
   for await (const c of encodeBundle3({ ...data, vault: null, extras: { stores: ex.stores || {}, skippedAttachments: ex.skippedAttachments || [], attachments: (ex.attachments || []).filter((a) => a.verified !== false), pluginFiles: (ex.pluginFiles || []).filter((p) => p.verified !== false).map((p) => ({ rel: p.path, data: p.data })), mediaFiles: (ex.mediaFiles || []).filter((f) => f.verified !== false && safeMediaRelPath(f.path)).map((f) => ({ rel: f.path, data: f.data })), skippedMediaFiles } })) chunks.push(c);
   writeFileAtomic(path.join(stageDir, "payload.json.gz"), await gzipAsync(Buffer.concat(chunks)));
   writeFileAtomic(path.join(stageDir, "restore.json"), Buffer.from(JSON.stringify({ stagedAt: Number(now()), sourceType: bundle.sourceType, header: publicHeader(header) }), "utf8"));
-  const restoredVaultCount = await importVault({ vault }, vaultImport);
-  return { ok: true, staged: true, restartRequired: true, sourceType: bundle.sourceType, restoredVaultCount, skippedMediaFiles, header: publicHeader(header) };
+  const logins = await importVault({ vault }, vaultImport);
+  return { ok: true, staged: true, restartRequired: true, sourceType: bundle.sourceType, ...logins, skippedMediaFiles, header: publicHeader(header) };
 }
 
 /** Startup hook (before the state store opens): apply a staged restore. Never throws; a failed stage is set aside. */

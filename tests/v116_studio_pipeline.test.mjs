@@ -319,7 +319,7 @@ describe("6. files GitHub refuses (HST-34)", { concurrency: 2 }, () => {
   });
   test("marked for Git LFS while LFS is not set up: Git would hold the whole file, so the save is refused", async () => {
     const dir = await makeRepo(); for (const k of ["process", "clean", "smudge"]) await git(dir, "config", `filter.lfs.${k}`, ""); await git(dir, "config", "filter.lfs.required", "false");
-    write(dir, ".gitattributes", "*.bin filter=lfs -text\n"); big(dir, "huge.bin", GITHUB_MAX_FILE_BYTES + 1); const check = await listUncommitted(dir); assert.equal(by(check, "huge.bin").locked, false, "the list trusts the setting");
+    write(dir, ".gitattributes", "*.bin filter=lfs -text\n"); big(dir, "huge.bin", GITHUB_MAX_FILE_BYTES + 1); const check = await listUncommitted(dir); assert.equal(by(check, "huge.bin").locked, true, "a line in .gitattributes alone keeps nothing"); assert.doesNotMatch(by(check, "huge.bin").reason, /kept in Git LFS/);
     const head = await git(dir, "rev-parse", "HEAD"); await assert.rejects(saveTicked(dir, { paths: [".gitattributes", "huge.bin"], fingerprint: check.fingerprint }), (e) => e.code === "file_locked" && /huge\.bin cannot be saved: Larger than 100 MB/.test(e.message)); assert.equal(await git(dir, "rev-parse", "HEAD"), head);
   });
   test("with Git LFS: the file is saved, and a branch with it is merged", { skip: !lfs && "Git LFS is not installed here" }, async () => {
@@ -363,7 +363,7 @@ describe("7. the button that allows drawn files, and what it leaves behind (MTH-
     await h.go(); await settled(h); const { items } = h.cards()[0].meta.questions; assert.equal(items[0].options.includes(STUCK_ALLOW_LABEL), false);
     const other = { ruleId: "NO-CIRCLES", file: "ui/one.gd" }; const ok = { ruleId: "NO-RECTS", file: "ui/one.gd" }; assert.equal(gate.drawnFiles(h.pid, [other]), null); assert.equal(gate.drawnFiles(h.pid, [ok, other]), null); const { revision } = gate.drawnFiles(h.pid, [ok]);
     assert.throws(() => gate.allowDrawnFiles({ projectId: h.pid, blocks: [ok, other], revision, userInitiated: true }), (e) => e.status === 400); assert.deepEqual(grantsOf(h), []);
-    for (const id of ["NO-PRIMITIVE-ART", "NO-PLACEHOLDER-WORDS"]) assert.equal(allowsDrawn(custom(id, ["x"])), true, id); assert.equal(allowsDrawn(WORDS), true); assert.equal(allowsDrawn(BAN), true); assert.equal(allowsDrawn(custom("NO-CIRCLES", ["x"])), false); assert.equal(allowsDrawn(undefined), false);
+    for (const id of ["NO-PRIMITIVE-ART", "NO-PLACEHOLDER-WORDS"]) { assert.equal(allowsDrawn(custom(id, ["draw_rect("], [])), true, id); assert.equal(allowsDrawn(custom(id, [], [])), true, id); assert.equal(allowsDrawn(custom(id, ["x"], [])), false, `${id}: a word that draws nothing`); } assert.equal(allowsDrawn(WORDS), true); assert.equal(allowsDrawn(BAN), true); assert.equal(allowsDrawn(custom("NO-CIRCLES", ["x"])), false); assert.equal(allowsDrawn(undefined), false);
   });
   test("the contract changed after the card was made: the click is refused and nothing starts", async () => {
     const state = { n: 0 }; const h = await makeHive({ run: draw(["ui/one.gd"], state) }); const gate = await openGate(h); await h.go(); await settled(h); const tries = state.n;

@@ -22,6 +22,10 @@ test("all app manifests share the exact same valid semver version", () => {
 
   const cargoLock = read("src-tauri", "Cargo.lock");
   assert.match(cargoLock, new RegExp(`name = "royal-swarm-desktop-studio"\\r?\\nversion = "${esc}"`), "Cargo.lock version must match package.json");
+
+  // v1.1.7: the README said 1.1.3 for three releases, because only a slower suite looked at it
+  const shown = [...read("README.md").matchAll(/\*\*Version (\S+) \(RSDS\)\*\*/g)].map((m) => m[1]);
+  assert.deepEqual(shown, [ver], "README.md must show the package.json version exactly once");
 });
 
 test("no test file hardcodes the current package version or pins README changelog version range", () => {

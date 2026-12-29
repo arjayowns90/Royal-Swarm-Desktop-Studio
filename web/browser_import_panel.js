@@ -16,6 +16,9 @@ export function mountBrowserImportPanel(container) {
   let vaultConflicts = 0;
   let vaultEnc = "Windows DPAPI (CurrentUser)";
   let vaultQuery = "";
+  let vaultProblem = ""; // DAT-15: why the saved logins cannot be read ("" = they can)
+  let askNewVault = false;
+  let startingVault = false; // the new vault is being made right now
   let addOpen = false;
   const revealed = new Map(); // id -> plaintext password (cleared when re-rendering or toggled off)
 
@@ -35,7 +38,16 @@ export function mountBrowserImportPanel(container) {
         }).join("")
       : `<div class="desc" style="margin:0">Scanning installed browsers…</div>`;
 
-    const vaultRows = vaultItems.length
+    const vaultRows = vaultProblem
+      ? `<div class="bi-summary" role="alert" data-bi-vault-problem>${esc(vaultProblem)}</div>
+        <div class="bi-vbar">${askNewVault
+          ? `<span class="desc">The old file is renamed and kept. The new vault starts empty.</span>
+            <button type="button" class="btn-primary" data-bi-vault-new-yes${startingVault ? " disabled" : ""}>Yes, Start a New Vault</button>
+            <button type="button" class="btn-sm" data-bi-vault-new-no${startingVault ? " disabled" : ""}>Cancel</button>`
+          : `<button type="button" class="btn-primary" data-bi-vault-retry>Try Again</button>
+            <button type="button" class="btn-sm" data-bi-vault-new>Start a New Vault</button>`}
+        </div>`
+      : vaultItems.length
       ? vaultItems.map((it) => {
           const revPw = revealed.get(it.id);
           const conflictPill = it.conflict
@@ -219,6 +231,26 @@ export function mountBrowserImportPanel(container) {
       };
     }
 
+    const onVault = (sel, fn) => { const b = container.querySelector(sel); if (b) b.onclick = fn; };
+    onVault("[data-bi-vault-retry]", () => refreshVault());
+    onVault("[data-bi-vault-new]", () => { askNewVault = true; render(); });
+    onVault("[data-bi-vault-new-no]", () => { askNewVault = false; render(); });
+    onVault("[data-bi-vault-new-yes]", async () => {
+      if (startingVault) return;
+      startingVault = true; // a second click, or a redraw meanwhile, never sends it twice
+      for (const b of container.querySelectorAll("[data-bi-vault-new-yes], [data-bi-vault-new-no]")) b.disabled = true;
+      try {
+        await api("/api/browser-data/vault/start-new", { confirm: true });
+        toast("New vault started. The old file was kept.", { ms: 2600 });
+      } catch (err) {
+        toast(String(err?.message || err), { error: true });
+      } finally {
+        startingVault = false;
+        askNewVault = false;
+      }
+      await refreshVault();
+    });
+
     for (const b of container.querySelectorAll("[data-bi-del]")) {
       b.onclick = async () => {
         const id = b.dataset.biDel;
@@ -241,7 +273,11 @@ export function mountBrowserImportPanel(container) {
       vaultTotal = Number(res?.total) || 0;
       vaultConflicts = Number(res?.conflicts) || 0;
       if (res?.encryptedWith) vaultEnc = res.encryptedWith;
-    } catch { /* ignore */ }
+      vaultProblem = "";
+      askNewVault = false;
+    } catch (err) {
+      if (err?.data?.code === "VAULT_UNREADABLE") vaultProblem = String(err.message);
+    }
     const selStart = keepFocus ? container.querySelector("[data-bi-vsearch]")?.selectionStart : null;
     render();
     if (keepFocus) {

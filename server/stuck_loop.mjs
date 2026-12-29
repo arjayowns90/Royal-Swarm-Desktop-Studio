@@ -6,7 +6,7 @@
 import crypto from "node:crypto";
 import { scrubWorkerText } from "./keystore.mjs";
 
-export const STUCK_TRIGGERS = Object.freeze(["task_exhausted", "same_attempt_twice", "wax_seal_repeat", "blind_review_repeat", "qa_findings"]);
+export const STUCK_TRIGGERS = Object.freeze(["task_exhausted", "same_attempt_twice", "wax_seal_repeat", "blind_review_repeat", "qa_findings", "open_findings"]);
 /** Never a stuck loop: each of these has its own handling (quota and sign-in failover, merge retry, WRK-24, WRK-30, HST-12) or was the user's wish. */
 export const STUCK_EXCLUDED = Object.freeze(["quota", "auth", "conflict", "timeout", "stall", "blocked_asset", "stopped", "tool_denied"]);
 export const STUCK_ACTIONS = Object.freeze(["investigate", "council", "retry", "leave"]);
@@ -33,7 +33,7 @@ const LOCATION_RE = /(?<!node:)\b[\w.-]+\.[a-z]{1,5}(?::#|\(#)/;
 const NOISE_LINE_RE = /^(?:[#ℹ]\s*)?(?:tests?|pass(?:ed)?|fail(?:ed)?|suites|skipped|todo|cancelled|duration(?:_ms)?)[\s:=]+[#\d.]+\s*(?:ms|s)?$/i;
 /** Says only THAT something failed ("exit code 1", "npm ERR! errno 1"), or repeats the command ("> node check.mjs"): no evidence of what failed. */
 const EMPTY_LINE_RE = /^(?:>\s.*|(?:npm (?:err!|error) )?(?:error:? )?(?:(?:the )?(?:check|command|process|program|script|test)s? )?(?:(?:failed|ended|exited|exit)(?: with)?(?: (?:an? )?(?:exit )?(?:code|status|error)(?: code)?)?|errno|code)[\s:=]*(?:#|elifecycle)?\.?)$/i;
-const oneLine = (s, max = 200) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
+const oneLine = (s, max = 200) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "")}…` : t; };
 
 /** An error without everything that changes from run to run: colours, times, folders, ids and numbers. */
 export function normalizeFailure(text) {
@@ -115,13 +115,14 @@ const WHY = Object.freeze({
   wax_seal_repeat: (e) => `The check "${e.title}" fails again with the same error${e.previousJob ? " as in the last job" : " after the rework"}.`,
   blind_review_repeat: (e) => `A Blind Review finding is still there after its fix: ${e.title}`,
   qa_findings: (e) => `Check and live test still finds this after its fix: ${e.title}.`,
+  open_findings: (e) => `The work is done, but it holds the production gate closed: ${e.title}.`,
 });
 
 /** What the extra button would allow, so nobody clicks it blind. The whole list goes to the chat with the card (server/studio.mjs). */
 const allowText = (e) => {
   const files = [...new Set((e?.contractFiles || []).map((x) => x.file))];
-  if (!files.length) return "";
-  return ` The production contract refused shapes or labels drawn in code in ${files.length === 1 ? files[0] : `${files.length} files (listed above)`}. "${STUCK_ALLOW_LABEL}" makes an exception for ${files.length === 1 ? "that file" : "those files"} and tries again.`;
+  if (!files.length) return e?.allowStale && !e.settled ? ` The production contract changed since this card was made, so "${STUCK_ALLOW_LABEL}" is gone.` : "";
+  return ` The production contract refused shapes or labels drawn in code in ${files.length === 1 ? files[0] : `${files.length} files (listed above)`}. "${STUCK_ALLOW_LABEL}" makes an exception for ${files.length === 1 ? "that file" : "those files"}${e.trigger === "open_findings" ? "" : " and tries again"}.`;
 };
 
 /** The question on the card. Plain words, and never more than the server knows. */

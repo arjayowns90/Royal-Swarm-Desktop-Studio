@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
+import { SERVICE_TOKENS_ALL, SERVICE_TOKEN_STARTS } from "./secret_patterns.mjs";
 import { writeFileAtomic } from "./state_store.mjs";
 import { psHiddenArgs, spawnHidden } from "./subprocess.mjs";
 
@@ -64,6 +65,7 @@ export function scrubWorkerText(text, secrets = []) {
   // v1.2.26 audit: well-known credential SHAPES (each long enough that ordinary prose / ids never match). Before, only
   // a lowercase, word-bounded sk-ant-... was caught: SK-ANT-..., xsk-ant-..., OpenAI, GitHub, Google keys, Bearer
   // tokens and ?key= URL parameters all reached saved logs untouched.
+  for (const re of SERVICE_TOKENS_ALL) s = s.replace(re, "[redacted]"); // GitLab, Slack, npm, Hugging Face (DAT-16)
   return s
     .replace(/sk-ant-[A-Za-z0-9_-]{8,}/gi, "[redacted]")
     .replace(/\bsk-(?:proj-|svcacct-|admin-)[A-Za-z0-9_-]{20,}/g, "[redacted]")
@@ -90,7 +92,7 @@ export function scrubWorkerText(text, secrets = []) {
  */
 const CRED_CHAR = /[A-Za-z0-9._~+/=\-?&:%]/;
 /** Well-known credential prefixes (lower-case; compared case-insensitively). */
-const CRED_PREFIXES = Object.freeze(["bearer", "sk-", "xsk-", "ek-", "rk-", "pk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "aiza"]);
+const CRED_PREFIXES = Object.freeze(["bearer", "sk-", "xsk-", "ek-", "rk-", "pk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "aiza", ...SERVICE_TOKEN_STARTS]);
 const URL_SECRET_PARAM = /[?&](?:key|api_key|apikey|access_token|token)=?$|[?&](?:key|api_key|apikey|access_token|token)=[^&\s"'<>#]*$/i;
 /**
  * v1.2.26 audit R3: does this held tail look like the beginning of a credential? true when a "Bearer" is held, a

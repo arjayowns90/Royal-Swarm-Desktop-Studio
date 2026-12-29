@@ -14,7 +14,12 @@ import { BASELINE_FILE, EXPORT_DIR, EXPORT_FILES, matchesAny, matchesGlob, untou
 import { SCAN_SKIP_DIRS } from "./studio_ownership.mjs";
 import { arr } from "./shared_utils.mjs";
 
-const MAX_TEXT_BYTES = 1024 * 1024;
+/** The largest text file that is read, now and as it was before a job (MTH-10). A larger script is named as not checked, never called clean. */
+const MAX_TEXT_BYTES = 16 * 1024 * 1024;
+/** The search for users of an asset reads many files, so it stops at smaller ones. */
+const MAX_CONSUMER_BYTES = 1024 * 1024;
+/** So much text of large files is read in one check; the files after that are named and looked at by the next one. */
+const MAX_LARGE_TEXT_TOTAL = 256 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 64 * 1024 * 1024;
 const MAX_FILES_CHECKED = 4000;
 /** So many unclear findings of one check are listed. A clear one is never left out, and a file whose finding is not listed is named in LIMIT_KEY. */
@@ -39,13 +44,28 @@ export const TEST_FILE_RE = /(?:^|\/)(?:tests?|__tests__|spec)\/|(?:\.|_)(?:test
 export const TEXT_DETECTORS = Object.freeze(["literal_token_in_globs", "placeholder_wording_scan"]);
 /** The rules an upgrade proposes for stand-ins drawn in code (methods_upgrade.mjs). */
 const DRAWN_RULES = new Set(["NO-PRIMITIVE-ART", "NO-PLACEHOLDER-WORDS"]);
+/** The calls that draw a shape in code, per engine: what such a rule bans (methods_upgrade.mjs), and the only ones an exception for drawn things can answer. */
+export const DRAW_CALLS = Object.freeze({
+  godot: Object.freeze(["draw_rect", "draw_circle", "draw_polygon", "draw_colored_polygon"]), unity: Object.freeze(["CreatePrimitive", "DrawWireCube", "Debug.DrawLine"]), other: Object.freeze(["DrawDebugBox", "DrawDebugSphere", "draw_rect"]),
+});
+/** Are all words of this rule known drawing calls or built-in stand-in words? A rule without words of its own only uses the built-in ones. */
+const onlyDrawn = (rule) => arr(rule?.detector?.literals).every((t) => { const word = String(t).trim().replace(/\($/, ""); return Object.values(DRAW_CALLS).some((l) => l.includes(word)) || PLACEHOLDER_WORDS.some((w) => w.word === word || w.word.replace(/["']/g, "") === word); });
 /**
  * MTH-09: is this a rule about shapes and labels drawn in code? Only then "Allow These Exact Files" can answer it: the rule itself knows the
- * exception, or it is one of the stand-in rules. A ban of any other word in a contract is none, and no click on that button lifts it.
+ * exception, or it is one of the stand-in rules. A ban of any other word in a contract is none, whatever the rule is called, and no click on that
+ * button lifts it.
  */
-export const allowsDrawn = (rule) => TEXT_DETECTORS.includes(rule?.detector?.id) && (rule.detector.id === "placeholder_wording_scan" || DRAWN_RULES.has(rule.id) || arr(rule.exceptions).some((e) => e.predicateId === "registered_vector_or_hud"));
+export const allowsDrawn = (rule) => TEXT_DETECTORS.includes(rule?.detector?.id) && (arr(rule.exceptions).some((e) => e.predicateId === "registered_vector_or_hud") || (onlyDrawn(rule) && (rule.detector.id === "placeholder_wording_scan" || DRAWN_RULES.has(rule.id))));
+/** Does an exception under MTH-05 answer this rule? Like allowsDrawn(), but an exception the rule keeps for itself does not make foreign words drawn ones. */
+export const drawnUnderMth05 = (rule) => allowsDrawn(rule) && onlyDrawn(rule);
 /** A call that puts text on the screen. */
-const TEXT_DRAW_RE = /\b(?:draw_string|draw_multiline_string|draw_string_outline|draw_char|fillText|strokeText|drawText|DrawText|DrawString|GUI\.Label)\s*\(/;
+const TEXT_DRAW_RE = /\b(?:set_text|add_text|append_text|SetText|draw_string|draw_multiline_string|draw_string_outline|draw_char|fillText|strokeText|drawText|DrawText|DrawString|GUI\.Label)\s*\(/g;
+/** Text that is assigned to something the player sees. Never a comparison ("=="). */
+const TEXT_SET_RE = /\.(?:text|bbcode_text|textContent|innerText)\s*\+?=(?![=>])/g;
+/** A line of a Godot scene that sets a text. */
+const SCENE_TEXT_RE = /^\s*(?:[\w/]+\/)?(?:text|bbcode_text)\s*=(?!=)/g;
+/** So many lines of one call are read. */
+const MAX_CALL_LINES = 60;
 /** Words that mark a stand-in. "sure" ones are never written by accident; the others can be ordinary code. drawn: an ordinary noun, so it only counts where it is drawn as a label. */
 const PLACEHOLDER_WORDS = Object.freeze([
   { word: "TODO_ART", sure: true }, { word: "TEMP_ART", sure: true }, { word: "DUMMY_ART", sure: true }, { word: "PLACEHOLDER_ART", sure: true }, { word: "STAND_IN", sure: true },
@@ -69,10 +89,25 @@ function insideFile(root, rel) {
     return back.startsWith("..") || path.isAbsolute(back) ? null : { abs, size: st.size };
   } catch { return null; }
 }
-function readText(root, rel) {
+/** The text of a file's bytes, also when an editor saved it as UTF-16 (known by its mark). null = binary, or larger than anything that is read here. */
+export function decodeText(buf) {
+  if (buf.length > MAX_TEXT_BYTES) return null;
+  if (buf.length >= 2 && ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff))) { const even = buf.subarray(0, buf.length - (buf.length % 2)); return (buf[0] === 0xff ? even : Buffer.from(even).swap16()).toString("utf16le").replace(/^\ufeff/, ""); }
+  return buf.includes(0) ? null : buf.toString("utf8");
+}
+/** Is this a script, scene or style by its name? Only then "too large" or "locked" says anything: another file may simply be no text. */
+const isScript = (rel) => CONSUMER_EXTENSIONS.has(extOf(rel)) || HASH_COMMENTS.has(extOf(rel)) || DASH_COMMENTS.has(extOf(rel));
+/** MTH-10: a file that is there, but nobody can say what is in it. Missing and binary are answers; locked and forbidden are none. */
+function isBlocked(root, rel) {
+  if (!root || !slash(rel) || path.isAbsolute(rel) || slash(rel).split("/").includes("..")) return false;
+  try { fs.lstatSync(path.join(root, rel)); fs.realpathSync.native(path.join(root, rel)); return false; } catch (e) { return !["ENOENT", "ENOTDIR", "EINVAL", "ENAMETOOLONG", "ELOOP"].includes(e?.code); }
+}
+/** failed(): called when a file that should be read could not be. */
+function readText(root, rel, { max = MAX_TEXT_BYTES, failed = null } = {}) {
   const f = insideFile(root, rel);
-  if (!f || f.size > MAX_TEXT_BYTES) return null;
-  try { const buf = fs.readFileSync(f.abs); return buf.includes(0) ? null : buf.toString("utf8"); } catch { return null; }
+  if (!f) return null;
+  if (f.size > max) { if (isScript(rel)) failed?.(); return null; }
+  try { return decodeText(fs.readFileSync(f.abs)); } catch { if (isScript(rel)) failed?.(); return null; }
 }
 
 const isWordChar = (c) => c !== undefined && /[\p{L}\p{N}_]/u.test(c);
@@ -87,6 +122,76 @@ const HASH_COMMENTS = new Set([".gd", ".gdshader", ".py", ".rb", ".sh", ".yaml",
 const DASH_COMMENTS = new Set([".lua", ".sql"]);
 /** A line that is only a comment cannot draw anything. ("#" starts a comment in some files and a selector in others.) */
 const commentOnly = (l, ext) => /^\s*(?:\/\/|\/\*|\*(?!\w)|<!--)/.test(l) || (HASH_COMMENTS.has(ext) && /^\s*#/.test(l)) || (DASH_COMMENTS.has(ext) && /^\s*--/.test(l));
+
+// ------------------------------------------------------------------------------------------------ code without its comments
+
+const C_LIKE = { line: ["//"], block: ["/*", "*/"] };
+const SYNTAX = {
+  ".gd": { line: ["#"], triple: true }, ".py": { line: ["#"], triple: true }, ".gdshader": C_LIKE, ".css": { line: [], block: C_LIKE.block }, ".html": { line: [], block: ["<!--", "-->"] }, ".xml": { line: [], block: ["<!--", "-->"] }, ".vue": { line: [], block: ["<!--", "-->"] }, ".svelte": { line: [], block: ["<!--", "-->"] },
+  ".lua": { line: ["--"] }, ".sql": { line: ["--"] }, ".tscn": { line: [";"], apart: true }, ".tres": { line: [";"], apart: true }, ".ini": { line: [";", "#"], apart: true },
+  ...Object.fromEntries([".rb", ".sh", ".yaml", ".yml", ".toml", ".ps1"].map((e) => [e, { line: ["#"], apart: true }])),
+  ...Object.fromEntries([".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".go"].map((e) => [e, { ...C_LIKE, tick: true }])), ...Object.fromEntries([".cs", ".cpp", ".cc", ".c", ".h", ".hpp", ".scss", ".rs", ".java", ".kt", ".swift"].map((e) => [e, C_LIKE])),
+};
+/**
+ * The lines of a file without its comments; what stands in quotes is code, also a "#" or "//" in there. A comment or text that never ends hides
+ * nothing: when in doubt, the words stay. One pass, linear in the size.
+ */
+function codeLines(text, ext) {
+  const s = SYNTAX[ext];
+  if (!s) return text.split(/\r?\n/);
+  const out = []; let last = 0; const open = new Set(); const mark = /[\\"'`#/;<]|--/g;
+  const endOf = (close, from) => { if (open.has(close)) return -1; const at = text.indexOf(close, from); if (at < 0) open.add(close); return at; };
+  for (let m = mark.exec(text); m; m = mark.exec(text)) {
+    const i = m.index; const c = m[0];
+    if (c === "\\") { mark.lastIndex = i + 2; continue; }
+    if (c === '"' || c === "'" || (c === "`" && s.tick)) {
+      const three = c.repeat(3);
+      if (s.triple && text.startsWith(three, i)) { const end = endOf(three, i + 3); mark.lastIndex = end < 0 ? i + 3 : end + 3; continue; }
+      if (c === "`" && open.has(c)) continue;
+      let j = i + 1;
+      while (j < text.length && text[j] !== c && (c === "`" || text[j] !== "\n")) j += text[j] === "\\" ? 2 : 1;
+      if (c === "`" && j >= text.length) { open.add(c); continue; }
+      mark.lastIndex = Math.min(j, text.length) + (text[j] === c ? 1 : 0);
+      continue;
+    }
+    if (s.line.some((x) => text.startsWith(x, i)) && (!s.apart || i === 0 || /\s/.test(text[i - 1]))) {
+      const nl = text.indexOf("\n", i); const end = nl < 0 ? text.length : nl;
+      out.push(text.slice(last, i)); last = end; mark.lastIndex = end;
+    } else if (s.block && text.startsWith(s.block[0], i)) {
+      const end = endOf(s.block[1], i + s.block[0].length);
+      if (end < 0) continue;
+      out.push(text.slice(last, i), "\n".repeat(text.slice(i, end).split("\n").length - 1)); last = end + s.block[1].length; mark.lastIndex = last;
+    }
+  }
+  out.push(text.slice(last));
+  return out.join("").split(/\r?\n/);
+}
+/** For every line: the part of it that is put on the screen, by a call up to its closing bracket or by an assignment. "" = none. */
+function shownText(code, ext) {
+  const shown = code.map(() => "");
+  /** From a place on line i to the end of the brackets that are open there. depth 0 = an assignment: it ends with its line, unless brackets or "\" carry on. */
+  const take = (i, from, depth) => {
+    const isCall = depth > 0; // a call ends at its own bracket; a bracket inside an assigned text ends nothing
+    for (let n = 0, at = from, quote = ""; n < MAX_CALL_LINES && i + n < code.length; n++, at = 0) {
+      const l = code[i + n]; let j = at;
+      for (; j < l.length; j++) {
+        const c = l[j];
+        if (quote) { if (c === "\\") j++; else if (c === quote) quote = ""; } else if (c === '"' || c === "'" || c === "`") quote = c;
+        else if ("([{".includes(c)) depth++;
+        else if (")]}".includes(c) && --depth <= 0) { if (depth < 0 || isCall) { j++; break; } }
+        else if (c === ";" && depth <= 0) break;
+      }
+      if (quote !== "`") quote = "";
+      shown[i + n] += ` ${l.slice(at, j)}`;
+      if (depth <= 0 && !(j >= l.length && /[=+\\]\s*$/.test(l))) return;
+    }
+  };
+  code.forEach((l, i) => {
+    for (const m of l.matchAll(TEXT_DRAW_RE)) take(i, m.index + m[0].length, 1);
+    for (const re of ext === ".tscn" || ext === ".tres" ? [TEXT_SET_RE, SCENE_TEXT_RE] : [TEXT_SET_RE]) for (const m of l.matchAll(re)) take(i, m.index + m[0].length, 0);
+  });
+  return shown.map((l) => l.replace(/[=!]=\s*(?:"[^"]*"|'[^']*')/g, "").replace(/(?<=[\w)\]])\[\s*(?:"[^"]*"|'[^']*')\s*\]/g, "")); // compared with, or looked up by: nobody reads that word
+}
 
 // ------------------------------------------------------------------------------------------------ pictures
 
@@ -152,16 +257,16 @@ const findingId = (detail, line) => crypto.createHash("sha256").update(`${detail
 const RUN = {
   literal_token_in_globs(rel, d, io) {
     const text = io.text(rel); if (text === null) return [];
-    const out = [];
-    text.split(/\r?\n/).forEach((l, i) => { if (commentOnly(l, extOf(rel))) return; for (const t of arr(d.literals)) if (findToken(l, t) >= 0) { out.push({ sure: true, line: i + 1, detail: `uses "${t}"`, id: findingId(`uses "${t}"`, l) }); break; } });
+    const out = []; const code = codeLines(text, extOf(rel)); // the words are looked for in the code, a finding is known by its whole line
+    text.split(/\r?\n/).forEach((l, i) => { if (commentOnly(code[i], extOf(rel))) return; for (const t of arr(d.literals)) if (findToken(code[i], t) >= 0) { out.push({ sure: true, line: i + 1, detail: `uses "${t}"`, id: findingId(`uses "${t}"`, l) }); break; } });
     return out;
   },
   placeholder_wording_scan(rel, d, io) {
     const text = io.text(rel); if (text === null) return [];
-    const words = [...PLACEHOLDER_WORDS, ...arr(d.literals).map((word) => ({ word, sure: true }))]; const out = [];
+    const words = [...PLACEHOLDER_WORDS, ...arr(d.literals).map((word) => ({ word, sure: true }))]; const out = []; const code = codeLines(text, extOf(rel)); const shown = shownText(code, extOf(rel));
     text.split(/\r?\n/).forEach((l, i) => {
-      const drawn = TEXT_DRAW_RE.test(l) && !commentOnly(l, extOf(rel));
-      const w = words.find((x) => (!x.drawn || drawn) && findToken(l, x.word) >= 0);
+      const drawn = commentOnly(code[i], extOf(rel)) ? "" : shown[i];
+      const w = words.find((x) => findToken(x.drawn ? drawn : l, x.word) >= 0);
       if (w) out.push({ sure: w.sure, line: i + 1, detail: `contains ${w.word}`, id: findingId(`contains ${w.word}`, l) });
     });
     return out;
@@ -180,6 +285,7 @@ export function waiverFor({ contract, rule, file, grants }) {
   return arr(grants).find((g) => {
     if (!WAIVING.has(g.predicateId) || (g.ruleId !== rule.id && g.ruleId !== "MTH-05")) return false;
     if (g.predicateId === "registered_vector_or_hud" && g.ruleId === "MTH-05" && !TEXT_DETECTORS.includes(rule?.detector?.id)) return false; // drawn in code: never a flat picture or a forbidden kind of file
+    if (g.predicateId === "registered_vector_or_hud" && g.ruleId === "MTH-05" && rule.id !== "MTH-05" && !onlyDrawn(rule)) return false; // nor a ban of words that draw nothing
     if (arr(g.evidence?.rules).length && !g.evidence.rules.includes(rule.id)) return false; // allowDrawnFiles(): exactly the rules that refused the file
     const s = g.scope || {};
     if (s.pillarId && rule.pillarId && s.pillarId !== rule.pillarId) return false;
@@ -188,6 +294,21 @@ export function waiverFor({ contract, rule, file, grants }) {
   }) || null;
 }
 
+/**
+ * An unreadable folder is named like a file (MTH-10). Once it can be read again, its files are what has to be looked at. unseen(dir): it still
+ * cannot be read, or the limit was reached before it was its turn. Either way it stays open by name.
+ */
+function filesIn(root, rel, unseen) {
+  if (!root || path.isAbsolute(rel) || rel.split("/").includes("..")) return [rel];
+  try { if (!fs.lstatSync(path.join(root, rel)).isDirectory()) return [rel]; } catch (e) { if (e?.code !== "ENOENT" && e?.code !== "ENOTDIR") unseen(rel); return [rel]; }
+  const out = []; const todo = [rel];
+  while (todo.length && out.length <= MAX_FILES_CHECKED) {
+    const dir = todo.pop();
+    try { for (const e of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) { if (e.isDirectory()) todo.push(`${dir}/${e.name}`); else if (e.isFile()) out.push(`${dir}/${e.name}`); } } catch { unseen(dir); }
+  }
+  todo.forEach((dir) => unseen(dir));
+  return out;
+}
 /** Does this rule look at test files on purpose? Only when one of its own globs names them. */
 const namesTests = (globs) => arr(globs).some((g) => TEST_FILE_RE.test(slash(g).replace(/\*+/g, "x")));
 /**
@@ -210,18 +331,23 @@ function newFindings(found, known) {
  * truncated: a limit was reached, and the hit LIMIT_KEY names every file that is still open. dropped: the ones with an unlisted finding) with hit = { key, ruleId, pillarId, detector, tier: "block" | "flag", file, line, detail }
  */
 export function runDetectors({ contract, root, files, grants = [], ownFiles = [], readBefore = null, allowed = null }) {
+  let blind = false; let large = 0; const failed = () => { blind = true; };
   const io = {
-    text: (rel) => readText(root, rel),
-    bytes: (rel) => { const f = insideFile(root, rel); if (!f || f.size > MAX_IMAGE_BYTES) return null; try { return fs.readFileSync(f.abs); } catch { return null; } },
+    text: (rel) => { const size = insideFile(root, rel)?.size || 0; if (size > MAX_CONSUMER_BYTES && (large += size) > MAX_LARGE_TEXT_TOTAL && isScript(rel)) { failed(); return null; } return readText(root, rel, { failed }); },
+    bytes: (rel) => { const f = insideFile(root, rel); if (!f || f.size > MAX_IMAGE_BYTES) return null; try { return fs.readFileSync(f.abs); } catch { failed(); return null; } },
   };
-  const hits = []; const waived = []; const inherited = []; const dropped = new Set(); let unclear = 0; const list = [...new Set(arr(files).map(slash).filter(Boolean))];
+  const hits = []; const waived = []; const inherited = []; const dropped = new Set(); const unread = new Set(); let unclear = 0; const list = [...new Set(arr(files).map(slash).filter(Boolean).flatMap((f) => filesIn(root, f, (dir) => { if (arr(contract?.rules).some((r) => r?.detector)) unread.add(dir); })))];
   for (const rule of arr(contract?.rules)) {
     const d = rule?.detector; const run = d && Object.hasOwn(RUN, d.id) ? RUN[d.id] : null;
     if (!run) continue;
     const reads = TEXT_DETECTORS.includes(d.id); const skipTests = reads && !namesTests(d.globs);
     for (const file of list.slice(0, MAX_FILES_CHECKED)) {
-      if (!matchesAny(file, d.globs) || !insideFile(root, file) || (skipTests && TEST_FILE_RE.test(file))) continue;
-      const found = run(file, d, io);
+      if (!matchesAny(file, d.globs) || (skipTests && TEST_FILE_RE.test(file))) continue;
+      const inside = Boolean(insideFile(root, file)); if (!inside && !isBlocked(root, file)) continue;
+      blind = !inside && (isScript(file) || RASTER.has(extOf(file)));
+      const byName = d.id === "forbidden_file_kind";
+      const found = inside || byName ? run(file, d, io) : [];
+      if (blind && !byName && !waiverFor({ contract, rule, file, grants })) unread.add(file); // MTH-10: not seen is not clean
       if (!found.length) continue;
       const key = `${rule.id}|${file.toLowerCase()}`;
       let known = null; // the ids that count as old here
@@ -235,7 +361,7 @@ export function runDetectors({ contract, root, files, grants = [], ownFiles = []
       if (g) waived.push({ ...hit, grantId: g.id, predicateId: g.predicateId }); else if (hit.tier === "block" || unclear++ < MAX_HITS) hits.push(hit); else dropped.add(file);
     }
   }
-  const rest = [...dropped, ...list.slice(MAX_FILES_CHECKED)];
+  const rest = [...new Set([...dropped, ...unread, ...list.slice(MAX_FILES_CHECKED)])];
   if (rest.length) hits.push(limitHit(rest));
   // the exported contract is the server's own: a bee that edits it changes nothing, but it must not look as if it did
   // (restored bytes are no edit, and a foreign file that is gone again is none either: both can be settled)
@@ -281,14 +407,15 @@ export function findConsumers(root, wanted, { skip = null } = {}) {
       if (skip?.(r) === true) continue;
       if (e.isDirectory()) { if (!e.name.startsWith(".") && !SKIP.has(e.name.toLowerCase()) && r.toLowerCase() !== EXPORT_DIR) visit(r); continue; }
       if (!e.isFile() || !CONSUMER_EXTENSIONS.has(extOf(e.name))) continue;
-      const text = readText(root, r); if (text === null) continue;
+      const text = readText(root, r, { max: MAX_CONSUMER_BYTES }); if (text === null) continue;
       bytes += text.length; if (bytes > WALK_MAX_BYTES) { truncated = true; return; }
       const low = text.toLowerCase();
       if (quick && !exts.some((x) => low.includes(x))) continue;
       for (const [key, w] of left) {
         if (r.toLowerCase() === w.file.toLowerCase() || (w.consumers.length && !matchesAny(r, w.consumers))) continue;
         if (!w.names.some((n) => findToken(low, n) >= 0)) continue;
-        const real = text.split(/\r?\n/).some((l) => !commentOnly(l, extOf(r)) && w.names.some((n) => findToken(l.toLowerCase(), n) >= 0));
+        let code = null;
+        const real = text.split(/\r?\n/).some((l, i) => { const say = commentOnly(l, extOf(r)) ? (code ||= codeLines(text, extOf(r)))[i] : l; return !commentOnly(say, extOf(r)) && w.names.some((n) => findToken(say.toLowerCase(), n) >= 0); }); // code may follow a comment on the same line
         if (real) { found.set(key, r); left.delete(key); }
       }
     }

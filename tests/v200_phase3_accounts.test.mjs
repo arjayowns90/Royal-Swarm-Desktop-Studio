@@ -13,9 +13,10 @@ import {
 } from "../server/account_pool.mjs";
 import { EXTRA_CLI_SPECS, getExtraCliSpec, extraCliPromptMaxBytes } from "../server/extra_clis.mjs";
 import { startRun } from "../server/runners.mjs";
+import { tempDir } from "./temp_dirs.mjs";
 
 function tmpDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "hmd-accounts-"));
+  return tempDir("hmd-accounts-");
 }
 
 test("ACCOUNT_ENV_VARS maps every provider to its isolated config-dir var", () => {

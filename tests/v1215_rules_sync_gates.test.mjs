@@ -25,10 +25,11 @@ import { discoverRules, loadRulesText, buildRulesImport, writeGlobalRules, readG
 import { startServer } from "../server/index.mjs";
 import { DEFAULT_REPO } from "../server/updater.mjs";
 import { permissionCardHtml, applyMessageMeta } from "../web/render_utils.js";
+import { tempDir } from "./temp_dirs.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), "utf8");
-const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v1215rsg-"));
+const tmpRoot = tempDir("hmd-v1215rsg-");
 after(() => { try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* ignore */ } });
 let n = 0;
 // folders a folder_access card may open must not live under AppData (os.tmpdir()), so they go to <repo>/.tmp (gitignored)

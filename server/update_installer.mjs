@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { spawnHidden, psHiddenArgs } from "./subprocess.mjs";
-import { safeAssetUrl, safeCompanionAssetUrl } from "./updater.mjs";
+import { releaseVersion, safeAssetUrl, safeCompanionAssetUrl } from "./updater.mjs";
 import { RELEASE_PUBLIC_KEY_PEM, verifyReleaseSignature, hashFileSha256Sync } from "./update_signing.mjs";
 
 export const MIN_INSTALLER_BYTES = 100 * 1024;
@@ -201,12 +201,33 @@ export function createUpdateInstaller({
     } finally { clearTimeout(stall); await out?.close(); }
   }
 
+  /** The signature as text. One deadline covers the headers and the body, and nothing past MAX_SIG_BYTES is ever read. */
+  async function smallFile(url, repo) {
+    const { signal } = ac;
+    const over = setTimeout(() => ac?.abort(new Error("the release signature could not be downloaded in time")), stallMs);
+    let reader = null;
+    const aborted = new Promise((_, reject) => { const no = () => reject(signal.reason || new Error("aborted")); if (signal.aborted) no(); else signal.addEventListener("abort", no, { once: true }); });
+    aborted.catch(() => {});
+    try {
+      const res = await Promise.race([openAsset(url, repo, signal, { extRe: /\.sig$/i }), aborted]);
+      const tooLarge = () => new Error("the release signature file is too large");
+      if (Number(res.headers?.get?.("content-length")) > MAX_SIG_BYTES) throw tooLarge();
+      reader = res.body.getReader();
+      const parts = []; let size = 0;
+      for (;;) {
+        const { done, value } = await Promise.race([reader.read(), aborted]);
+        if (done) return Buffer.concat(parts).toString("utf8");
+        size += value.byteLength;
+        if (size > MAX_SIG_BYTES) throw tooLarge();
+        parts.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+      }
+    } finally { clearTimeout(over); reader?.cancel().catch(() => {}); }
+  }
+
   async function downloadSignature({ sigUrl, repo, sigFile }) {
     if (!sigUrl) return null;
     if (!safeCompanionAssetUrl(sigUrl, repo, /\.sig$/i)) throw new Error("the release signature URL is not allowed");
-    const res = await openAsset(sigUrl, repo, ac.signal, { extRe: /\.sig$/i });
-    const raw = await res.text();
-    if (Buffer.byteLength(raw, "utf8") > MAX_SIG_BYTES) throw new Error("the release signature file is too large");
+    const raw = await smallFile(sigUrl, repo);
     fs.writeFileSync(sigFile, raw, { encoding: "utf8", flag: "wx", mode: 0o600 });
     try { return JSON.parse(raw); } catch { throw new Error("the release signature file is not valid JSON"); }
   }
@@ -273,7 +294,7 @@ export function createUpdateInstaller({
     if (platform !== "win32") throw httpError(409, "one-click updates are for the Windows app - use the release page instead");
     const st = getStatus() || {};
     if (!st.updateAvailable || !st.latest) throw httpError(409, "no newer version is known yet - check for updates first");
-    if (!/^\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.-]{1,40})?$/.test(st.latest)) throw httpError(409, "the release has an unexpected version number");
+    if (releaseVersion(st.latest) !== st.latest) throw httpError(409, "the release has an unexpected version number");
     if (!st.assetUrl || !safeAssetUrl(st.assetUrl, st.repo)) throw httpError(409, "this release has no Windows installer");
     return st;
   }

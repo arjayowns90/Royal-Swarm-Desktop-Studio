@@ -8,7 +8,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import crypto from "node:crypto";
@@ -25,10 +24,11 @@ import { secMsGecV2, edgeSsml, edgeAudioPayload, edgeSynthesize, EDGE_VOICES } f
 import { TTS_MAX_CHARS } from "../server/voice.mjs";
 import { startServer } from "../server/index.mjs";
 import { rmDirRetry } from "../scripts/boot_probe.mjs";
+import { tempDir } from "./temp_dirs.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
-const tmp = (tag) => fs.mkdtempSync(path.join(os.tmpdir(), `hmd-v1234-voice-${tag}-`));
+const tmp = (tag) => tempDir(`hmd-v1234-voice-${tag}-`);
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 function deferred() { let resolve; let reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; }
 

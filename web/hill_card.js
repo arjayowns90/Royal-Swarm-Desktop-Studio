@@ -237,18 +237,34 @@ export function studioChatCards({ enabled = false, job = null, departments = [],
   return out;
 }
 
+/** Wait for a reload, but never without end: buttons that stay off for good are worse than an old card. */
+const RELOAD_MS = 8000;
+function inTime(promise) {
+  let timer = 0;
+  return Promise.race([Promise.resolve(promise).catch(() => {}), new Promise((done) => { timer = setTimeout(done, RELOAD_MS); })]).finally(() => clearTimeout(timer));
+}
+
 /**
  * UI state + clicks of the chat cards. deps: { api, toast, confirmBox, getContext() -> { projectId, threadId, enabled, job,
- * departments }, rerender(), refresh(), openCouncil(runId), imageUrlOf(climb) }.
+ * departments }, rerender(), refresh(), reload() (like refresh, but the promise ends when the new state is on screen), openCouncil(runId), imageUrlOf(climb) }.
  */
-export function createStudioCards({ withFileCheck = (call) => call(null), api, toast, confirmBox, modal = null, getContext, isBusy = () => false, rerender, refresh = () => {}, openCouncil = () => {}, imageUrlOf = () => "" }) {
+export function createStudioCards({ withFileCheck = (call) => call(null), api, toast, confirmBox, modal = null, getContext, isBusy = () => false, rerender, refresh = () => {}, reload = async () => refresh(), openCouncil = () => {}, imageUrlOf = () => "" }) {
   const ui = { consent: null, busy: null, errors: {}, restore: null, quote: null };
-  async function run(key, fn, okText) {
+  /**
+   * settle: Merge and Keep. Whatever the answer was, also a "no" in the middle, the buttons stay off until the card shows the job as it is
+   * now. The same after every 409 / 404: the card was out of date, so a second click must not send the same thing again (v1.1.7).
+   */
+  async function run(key, fn, okText, { settle = false } = {}) {
     if (ui.busy) return false;
     ui.busy = key; delete ui.errors[key]; rerender();
-    let ok = false;
-    try { ok = (await fn()) !== null; if (ok && okText) toast(okText, { ms: 2000 }); } catch (e) { ui.errors[key] = e.message || "That did not work"; }
-    ui.busy = null; rerender(); if (ok) refresh();
+    let ok = false; let stale = false;
+    try { ok = (await fn()) !== null; if (ok && okText) toast(okText, { ms: 2000 }); } catch (e) { ui.errors[key] = e.message || "That did not work"; stale = e.status === 409 || e.status === 404; }
+    if (settle || stale) {
+      await inTime(reload());
+      const { job } = getContext();
+      if (settle && ui.errors[key] && (key !== `job:${job?.id}` || jobPhase(job) !== "review")) toast(ui.errors[key], { error: true }); // its card is gone, so the reason is said here
+    }
+    ui.busy = null; rerender(); if (ok && !settle) refresh();
     return ok;
   }
   /** Shared by the chat cards, the Bees panel and the Studio tab. kind: studio | honey_climb | ever_buzz. */
@@ -318,7 +334,7 @@ export function createStudioCards({ withFileCheck = (call) => call(null), api, t
       if (acc) {
         const { jobId, jobAccept: action } = acc.dataset; const seal = job?.waxSeal?.status; const passed = seal === "passed"; const unverified = action === "merge" && seal === "unverified"; const unproven = action === "merge" && Boolean(job?.proofSeal) && !["proven", "accepted_unproven"].includes(job.proofSeal.status) && job.proofSeal.incomplete !== true; // v2.9.0 (MTH-08); incomplete = the gate is open, only work is missing
         const open = action === "merge" ? incompleteText(job?.incomplete) : ""; // v1.1.6 (HST-30)
-        const go = () => run(`job:${jobId}`, () => withFileCheck(acceptSender({ api, confirmBox, jobId, body: { action, ...(unverified ? { confirmUnverified: true } : {}), ...(unproven ? { confirmQualityUnproven: true } : {}), ...(open ? { confirmIncomplete: true } : {}) } })), action === "merge" ? "Job merged" : "Job kept");
+        const go = () => run(`job:${jobId}`, () => withFileCheck(acceptSender({ api, confirmBox, jobId, body: { action, ...(unverified ? { confirmUnverified: true } : {}), ...(unproven ? { confirmQualityUnproven: true } : {}), ...(open ? { confirmIncomplete: true } : {}) } })), action === "merge" ? "Job merged" : "Job kept", { settle: true });
         if (action !== "merge" && passed) go();
         else confirmBox({ title: action === "merge" ? "Merge this job?" : "Keep this work?", text: `${action === "merge" ? "The job's branch is merged into your project branch." : "The changes stay as they are."}${passed ? "" : unverified ? " The Wax Seal is unverified: no project check ran, so nothing has proven that it builds." : " The Wax Seal has not passed, so nothing has proven that it builds."}${unproven ? " The hard parts are not proven yet: only the code is merged, and scaling stays locked." : ""}${open ? ` This job is not complete, and only the finished part is merged. Still open: ${open}.` : ""}`, ok: action === "merge" ? "Merge" : "Keep", danger: !passed || Boolean(open) }).then((ok) => { if (ok) go(); });
         return true;

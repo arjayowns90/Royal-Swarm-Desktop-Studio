@@ -62,6 +62,8 @@ import { listCliModels } from "./cli_models.mjs"; // v2.5.0 (MOD-03): the only `
 import { createCliPlugins, PLUGIN_CLIS } from "./cli_plugins.mjs"; // v2.5.0 (PLG-01 / PLG-02): the only CLI plugin spawner
 import { createWorktreeManager, isWorkerId } from "./git_worktrees.mjs";
 import { createFileChecks } from "./uncommitted_files.mjs"; // v2.12.2 (HST-17)
+import { isSourceCode, secretName, secretText } from "./secret_patterns.mjs"; // DAT-17: handed to every difference the user sees
+import { DIFF_CONFIG, DIFF_FLAGS, maskSecretParts } from "./diff_parts.mjs";
 import { productionGateOf } from "./production_gate.mjs";
 import { createAppActions } from "./app_actions.mjs";
 import { PROOF_LIMITS } from "./methods.mjs";
@@ -83,7 +85,7 @@ import { createAgentBrowser, isScopedBrowserPath, BROWSER_TOKEN_HEADER } from ".
 import { applyPermissionsPatch } from "./browser_approvals.mjs"; // v2.4.4 (BRW-04) revocable approval scopes
 import { createBrowserStore } from "./browser_store.mjs";
 import { detectInstalledBrowsers, importFromBrowsers } from "./browser_import.mjs";
-import { createPasswordVault } from "./password_vault.mjs";
+import { createPasswordVault, isVaultUnreadable } from "./password_vault.mjs";
 import { createEncryptedBackup, inspectEncryptedBackup, stageEncryptedRestore, applyStagedRestore, publishSyncForDataDir, syncStatusForDataDir } from "./backup_sync.mjs"; // v2.0 Pass 1B
 import { createWorkTimerEngine, applyWorkTimersPatch, clearWorkTimers, workTimersView, hhmmOf } from "./work_timers.mjs";
 import { fixGrammar } from "./grammar.mjs";
@@ -100,6 +102,10 @@ const PKG = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8"))
 
 const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".bin": "application/octet-stream", ".ico": "image/x-icon", ".woff2": "font/woff2" };
 const MAX_BODY = 2 * 1024 * 1024;
+const BODY_DRAIN_MAX = 64 * 1024 * 1024; // readBody(): what is still read (and thrown away) of a body that is too big ...
+const BODY_DRAIN_MS = 10_000; // ... and for how long
+/** What the Diffs tab must not show in plain text (DAT-17). */
+const SCREEN_SECRETS = Object.freeze({ secretName, secretText, isCode: isSourceCode });
 export const MAX_IMAGE_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 export const MAX_MESSAGE_BODY = 36 * 1024 * 1024; // holds up to a 25 MB image (base64 ~33.3 MB) or 6 shrunk images + JSON
 const IMAGE_TYPES = { "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp" };
@@ -291,23 +297,33 @@ export function resolveAccessToken({ requireAuth, accessToken, env = process.env
 function readBody(req, limit = MAX_BODY) {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let over = false;
     const chunks = [];
+    // Too big: answer 413 now and keep nothing more. The rest is read and thrown away for a moment, because closing the socket under a
+    // client that is still sending makes Windows drop the answer. A client that never stops is cut off.
+    const tooLarge = () => {
+      over = true;
+      chunks.length = 0;
+      reject(Object.assign(new Error("body too large"), { status: 413 }));
+      const cut = setTimeout(() => req.destroy(), BODY_DRAIN_MS);
+      cut.unref?.();
+      for (const ev of ["end", "close"]) req.once(ev, () => clearTimeout(cut));
+    };
     req.on("data", (c) => {
       size += c.length;
-      if (size > limit) {
-        reject(Object.assign(new Error("body too large"), { status: 413 }));
-        req.destroy();
-      } else chunks.push(c);
+      if (over) { if (size > limit + BODY_DRAIN_MAX) req.destroy(); return; }
+      if (size > limit) tooLarge(); else chunks.push(c);
     });
     req.on("end", () => {
+      if (over) return;
       if (!chunks.length) return resolve({});
-      try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-      } catch {
-        reject(Object.assign(new Error("invalid JSON body"), { status: 400 }));
-      }
+      let value;
+      try { value = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { return reject(Object.assign(new Error("invalid JSON body"), { status: 400 })); }
+      if (value === null) return reject(Object.assign(new Error("a JSON object is required"), { status: 400 }));
+      resolve(value);
     });
     req.on("error", reject);
+    if (Number(req.headers?.["content-length"]) > limit) tooLarge();
   });
 }
 
@@ -1522,7 +1538,7 @@ export async function startServer({
       }
       if (!(r = /^([\w-]+)(?:\/(diff|merge))?$/.exec(rest)) || !isWorkerId(r[1])) throw httpErr("not found", 404);
       const wid = r[1];
-      if (m === "GET" && r[2] === "diff") return send(res, 200, await worktrees.diff(dir, wid));
+      if (m === "GET" && r[2] === "diff") return send(res, 200, await worktrees.diff(dir, wid, { secrets: SCREEN_SECRETS }));
       // v1.2.5: never merge or discard a worktree while its bee is still writing to it
       const busy = () => orchestrator.activeWorkers?.has(wid) || (store.state.workers || []).some((x) => x.id === wid && x.status === "working");
       if ((m === "POST" && r[2] === "merge") || (m === "DELETE" && !r[2])) {
@@ -1562,20 +1578,20 @@ export async function startServer({
       const root = await repoRoot(dir);
       if (!root) return send(res, 200, { mode, noGit: true, diff: "", files: [] });
       if (mode === "uncommitted") {
-        return send(res, 200, { mode, ...(await uncommittedDiff(root, { staged: url.searchParams.get("staged") === "1", file: url.searchParams.get("path") || null })) });
+        return send(res, 200, { mode, ...(await uncommittedDiff(root, { staged: url.searchParams.get("staged") === "1", file: url.searchParams.get("path") || null, secrets: SCREEN_SECRETS })) });
       }
       if (mode === "turn") {
         const tid = url.searchParams.get("threadId") || null;
         const hit = latestCheckpoint(pr.id, tid);
         if (!hit) return send(res, 200, { mode, diff: "", files: [], checkpoint: null });
-        return send(res, 200, { mode, threadId: hit.thread.id, checkpoint: hit.cp, files: hit.cp.files || [], ...(await diffTrees(hit.cp.root, hit.cp.beforeTree, hit.cp.afterTree)) });
+        return send(res, 200, { mode, threadId: hit.thread.id, checkpoint: hit.cp, files: hit.cp.files || [], ...(await diffTrees(hit.cp.root, hit.cp.beforeTree, hit.cp.afterTree, { secrets: SCREEN_SECRETS })) });
       }
       if (mode === "branch") {
         const base = await resolveBaseBranch(root, url.searchParams.get("base") || "");
         if (!base)
           return send(res, 200, { mode, base: null, diff: "", files: [], error: "no base branch (main / master) found" });
         const branch = await gitOps.currentBranch(root);
-        return send(res, 200, { mode, base, branch, ...(await branchDiff(root, base)) });
+        return send(res, 200, { mode, base, branch, ...(await branchDiff(root, base, { secrets: SCREEN_SECRETS })) });
       }
       throw httpErr("mode must be uncommitted, turn or branch");
     }
@@ -1697,7 +1713,7 @@ export async function startServer({
     if (!root || path.resolve(root).toLowerCase() !== path.resolve(cp.root).toLowerCase())
       throw httpErr("the checkpoint's git repository is no longer available", 409);
     if (m === "GET" && (action === "diff" || action === null)) {
-      return send(res, 200, { threadId, checkpoint: cp, files: cp.files || [], ...(await diffTrees(root, cp.beforeTree, cp.afterTree)) });
+      return send(res, 200, { threadId, checkpoint: cp, files: cp.files || [], ...(await diffTrees(root, cp.beforeTree, cp.afterTree, { secrets: SCREEN_SECRETS })) });
     }
     if (m === "POST" && action === "revert") {
       const body = await readBody(req, 4 * 1024);
@@ -1797,7 +1813,7 @@ export async function startServer({
     let filePath = null;
     if (proj.plannedPath) {
       try {
-        filePath = store.normalizePlannedPath(proj.plannedPath, [proj.path, ...extras]);
+        filePath = store.normalizePlannedPath(proj.plannedPath, [proj.path, ...extras], { main: proj.path });
       } catch {
         filePath = null;
       }
@@ -2097,7 +2113,7 @@ export async function startServer({
         // v2.4.2 (DAT-08): ?compact=1[&threadId=a,b] ships full messages only for the open thread(s); bare /api/state is unchanged
         const compact = url.searchParams.get("compact") === "1";
         const openIds = compact ? url.searchParams.getAll("threadId").flatMap((v) => String(v).split(",")).map((v) => v.trim()).filter((v) => /^[\w-]{1,80}$/.test(v)).slice(0, 16) : [];
-        return send(res, 200, { ...(compact ? store.compactSnapshot({ threadIds: openIds }) : store.snapshot()), activeRuns: runners.listRuns ? runners.listRuns() : [], sharedBoard: store.sharedBoard(), slashCommands: slashCommandTable(slashProviders), providerMeta: providerMetaPayload(), machineQuotas: v2.machineQuotas(), modelCatalog: slashProviders ? buildModelCatalog(slashProviders) : [], claudeGate: runners.claudeStatus ? runners.claudeStatus() : null, localGate: runners.localStatus ? runners.localStatus() : null, workerSlots: orchestrator.workerSlots(), queenBusy: orchestrator.busyThreadIds?.() || [], recovery: store.recovery, metricsEnabled: metrics.enabled, terminal: terminal.info() });
+        return send(res, 200, { ...(compact ? store.compactSnapshot({ threadIds: openIds }) : store.snapshot()), activeRuns: runners.listRuns ? runners.listRuns() : [], sharedBoard: store.sharedBoard(), slashCommands: slashCommandTable(slashProviders), providerMeta: providerMetaPayload(), machineQuotas: v2.machineQuotas(), modelCatalog: slashProviders ? buildModelCatalog(slashProviders) : [], claudeGate: runners.claudeStatus ? runners.claudeStatus() : null, localGate: runners.localStatus ? runners.localStatus() : null, workerSlots: orchestrator.workerSlots(), queenBusy: orchestrator.busyThreadIds?.() || [], queenTurns: orchestrator.busyTurns?.() || [], recovery: store.recovery, metricsEnabled: metrics.enabled, terminal: terminal.info() });
       }
       // ==== Routes: setup, tools and terminal ====
       // ---- v1.3.18 First-Time Launch / Quick Setup: live detection + rankings-chart Smart Default (never a fixed preset)
@@ -2833,10 +2849,11 @@ export async function startServer({
         return send(res, 200, { items: resolveLocalAttachmentPaths(body?.paths) });
       }
       if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/message$/))) {
+        const sending = orchestrator.beginSend(mm[1]); // before the first wait: a Stop or END NOW from here on ends this send too
         const body = await readBody(req, MAX_MESSAGE_BODY);
+        if (!body || typeof body !== "object" || Array.isArray(body)) return send(res, 400, { error: "a JSON object is required" });
         if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
         if (store.getThread(mm[1]).pendingApproval) return send(res, 409, { error: "Resolve the pending plan first" });
-        if (!body.text || typeof body.text !== "string") return send(res, 400, { error: "text required" });
         // v1.2.18 Wave 4 Smart Capability Routing: decide BEFORE anything is saved, so a "pick a model" answer adds no
         // message and writes no attachment (the client re-sends the same message with capabilityChoice).
         let capRoute = null;
@@ -2852,6 +2869,12 @@ export async function startServer({
             category: String(f.category || "file").slice(0, 32),
             size: Math.max(0, Number(f.size) || 0),
           }));
+        const pictures = Array.isArray(body.attachments) && body.attachments.length > 0;
+        if (body.text != null && typeof body.text !== "string") return send(res, 400, { error: "text required" });
+        if (!body.text?.trim()) { // files alone are a message, blanks alone are not
+          if (!pictures && !localFiles.length) return send(res, 400, { error: "text required" });
+          body.text = pictures ? "See attached images." : "See linked local file(s).";
+        }
         if (body.draftToNotes !== true && body.handoffNotes !== true && choice?.bypass !== true) {
           let provs = {};
           try { provs = (await routerStateNow()).providers || {}; } catch { provs = {}; }
@@ -2890,12 +2913,22 @@ export async function startServer({
         // this message goes there instead; the client switches to the returned threadId.
         let tid = mm[1];
         let forked = null;
-        if (store.getThread(tid).importedFrom) {
-          forked = store.forkImportedToNative(tid);
-          tid = forked.id;
-        }
+        const ended = orchestrator.sendCancelled(sending);
+        if (ended) return send(res, 409, { error: ended, code: "send_stopped" });
+        if (!store.getThread(tid)) return send(res, 404, { error: "unknown thread" }); // deleted while this was prepared
         // Optional image attachments: [{ name, dataUrl }] -> validated (<= 25 MB, magic bytes) & saved under <dataDir>/attachments.
+        // Before the fork: a refused picture must not leave a copy of the whole chat behind.
         const attachments = saveMessageAttachments(body.attachments, dataDir);
+        /** Nothing was sent: the copied chat and the saved pictures of this send go again. */
+        const undoSend = () => {
+          if (forked) { try { store.deleteThread(forked.id); } catch { /* best effort */ } }
+          for (const a of attachments) { try { fs.unlinkSync(a.path); } catch { /* already gone */ } }
+        };
+        if (store.getThread(tid).importedFrom) {
+          try { forked = store.forkImportedToNative(tid); } catch (e) { undoSend(); throw e; }
+          tid = forked.id;
+          orchestrator.beginSend(tid, sending); // a Stop in the new chat ends this send as well
+        }
         // v1.2.22 agent browsing for EVERY model: "open / browse / preview / inspect <url>" -> Royal-Swarm's built-in browser
         // opens the page and the active model (Queen Bee or a Direct model) gets its text snapshot + a PNG screenshot.
         // YouTube links stay with the youtube capability; notes relays never browse.
@@ -2903,7 +2936,7 @@ export async function startServer({
         if (autoBrowse && !draftToNotes && !handoff && capRoute?.capability !== "youtube") {
           const intent = detectBrowseIntent(body.text);
           if (intent) {
-            browsed = await browseForAgent(intent.url, tid);
+            try { browsed = await browseForAgent(intent.url, tid); } catch (e) { undoSend(); throw e; }
             if (browsed.attachment) attachments.push(browsed.attachment);
           }
         }
@@ -2915,7 +2948,7 @@ export async function startServer({
         if (capRoute) {
           let youtubeContext = null;
           if (capRoute.capability === "youtube" && capRoute.youtubeUrls?.[0]) {
-            youtubeContext = await fetchYoutubeContext(capRoute.youtubeUrls[0].replace(/^http:/i, "https:"), youtubeFetch ? { fetchImpl: youtubeFetch } : {});
+            try { youtubeContext = await fetchYoutubeContext(capRoute.youtubeUrls[0].replace(/^http:/i, "https:"), youtubeFetch ? { fetchImpl: youtubeFetch } : {}); } catch (e) { undoSend(); throw e; }
           }
           const promptPrefix = buildCapabilityPromptPrefix(capRoute.capability, { youtubeContext, optionId: capRoute.optionId, youtubeUrls: capRoute.youtubeUrls || [], mediaPaths: capRoute.mediaPaths || [], pdfPaths: capRoute.pdfPaths || [] });
           meta.routed = { capability: capRoute.capability, label: capRoute.label, providerId: capRoute.providerId || capRoute.optionId, providerLabel: capRoute.providerLabel, reason: capRoute.reason, ...(capRoute.saveOverride ? { saveOverride: true } : {}) };
@@ -2939,8 +2972,12 @@ export async function startServer({
         // v1.2.15 Alt+Enter ({ now: true }): send right away with Send-now semantics (stops a running Queen / Direct run;
         // bees keep working). Plain Enter keeps queueing while the thread is busy.
         const payload = { text: body.text, prompt, meta, options: { webSearch: body.webSearch === true, deepResearch: body.deepResearch === true, draftToNotes, ...(body.batchApproved === true && /^\s*\/batch\b/i.test(String(body.text || "")) ? { batchApproved: true } : {}), ...(draftToNotes ? {} : { chatText: String(body.text) }), ...(handoff ? { forceQueen: true } : {}), ...(capabilityRoute ? { capabilityRoute } : {}) } };
-        const sub = body.now === true ? await orchestrator.submitNow(tid, payload) : orchestrator.submitMessage(tid, payload);
+        const late = orchestrator.sendCancelled(sending); // nothing waits between here and the saved message
+        if (late) { undoSend(); return send(res, 409, { error: late, code: "send_stopped" }); }
+        let sub;
+        try { sub = body.now === true ? await orchestrator.submitNow(tid, payload) : orchestrator.submitMessage(tid, payload); } catch (e) { undoSend(); throw e; }
         if (sub?.error || (!sub?.queued && !sub?.messageId)) {
+          if (!sub?.messageId) undoSend();
           return send(res, sub?.status || 500, { error: String(sub?.error || "message dispatch failed") });
         }
         // v2.2.1: mark notes.md handed off ONLY after the message turn was accepted (never drop notes on a 409/error).
@@ -3077,7 +3114,7 @@ export async function startServer({
       if (m === "GET" && p === "/api/git/diff") {
         const cwd = projectCwd(url);
         if (!cwd) return send(res, 400, { error: "no project selected" });
-        const args = ["diff", ...(url.searchParams.get("staged") === "1" ? ["--cached"] : []), "--no-color", "--no-ext-diff"];
+        const args = [...DIFF_CONFIG, "diff", ...(url.searchParams.get("staged") === "1" ? ["--cached"] : []), "--no-ext-diff", ...DIFF_FLAGS];
         const file = url.searchParams.get("path");
         if (file != null && file !== "") {
           if (!safeRelPath(file)) return send(res, 400, { error: "invalid file path" });
@@ -3086,7 +3123,7 @@ export async function startServer({
         const r = await git(args, cwd, file ? { env: { GIT_LITERAL_PATHSPECS: "1" } } : undefined);
         if (r.noGit) return send(res, 200, { diff: "", noGit: true });
         if (!r.ok) return send(res, 500, { error: r.error });
-        return send(res, 200, { diff: r.stdout });
+        return send(res, 200, { diff: maskSecretParts(r.stdout, SCREEN_SECRETS) });
       }
       if (m === "POST" && (p === "/api/git/stage" || p === "/api/git/unstage" || p === "/api/git/revert")) {
         try {
@@ -3178,7 +3215,7 @@ export async function startServer({
           return send(res, 200, await orchestrator.respondQuestions(body.threadId, body.messageId, { answers: body.answers, dismiss: body.dismiss === true, change: body.change === true }));
         }
         catch (e) {
-          return send(res, e.status || 500, { error: String(e?.message || e) });
+          return send(res, e.status || 500, { error: String(e?.message || e), ...(e?.status && typeof e.code === "string" ? { code: e.code } : {}) });
         }
       }
       // ---- v1.2 Plugins, Skills, MCP manager & Cross-CLI bridges (secret values are always masked)
@@ -3598,6 +3635,11 @@ export async function startServer({
         if (r === "vault" && m === "GET") {
           return send(res, 200, await passwordVault.listMeta({ q: url.searchParams.get("q") || "" }));
         }
+        if (r === "vault/start-new" && m === "POST") { // DAT-15: only on the user's own click; the old file is renamed, never deleted
+          const body = await readBody(req, 4 * 1024);
+          if (body?.confirm !== true) return send(res, 400, { error: "confirm must be true" });
+          return send(res, 200, await passwordVault.startNewVault());
+        }
         if (r === "vault/entry" && m === "POST") {
           const body = await readBody(req, 32 * 1024);
           return send(res, 200, { entry: await passwordVault.upsert(body) });
@@ -3703,7 +3745,7 @@ export async function startServer({
       }
       return await sendFileStream(req, res, full, { headers: { "content-type": MIME[path.extname(full).toLowerCase()] || "application/octet-stream", "cache-control": "no-cache", "x-content-type-options": "nosniff" } });
     } catch (e) {
-      send(res, e.status || 400, { error: String(e?.message || e) });
+      send(res, e.status || 400, { error: String(e?.message || e), ...(isVaultUnreadable(e) ? { code: e.code } : {}) });
     }
   });
 
@@ -3756,7 +3798,7 @@ export async function startServer({
     clearInterval(heartbeat); clearTimeout(resetTimer); if (updatePollTimer) { clearInterval(updatePollTimer); updatePollTimer = null; } unsubRuns(); scheduler.stop();
     try { await workTimers?.stop(); } catch { /* best effort: v1.2.29 no dangling timer keeps Node alive */ }
     try { await liveSync?.stop(); } catch { /* best effort */ }
-    try { voiceModels.close(); await sherpa.stop(); } catch { /* best effort: v1.2.34 never leave the hidden voice worker running */ }
+    try { voice.close(); voiceModels.close(); await sherpa.stop(); } catch { /* best effort: v1.2.34 never leave the hidden voice worker running */ }
     try {
       const prog = updateInstaller.progress?.();
       if (prog?.stage === "installing" || prog?.restart === true) updateGate?.syncCaptured?.();

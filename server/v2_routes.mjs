@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { isUserVisibleThread } from "./state_store.mjs";
 import { SEAT_TO_CLI, seatToCli, cliIdsFromWorkers, createCliLock } from "./cli_lock.mjs";
 import { MAX_FOCUSED_FIXES, MAX_PIVOTS, productionGateOf } from "./production_gate.mjs";
-import { PREDICATES } from "./methods.mjs";
+import { PREDICATES, validateGlob } from "./methods.mjs";
 import { pictureType } from "./contact_sheet.mjs";
 import { defaultCouncil } from "./council_presets.mjs";
 import { createMediaRoutes } from "./media_routes.mjs";
@@ -561,41 +561,77 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
     runTracker = setInterval(() => { settleRuns().catch(() => {}); }, WORKFLOW_RUN_TRACK_MS);
     runTracker.unref?.();
   }
-  /** Settle running runs: done once the run's thread is idle with an empty queue; failed on timeout / app restart. */
+  const cardWaits = new Map(); // run id -> { ms, at }: time spent waiting for the user or a quota reset, which is no work time
+  /** What this run's chat waits for (a card, a held queue, a quota reset), or null. A fake or older orchestrator may lack any of these. */
+  function runWaitsOn(o, tid) {
+    const card = o.pendingCard?.(tid);
+    if (card) return card;
+    if (o.hasPendingQuestions?.(tid)) return "question";
+    if (o.hasPendingPermissions?.(tid)) return "permission";
+    if (o.quotaPaused?.has?.(tid)) return "quota";
+    const queue = o.queuePausedBy?.(tid);
+    return queue && queue !== "busy" ? queue : null;
+  }
+  /** The run's time so far without its waits. Called on every check, so each wait is measured from check to check. */
+  function workedMs(r, waiting, now) {
+    const w = cardWaits.get(r.id) || { ms: 0, at: null };
+    if (w.at !== null) w.ms += Math.max(0, now - w.at);
+    w.at = waiting ? now : null;
+    cardWaits.set(r.id, w);
+    return now - r.startedAt - w.ms;
+  }
+  /**
+   * Settle running runs: done once the run's thread is idle with an empty queue and nothing waits for the user; cancelled
+   * when it was stopped; failed when a turn failed, on timeout and after an app restart.
+   */
   async function settleRuns(now = Date.now()) {
     const wf = await workflows();
     const running = wf.store.runningRuns();
+    const o = orch();
     if (!running.length) {
+      o?.keepRunExits?.([]);
       if (runTracker) {
         clearInterval(runTracker);
         runTracker = null;
       }
       return 0;
     }
-    const o = orch();
     let settled = 0;
+    const open = new Set(running.map((r) => r.id));
     for (const r of running) {
       let status = null;
       let summary = "";
+      const waits = r.threadId && o ? runWaitsOn(o, r.threadId) : null;
+      const worked = workedMs(r, waits, now);
       if (r.startedAt < bootAt) { status = "failed"; summary = "interrupted: Royal-Swarm restarted before this run finished"; }
-      else if (now - r.startedAt > WORKFLOW_RUN_MAX_MS) {
+      else if (!waits && worked > WORKFLOW_RUN_MAX_MS) {
         status = "failed";
         summary = "timed out";
       } else if (r.threadId && o && now - r.startedAt >= 1500) {
         const busy = Boolean(o.isThreadBusy?.(r.threadId)) || Number(o.activeWorkerCount?.(r.threadId) || 0) > 0;
         const queued = (o.listQueue?.(r.threadId) || []).length;
-        if (!busy && !queued) {
-          status = "done";
-          summary = `${r.stepCount} step${r.stepCount === 1 ? "" : "s"} finished in the run's chat`;
+        const problem = busy ? null : o.turnProblem?.(r.id) || null; // of this run's own turns only, never of what the user typed into the chat
+        const held = waits === "stopped"; // Stop holds the queue. Steps of this run in there still wait for the user; other messages do not matter to it
+        const idle = held ? !o.runQueued?.(r.threadId, r.id) : !queued && !waits;
+        if (!busy && problem?.status === "stopped" && (held || idle)) {
+          status = "cancelled";
+          summary = problem.reason;
+        } else if (!busy && idle) {
+          status = problem ? "failed" : "done";
+          summary = problem ? problem.reason : `${r.stepCount} step${r.stepCount === 1 ? "" : "s"} finished in the run's chat`;
         }
       }
       if (status) {
+        cardWaits.delete(r.id);
+        const note = wf.m.modelNote(wf.store.get(r.workflowId)?.steps);
         try {
-          wf.store.finishRun(r.id, { status, summary });
+          wf.store.finishRun(r.id, { status, summary: note ? `${summary}; ${note}` : summary });
           settled++;
         } catch { /* already finished */ }
+        open.delete(r.id);
       }
     }
+    o?.keepRunExits?.([...open]);
     return settled;
   }
   async function runWorkflow(workflowId, { trigger = "manual", threadId = null, values = {} } = {}) {
@@ -612,6 +648,7 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
     const r = await wf.m.executeWorkflowRun({
       store: wf.store, workflowId, threadId: threadId || null, values, trigger,
       createThread: (t) => store.addThread(t),
+      note: (tid, text) => store.addMessage?.(tid, { role: "system", text, meta: { workflowNote: true } }),
       submitMessage: (tid, payload) => {
         const sub = o.submitMessage(tid, payload);
         if (sub?.error) throw new Error(String(sub.error));
@@ -731,6 +768,14 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
       return id;
     };
     const done = (obj, status = 200) => ok(res, { ok: true, ...obj }, status);
+    /** The job, climb or run already knows its project. A caller that names another one looks at a different project, so nothing is done. */
+    const ownedBy = (row, i = {}) => {
+      for (const id of [i.projectId, q.get("projectId")]) {
+        if (id == null || id === "") continue;
+        if (typeof id !== "string") throw httpError(400, "projectId must be a text");
+        if (row?.projectId && id !== row.projectId) throw httpError(409, "This belongs to another project. Nothing was changed.", { code: "project_mismatch" });
+      }
+    };
 
     if (key === "GET studio") {
       if (rest === "presets") return ok(res, studio.presets());
@@ -767,8 +812,9 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
         return done(await studio.snapshotRestore(b, await input(1024 * 1024)));
       if (n === 3 && a === "jobs") {
         const i = await input(c === "accept" ? 1024 * 1024 : undefined); // v2.12.2: accept may carry the list of ticked files
+        ownedBy(store?.studioStore?.getJob?.(b), i); // an unknown job is answered by the action itself
         if (c === "stop") return done({ job: await studio.stopJob(b, i.mode ?? "now") });
-        if (c === "resume") return done({ job: studio.resumeJob(b, { userInitiated: true }) });
+        if (c === "resume") try { return done({ job: studio.resumeJob(b, { userInitiated: true }) }); } catch (e) { await e?.pending; throw e; } // MTH-12
         if (c === "accept") return done(await studio.acceptJob(b, i.action, { confirmUnverified: i.confirmUnverified === true, confirmQualityUnproven: i.confirmQualityUnproven === true, confirmIncomplete: i.confirmIncomplete === true, fileChoice: i.fileChoice || null }));
         if (c === "wax-seal") { // the project's tests can take minutes: answer at once, the result arrives as studio_update
           const run = studio.sealJob(b);
@@ -791,6 +837,7 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
       if (rest === "arm") return done({ run: await honeyClimb.arm(await input(256 * 1024)) });
       if (n === 2 && b === "decision") {
         const i = await input();
+        ownedBy(store?.studioStore?.getHillRun?.(a), i);
         return done({ run: await honeyClimb.decide(a, i.action, { mode: i.mode ?? "now" }) });
       }
     }
@@ -803,14 +850,22 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
     }
     if (key === "POST ever-buzz") {
       if (rest === "start") return done({ run: await everBuzz.start(await input(1024 * 1024)) }, 201);
-      if (n === 2 && b === "stop") return done({ run: await everBuzz.stop(a, (await input()).mode ?? "now") });
-      if (n === 2 && b === "resume") return done({ run: await everBuzz.resume(a, { userInitiated: true }) }); // PST-01: only the user's click lands here
+      if (n === 2 && ["stop", "resume"].includes(b)) {
+        const i = await input();
+        ownedBy(store?.studioStore?.getHillRun?.(a), i);
+        if (b === "stop") return done({ run: await everBuzz.stop(a, i.mode ?? "now") });
+        if (b === "resume") return done({ run: await everBuzz.resume(a, { userInitiated: true }) }); // PST-01: only the user's click lands here
+      }
     }
     if (key === "POST council") {
       if (rest === "estimate") return done(await council.estimate(await input(1024 * 1024)));
       if (rest === "royal-warning") return done(await council.royalWarning(await input(1024 * 1024))); // HST-20: the only way to a start token
       if (rest === "cancel") return done(council.cancel((await input()).projectId));
-      if (n === 3 && a === "runs" && c === "decision") return done({ run: council.decide(b, await input()) });
+      if (n === 3 && a === "runs" && c === "decision") {
+        const i = await input();
+        ownedBy(council.get(b), i);
+        return done({ run: council.decide(b, i) });
+      }
       if (rest === "run") {
         const run = await council.run(await input(1024 * 1024));
         return done({ runId: run.id, run }, 201);
@@ -858,6 +913,7 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
         };
       }),
       exceptions: st.grants.map((x) => ({ id: x.id, ruleId: x.ruleId, predicateId: x.predicateId, about: PREDICATES[x.predicateId]?.about || "", scope: x.scope, ceiling: x.ceiling, recordedAs: x.recordedAs, grantedBy: x.grantedBy, expiresAt: x.expiresAt, revocable: x.grantedBy === "user_click" })),
+      hudFolders: st.approved ? g.hudFolders(projectId, hive?.studio?.refusedDrawings?.(projectId) || []) : [],
     };
   }
 
@@ -888,6 +944,14 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
       if (typeof i.pillarId !== "string" || !i.pillarId) throw httpError(400, "pillarId is required");
       return i.pillarId;
     };
+    /** A second click on the same exception: the one that already holds is the answer, not a copy that would survive its revoke. */
+    const sameGrant = (predicateId, ruleId, scope, rules = null) => {
+      const st = g.status(projectId);
+      const key = (s) => JSON.stringify([s?.pillarId || null, [...new Set((s?.paths || []).map((p) => { const v = validateGlob(p); return v.ok ? v.glob : p; }))].sort(), s?.obligationIds || []]);
+      const same = st?.grants.find((o) => o.predicateId === predicateId && o.ruleId === ruleId && o.grantedBy === "user_click" && !o.expiresAt && key(o.scope) === key(scope) && (!rules || JSON.stringify(o.evidence?.rules || []) === JSON.stringify(rules)));
+      // "go on without proof" also opens the part: only a part that is still open that way needs nothing more
+      return same && (predicateId !== "user_continue_unproven" || st.pillars.find((p) => p.id === scope.pillarId)?.state === "open_accepted_unproven") ? same : null;
+    };
     let result;
     if (action === "approve-proof") {
       only("pillarId", "captureHash");
@@ -895,19 +959,28 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
     } else if (action === "pivot") {
       only("pillarId", "methodId");
       const id = pillarId();
-      if (!g.status(projectId).pillars.some((p) => p.id === id)) throw httpError(404, "unknown pillar");
+      const methodNow = () => { const s = g.status(projectId); const p = s?.pillars.find((x) => x.id === id); return p ? { revision: s.revision, methodId: p.methodId } : null; };
+      const before = methodNow();
+      if (!before) throw httpError(404, "unknown pillar");
       const saved = (await hive?.studio?.checkpointWork(projectId)) || null;
+      const after = methodNow(); // the work was saved meanwhile: a second click must not give up the next method too
+      if (after?.revision !== before.revision || after.methodId !== before.methodId)
+        throw httpError(409, "The method was already changed. Look at the new one first.", { code: "ERR_REVISION_MISMATCH" });
       result = g.switchMethod({ projectId, pillarId: id, methodId: i.methodId ?? null, userInitiated: true });
       if (!result.ok) throw httpError(409, result.reason, { code: result.code });
       result = { ...result, saved };
     } else if (action === "grant-exception") {
-      only("predicateId", "pillarId", "paths", "reason");
+      only("predicateId", "pillarId", "paths", "reason", "revision");
+      if (i.revision != null && i.revision !== g.status(projectId).revision) throw httpError(409, "The contract changed since you looked at it. Check it again.", { code: "ERR_REVISION_MISMATCH" });
       const x = Object.hasOwn(USER_EXCEPTIONS, String(i.predicateId)) ? USER_EXCEPTIONS[i.predicateId] : null; if (!x) throw httpError(400, "this exception cannot be granted here");
       if (x.scope === "paths" && !(Array.isArray(i.paths) && i.paths.length && i.paths.length <= 40))
         throw httpError(400, "name the folders this exception is for");
       const reason = typeof i.reason === "string" ? i.reason : null;
-      const grant = i.predicateId === "user_continue_unproven" ? g.acceptUnproven({ projectId, pillarId: pillarId(), reason, userInitiated: true })
-        : g.issueGrant({ projectId, ruleId: x.ruleId, predicateId: i.predicateId, scope: x.scope === "paths" ? { paths: i.paths } : { pillarId: pillarId() }, reason, userInitiated: true });
+      const scope = x.scope === "paths" ? { paths: i.paths } : { pillarId: pillarId() };
+      const hud = i.predicateId === "registered_vector_or_hud"; // the server alone says which rules it answers
+      const grant = sameGrant(i.predicateId, x.ruleId, scope, hud ? g.hudRules(projectId) : null) || (hud ? g.allowHudFolders({ projectId, paths: i.paths, revision: i.revision ?? null, reason, userInitiated: true }) : i.predicateId === "user_continue_unproven" ? g.acceptUnproven({ projectId, pillarId: scope.pillarId, reason, userInitiated: true })
+        : g.issueGrant({ projectId, ruleId: x.ruleId, predicateId: i.predicateId, scope, reason, userInitiated: true }));
+      if (x.scope === "paths") hive?.studio?.lookAgain?.(projectId); // what it answers is settled now, not at the end of the next job
       result = { grantId: grant.id };
     } else if (action === "revoke-exception") {
       only("grantId"); if (!g.status(projectId).grants.some((x) => x.id === i.grantId)) throw httpError(404, "unknown exception"); // never another project's

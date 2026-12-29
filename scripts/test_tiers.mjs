@@ -11,19 +11,44 @@
 // however many suites are registered); it runs every tier and exits non-zero when any tier failed.
 // Every run first fails on any tests/*.test.mjs missing from scripts.test (or a registered file that does not exist),
 // then gates on node scripts/run_guards.mjs (WRK-09) before running the tier.
+// v1.1.7: right after that gate, and before any test starts, guardSpeedGate() times the guard suite on its own. The
+// 2,000 ms budget can only be measured fairly here: inside a tier up to 7 other test files share the processor.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { runGuardsGate } from "./run_guards.mjs";
+import { runGuardsGate, TIME_BUDGET_MS } from "./run_guards.mjs";
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const TIERS = Object.freeze(["fast", "integration", "browser"]);
 /** Every CLI mode: one tier, or `all` (every tier in TIERS order after a single guard gate). */
 export const RUN_MODES = Object.freeze([...TIERS, "all"]);
 export const BROWSER_TEST_RE = /\bfindBrowser\s*\(|\bopenCdpPage\s*\(/;
-export const INTEGRATION_TEST_RE = /\bcreate[A-Za-z]*Server\s*\(|\.listen\s*\(|\bstartServer\s*\(|\bstartDemo\s*\(|["']node:sqlite["']|\bnew StateStore\s*\(|\bnew Orchestrator\s*\(|\bcreateServer\s*\(|\bspawn(?:Sync)?\s*\(|\bexecFile(?:Sync)?\s*\(|\bopenDatabase\s*\(/;
+export const INTEGRATION_TEST_RE = /\bcreate[A-Za-z]*Server\s*\(|\.listen\s*\(|\bstartServer\s*\(|\bstartDemo\s*\(|["']node:sqlite["']|\bnew StateStore\s*\(|\bnew Orchestrator\s*\(|\bcreateServer\s*\(|\bspawn(?:Sync)?\s*\(|\bexecFile(?:Sync)?\s*\(|\bopenDatabase\s*\(|\bmakeHive\s*\(|\bv2120_studio_rig\b/;
+
+/** One fresh, hidden guard run with nothing else going on: { ok, ms } (wall clock, the start of node included). */
+function timedGuardRun() {
+  const t0 = performance.now();
+  const r = spawnSync(process.execPath, [path.join(REPO_ROOT, "scripts", "run_guards.mjs"), "--json"], { cwd: REPO_ROOT, stdio: "ignore", windowsHide: true, timeout: 60_000 });
+  return { ok: !r.error && r.status === 0, ms: performance.now() - t0 };
+}
+
+/**
+ * The real speed budget of the guard suite (WRK-09): up to `tries` runs one after another, and one passing run under
+ * the budget is enough, so a single busy moment on the PC is no failure. A run that ends with an error is a real guard error: it is
+ * never tried again, and failed is true. Returns { ok, times, budgetMs }.
+ */
+export function guardSpeedGate({ run = timedGuardRun, tries = 3, budgetMs = TIME_BUDGET_MS } = {}) {
+  const times = [];
+  for (let i = 0; i < tries; i++) {
+    const r = run();
+    times.push(Math.round(r.ms));
+    if (!r.ok) return { ok: false, failed: true, times, budgetMs };
+    if (r.ms < budgetMs) return { ok: true, times, budgetMs };
+  }
+  return { ok: false, times, budgetMs };
+}
 
 /** The test files registered in package.json scripts.test, in their registered order. */
 export function registeredTests(root = REPO_ROOT) {
@@ -94,6 +119,12 @@ if (isMain) {
   if (args.includes("--list")) { console.log(modeTiers.flatMap((t) => tiers[t]).join("\n")); process.exit(0); }
   const gate = runGuardsGate({ label: `test:${tier}` });
   if (gate !== 0) process.exit(gate);
+  const speed = guardSpeedGate();
+  if (!speed.ok) {
+    console.error(speed.failed ? `test:${tier}: BLOCKED - a guard run on its own ended with an error; run node scripts/run_guards.mjs to see it`
+      : `test:${tier}: BLOCKED - no guard run on its own passed in under ${speed.budgetMs} ms (${speed.times.join(", ")} ms); make the guards faster, never raise the budget`);
+    process.exit(1);
+  }
   // argument array straight to node (never a shell), so the full registered list never hits cmd.exe's length limit
   const runTier = (t) => {
     if (!tiers[t].length) return 0; // an empty tier must not fall back to node --test's default discovery

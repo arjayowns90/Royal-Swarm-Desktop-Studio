@@ -316,6 +316,9 @@ export async function run(ctx) {
   if (!/thinkSeen\.set\(threadId, \+\+busySeq\);/.test(topFn(app, "noteThinking")) || !/thinkSeen\.set\(threadId, \+\+busySeq\);/.test(topFn(app, "clearThinking")) || (app.match(/S\.thinking\.set\(/g) || []).length !== 1) idle.push("web/app.js: every change of the thinking indicator must be numbered (noteThinking / clearThinking)");
   if (/\bsetThinking\(/.test(app) && !/function setThinking\(/.test(app)) idle.push("web/app.js: setThinking() is used but not defined");
   if (!/Date\.now\(\) - lastEventAt >= ALIVE_EVENT_MS/.test(ctx.text("server/runners.mjs") || "")) idle.push("server/runners.mjs: event-less stream lines must send a throttled alive event");
+  // v1.1.7: a reload in the middle of a turn
+  if (!/this\.noteTurnPhase\(data\);\s*return emit\(type, data\);/.test(code) || !/this\.activeQueenByThread\.delete\(threadId\);\s*this\.turnPhase\.delete\(threadId\);/.test(methodBody(code, "markBusy")) || !/busyThreadIds\(\)\.filter\(/.test(methodBody(code, "busyTurns"))) idle.push(`${ORCH}: the phase and the start of a live turn are kept for a reload, and end with it`);
+  if (!/restoreThinking\(st\.queenTurns, busySince\);/.test(topFn(app, "refreshState")) || !/> since\) continue;/.test(topFn(app, "restoreThinking")) || !/since < busyFloor/.test(topFn(app, "restoreThinking"))) idle.push("web/app.js: a reload shows the thinking row again, and never over a newer event");
   out.push(verdict("workers:queen-idle-clears-thinking", idle));
 
   // WRK-23 (v2.8.2): every prompt that can start a program carries the No pop-ups / headless-only rule

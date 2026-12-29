@@ -12,6 +12,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DIFF_CONFIG, DIFF_FLAGS, HIDDEN_NOTE, maskSecretParts } from "./diff_parts.mjs";
 import { execHiddenAsync, findGitRoot } from "./subprocess.mjs";
 
 export const CHECKPOINTS_MAX = 50;
@@ -98,11 +99,17 @@ export async function changedFiles(root, from, to) {
 
 const cap = (s) => (s.length > DIFF_MAX_CHARS ? { diff: `${s.slice(0, DIFF_MAX_CHARS)}\n… diff truncated (${s.length - DIFF_MAX_CHARS} more chars)`, truncated: true } : { diff: s, truncated: false });
 
+/**
+ * DAT-17: a difference for the user's screen hides what is in a file with a password or key, and is masked BEFORE it is cut to size.
+ * secrets = { secretName, secretText, isCode } from the caller (this file stays free of an import cycle); null = the raw text, for the app's own work.
+ */
+const shown = (text, secrets) => cap(secrets ? maskSecretParts(text, secrets, { max: DIFF_MAX_CHARS }) : text);
+
 /** Unified diff between two trees / commits (binary files shown as "Binary files differ"). */
-export async function diffTrees(root, from, to, { paths = [] } = {}) {
-  const r = await git(["diff", "--no-color", "--no-ext-diff", "--no-renames", from, to, "--", ...paths], { cwd: root, env: paths.length ? { GIT_LITERAL_PATHSPECS: "1" } : null });
+export async function diffTrees(root, from, to, { paths = [], secrets = null } = {}) {
+  const r = await git([...DIFF_CONFIG, "diff", ...DIFF_FLAGS, "--no-renames", from, to, "--", ...paths], { cwd: root, env: paths.length ? { GIT_LITERAL_PATHSPECS: "1" } : null });
   if (!r.ok) throw Object.assign(new Error((r.stderr || r.error || "git diff failed").trim().slice(0, 400)), { status: 500 });
-  return cap(r.stdout);
+  return shown(r.stdout, secrets);
 }
 
 /** True when the path is a plain repo-relative path that stays inside the repo. */
@@ -258,39 +265,41 @@ export function createCheckpointService() {
 // ------------------------------------------------------------------ Diffs panel view modes
 
 /** Synthesised "new file" diff for an untracked file (text only, capped), so the Diffs panel previews its contents. */
-export function untrackedPreview(root, rel) {
+export function untrackedPreview(root, rel, { secrets = null } = {}) {
   const abs = path.resolve(root, rel);
+  const head = `diff --git a/${rel} b/${rel}\nnew file (untracked)\n--- /dev/null\n+++ b/${rel}\n`;
+  if (secrets?.secretName(rel)) return `${head}${HIDDEN_NOTE.name}\n`; // DAT-17: such a file is not even opened
   let buf;
   try {
     const st = fs.statSync(abs);
     if (!st.isFile()) return "";
     const fd = fs.openSync(abs, "r");
     try { buf = Buffer.alloc(Math.min(st.size, UNTRACKED_PREVIEW_MAX_BYTES)); fs.readSync(fd, buf, 0, buf.length, 0); } finally { fs.closeSync(fd); }
-    const head = `diff --git a/${rel} b/${rel}\nnew file (untracked)\n--- /dev/null\n+++ b/${rel}\n`;
     if (buf.includes(0)) return `${head}Binary file (${st.size} bytes)\n`;
     const lines = buf.toString("utf8").replace(/\r\n/g, "\n").split("\n");
     if (lines[lines.length - 1] === "") lines.pop();
+    if (secrets?.secretText(lines.join("\n"), { code: secrets.isCode?.(rel) === true })) return `${head}${HIDDEN_NOTE.text}\n`;
     return `${head}@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join("\n")}\n${st.size > buf.length ? `… preview truncated (${st.size} bytes)\n` : ""}`;
   } catch { return ""; }
 }
 
 /** Uncommitted changes vs HEAD (or the staged set), plus untracked files with a content preview. */
-export async function uncommittedDiff(root, { staged = false, file = null } = {}) {
+export async function uncommittedDiff(root, { staged = false, file = null, secrets = null } = {}) {
   const head = await headCommit(root);
   const pathArgs = file && safeRelPath(file) ? [file] : [];
   const args = staged ? ["diff", "--cached", "--no-color", "--no-ext-diff"] : (head ? ["diff", "HEAD", "--no-color", "--no-ext-diff"] : ["diff", "--cached", "--no-color", "--no-ext-diff"]);
-  const d = await git([...args, "--", ...pathArgs], { cwd: root, env: pathArgs.length ? { GIT_LITERAL_PATHSPECS: "1" } : null });
+  const d = await git([...DIFF_CONFIG, "diff", ...DIFF_FLAGS, ...args.slice(1), "--", ...pathArgs], { cwd: root, env: pathArgs.length ? { GIT_LITERAL_PATHSPECS: "1" } : null });
   if (!d.ok) throw Object.assign(new Error((d.stderr || d.error || "git diff failed").trim().slice(0, 400)), { status: 500 });
   const ns = await git([...args.filter((a) => a !== "--no-color"), "--name-status", "-z", "--no-renames", "--", ...pathArgs], { cwd: root, env: pathArgs.length ? { GIT_LITERAL_PATHSPECS: "1" } : null });
   const files = ns.ok ? parseNameStatusZ(ns.stdout) : [];
-  let text = d.stdout;
+  let text = secrets ? maskSecretParts(d.stdout, secrets, { max: DIFF_MAX_CHARS }) : d.stdout;
   const untracked = [];
   if (!staged) {
     const u = await git(["ls-files", "--others", "--exclude-standard", "-z", "--", ...pathArgs], { cwd: root });
     for (const rel of (u.ok ? u.stdout.split("\0").filter(Boolean) : [])) {
       untracked.push(rel);
       files.push({ status: "?", path: rel });
-      if (untracked.length <= UNTRACKED_PREVIEW_MAX_FILES && text.length < DIFF_MAX_CHARS) text += untrackedPreview(root, rel);
+      if (untracked.length <= UNTRACKED_PREVIEW_MAX_FILES && text.length < DIFF_MAX_CHARS) text += untrackedPreview(root, rel, { secrets });
     }
   }
   return { ...cap(text), files, untracked };
@@ -317,10 +326,10 @@ export async function resolveBaseBranch(root, wanted = "") {
 }
 
 /** `git diff <base>...HEAD`: what the current branch adds on top of its merge-base with the base branch. */
-export async function branchDiff(root, base) {
+export async function branchDiff(root, base, { secrets = null } = {}) {
   const range = `${base}...HEAD`;
-  const d = await git(["diff", "--no-color", "--no-ext-diff", range, "--"], { cwd: root });
+  const d = await git([...DIFF_CONFIG, "diff", ...DIFF_FLAGS, range, "--"], { cwd: root });
   if (!d.ok) throw Object.assign(new Error((d.stderr || d.error || "git diff failed").trim().slice(0, 400)), { status: 500 });
   const ns = await git(["diff", "--name-status", "-z", "--no-renames", range, "--"], { cwd: root });
-  return { ...cap(d.stdout), files: ns.ok ? parseNameStatusZ(ns.stdout) : [] };
+  return { ...shown(d.stdout, secrets), files: ns.ok ? parseNameStatusZ(ns.stdout) : [] };
 }

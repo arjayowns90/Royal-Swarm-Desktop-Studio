@@ -18,10 +18,11 @@ import { beesHtml, beeSections, beeTimeMs, beeFinishedMs, beeMatches, finishedTa
 import { findBrowser, rmDirRetry } from "../scripts/boot_probe.mjs";
 import { startDemo } from "../scripts/demo_server.mjs";
 import { openCdpPage } from "../scripts/v1210_scrubber_proof.mjs";
+import { tempDir } from "./temp_dirs.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const read = (...p) => fs.readFileSync(path.join(import.meta.dirname, "..", ...p), "utf8");
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v1230-"));
+const tmp = () => tempDir("hmd-v1230-");
 const T0 = Date.UTC(2026, 10, 1, 8, 0, 0); // a fixed synthetic base time
 const PROVIDERS = ["claude", "codex", "gclaude", "fable", "gemini", "qwen"];
 const TASKS = ["Patch the session cache", "Add retry to the upload client", "Write tests for the invoice export", "Tidy lint warnings", "Draft the release notes", "Profile the search endpoint"];

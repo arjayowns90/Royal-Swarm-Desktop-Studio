@@ -95,6 +95,15 @@ export const presetLabel = (value) => (value === "auto" ? "Auto" : fmtTokens(val
 
 const enabledOnly = (list) => (Array.isArray(list) ? list.filter((x) => x && x.enabled !== false) : []);
 
+/** Who wrote this reply of the chat itself: { direct, providerId, model }. null = no such reply (the user, a notice, a worker). */
+function seatOf(m) {
+  const direct = m?.meta?.direct === true;
+  if (m?.role !== "queen" && !(direct && ["worker", "direct"].includes(m?.role))) return null;
+  return { direct, providerId: m.meta?.providerId || null, model: (direct && m.meta?.model) || null };
+}
+/** Only what is known on both sides can differ. */
+const sameSeat = (a, b) => !a || !b || (a.direct === b.direct && ["providerId", "model"].every((k) => !a[k] || !b[k] || a[k] === b[k]));
+
 const tok = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.round(Number(v)) : 0);
 /**
  * v1.2.5 / v2.1.7 real usage totals from messages carrying msg.usage (Claude Code / Codex JSON streams).
@@ -106,8 +115,10 @@ const tok = (v) => (Number.isFinite(Number(v)) && Number(v) > 0 ? Math.round(Num
  *  - Multi-step cumulative totals (`usage.cumulative === true` without `usage.contextTokens`, e.g. Codex multi-tool
  *    `turn.completed`) are never treated as a single-call window (prevents false 963K -> 400K auto-compaction).
  *  - v1.1.1 (CTX-07): a reply with `meta.sessionRotated` ended its CLI session, so its window and every older one are gone.
+ *  - v1.1.7: the window belongs to ONE CLI session. A later reply of another seat or model, or a reply that had to start a new session,
+ *    ends it, and so does `next` (the seat the next message goes to: { direct, providerId, model }) when it is another one.
  */
-export function realUsage(messages) {
+export function realUsage(messages, { next = null } = {}) {
   const msgs = Array.isArray(messages) ? messages : [];
   const start = historyStart(msgs);
   const compactedAt = msgs[start]?.meta?.compacted ? (Number(msgs[start].meta.compactedAt) || 0) : 0;
@@ -130,6 +141,10 @@ export function realUsage(messages) {
     last = i;
   });
   if (!turns) return null;
+  if (last >= 0) {
+    const from = seatOf(msgs[last]);
+    if ((next && !sameSeat(from, next)) || msgs.slice(last + 1).some((m) => { const s = seatOf(m); return s && (m.meta?.cliSession?.resumed === false || !sameSeat(from, s)); })) last = -1;
+  }
   const lu = last >= 0 ? msgs[last].usage : null;
   // v1.2.13: usage totals of a turn with tool use are summed over all its model calls (several times the real
   // window), so the last call's own window (usage.contextTokens) is used whenever the CLI stream carried it.
@@ -453,7 +468,7 @@ export function computeThreadContext({ thread = null, messages = null, skills = 
     };
   }
   // v1.2.5: real CLI token usage (msg.usage) wins over the estimate when it reports a fuller window.
-  const real = realUsage(all);
+  const real = realUsage(all, { next: historyStyle === "direct" ? { direct: true, providerId: modelHint?.providerId || null, model: modelHint?.model || null } : { direct: false } });
   const skillTokens = enabledOnly(skills).reduce((sum, s) => sum + estimateTokens(`/${s.slug || s.name || ""} ${s.description || ""}`) + 8, 0);
   const ruleTokens = enabledOnly(rules).reduce((sum, r) => sum + (Number.isFinite(r.bytes) ? Math.ceil(r.bytes / 4) : estimateTokens(r.text)), 0);
   const fixed = {

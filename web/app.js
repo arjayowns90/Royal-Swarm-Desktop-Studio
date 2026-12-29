@@ -90,7 +90,7 @@ import { createSpellUnderlines } from "./spell_underline.js"; // v1.3.26 red wav
 import { prepareImageAttachment, MAX_IMAGE_INPUT_BYTES, SUPPORTED_IMAGE_MIMES, formatBytes, attachmentChipTip } from "./image_shrink.js";
 import { createToolCooldowns } from "./tool_cooldowns.js"; // v2.8.4 (HST-12) image tools strip
 import { classifyLinkTarget, linkClickAction, mediaKind } from "./link_click.js"; // v2.3 Settings › Chat Links
-import { watchPopoverRoom } from "./popover_room.js"; // v2.3 MNU-07: composer / slash / context popovers clamp inside Chat
+import { clampChoiceDock, showOption, watchChoiceDock, watchPopoverRoom } from "./popover_room.js"; // v2.3 MNU-07: composer / slash / context popovers clamp inside Chat
 import { createTopNoticeDock } from "./top_notices.js"; // v2.3 MNU-07: update card + lens pill sit in the top bar over a Browser
 import { createAppActionCards, appActionCardHtml, askQueenHtml, appCardSig } from "./app_action_card.js"; // v2.10.0 (ACT-03)
 import { createWatchAgent, watchAgentHtml } from "./watch_agent.js"; // v2.4.1: "Watch Agent" pill above the chat box
@@ -247,7 +247,7 @@ function renderStudioCards() {
 /** v2.12.2 (HST-17): the card about files that are not in Git, in the chat and in front of a merge. */
 const fileCheckCards = createFileCheckCards({ api, toast: (t, o) => toast(t, o), modal: (h, o) => modal(h, o), rerender: () => renderChat(), projectName: (id) => (S.st?.projects || []).find((p) => p.id === id)?.name || "" });
 const studioCards = createStudioCards({
-  withFileCheck: fileCheckCards.withFileCheck, api, toast: (t, o) => toast(t, o), confirmBox: (o) => confirmBox(o), modal: (h, o) => modal(h, o), getContext: () => studioCtx(), isBusy: (tid) => threadIsBusy(tid), rerender: () => renderStudioCards(), refresh: () => refreshSoon(),
+  withFileCheck: fileCheckCards.withFileCheck, api, toast: (t, o) => toast(t, o), confirmBox: (o) => confirmBox(o), modal: (h, o) => modal(h, o), getContext: () => studioCtx(), isBusy: (tid) => threadIsBusy(tid), rerender: () => renderStudioCards(), refresh: () => refreshSoon(), reload: () => refreshState(),
   openCouncil: (runId) => { setTab("board"); studioTab.openCouncil(runId); },
   imageUrlOf: (c) => (typeof c?.previewUrl === "string" && c.previewUrl.startsWith("/api/") ? withToken(c.previewUrl) : ""),
 });
@@ -1790,6 +1790,7 @@ function createChatPane(id) {
     + `<div class="cap-pick-row cp-cap" style="margin:6px 10px 0" aria-live="polite" hidden></div>`
     + `<form class="cp-form"><button type="button" class="btn ghost sm cp-pick" aria-label="Attach image or file" data-tip="Attach image or file">+</button><input type="file" class="cp-file" accept="image/png,image/jpeg,image/gif,image/webp,text/*,.md,.json,.log,.js,.mjs,.ts,.tsx,.jsx,.py,.rs,.cpp,.h,.c,.go,.yml,.yaml,.toml,.sh,.ps1,.css,.html,.xml,.sql,.csv,.java,.rb,.cs,.swift,.kt,.ini,.diff" multiple hidden><textarea rows="2" spellcheck="false" data-hmd-spell placeholder="Message this thread… (Enter to send · Alt+Enter sends now while busy)" aria-label="Message this thread"></textarea><button type="submit" class="btn sm" data-tip="Send to this thread (Enter) · Alt+Enter sends right away while it is busy">Send</button></form>`;
   bindChoiceDock(el.querySelector(".cp-choice-dock"), () => tid);
+  watchChoiceDock(el.querySelector(".cp-choice-dock"));
   el.addEventListener("click", (e) => {
     if (e.target.closest("[data-cp=main]")) {
       goToThread(tid);
@@ -3138,6 +3139,14 @@ function settleChoice(threadId, msgId, patch) {
   m.meta = { ...m.meta, questions: { ...cur, ...patch } };
   rememberChoice(threadId, msgId, m.meta.questions);
 }
+/** v1.1.7: the contract changed under this card. Its button goes at once, for the mouse and for the number keys; the server saves the same. */
+function dropStaleOption(threadId, msgId, label) {
+  const m = (S.st?.messages?.[threadId] || []).find((x) => x?.id === msgId);
+  const q = m?.meta?.questions;
+  if (!q?.action || q.status !== "pending") return;
+  m.meta = { ...m.meta, questions: { ...q, items: q.items.map((it) => ({ ...it, options: (it.options || []).filter((o) => o !== label) })) } };
+  S.choiceDrafts.delete(choiceDraftKey(threadId, msgId));
+}
 function getChoiceDraft(threadId, msg, isReopen) {
   const key = choiceDraftKey(threadId, msg.id);
   const items = msg.meta?.questions?.items || [];
@@ -3158,7 +3167,7 @@ function getChoiceDraft(threadId, msg, isReopen) {
   return draft;
 }
 function choiceDockSig(msg, draft, isReopen) {
-  return `${msg.id}|${msg.meta?.questions?.status}|${isReopen ? 1 : 0}|${draft.step}|${draft.collapsed ? 1 : 0}|${draft.submitting ? 1 : 0}|${JSON.stringify(draft.answers)}`;
+  return `${msg.id}|${msg.meta?.questions?.status}|${isReopen ? 1 : 0}|${draft.step}|${draft.collapsed ? 1 : 0}|${draft.submitting ? 1 : 0}|${JSON.stringify(draft.answers)}|${JSON.stringify(msg.meta?.questions?.items || [])}`; // v1.1.7: the server can take a button away
 }
 function syncChoiceQueueBadgeInPlace(dockEl, queued) {
   const badge = dockEl?.querySelector("[data-choice-queue-badge]");
@@ -3204,6 +3213,7 @@ function renderChoiceDockFor(dockEl, threadId, { force = false } = {}) {
     submitting: draft.submitting,
     queued,
   });
+  clampChoiceDock(dockEl);
   if (otherState && String(draft.step) === String(otherState.step)) {
     const nextInp = dockEl.querySelector(`.choice-other[data-choice-other="${draft.step}"]`);
     if (nextInp) {
@@ -3366,6 +3376,8 @@ function submitChoiceCard(dockEl, threadId, msgId) {
       draft.submitting = false;
       toast(err.message, { error: true });
       renderChoiceDock(true);
+      if (err.data?.code === "ERR_REVISION_MISMATCH") dropStaleOption(threadId, msgId, answers[0]?.selected?.[0]);
+      renderChoiceDock(); // draws again only when the card just lost its button
       if (hadFocus) refocusChoiceDock(dockEl, "opt");
       refreshSoon();
     });
@@ -3421,6 +3433,7 @@ function runChoiceAction(dockEl, threadId, msg, draft, idx) {
 }
 function bindChoiceDock(dockEl, getThreadId) {
   if (!dockEl) return;
+  dockEl.addEventListener("focusin", (e) => { if (e.target.matches(".choice-opt")) showOption(e.target); });
   dockEl.addEventListener("input", (e) => {
     const inp = e.target.closest?.(".choice-other");
     if (!inp) return;
@@ -3600,6 +3613,7 @@ function bindChoiceDock(dockEl, getThreadId) {
   });
 }
 bindChoiceDock($("#choiceDock"), () => S.threadId);
+watchChoiceDock($("#choiceDock"));
 // ==== Clicks in the chat — handled on the list itself, because its messages are redrawn all the time ====
 $("#chatList").addEventListener("submit", (e) => {
   if (e.target.closest("[data-edit-form]")) {
@@ -5034,6 +5048,7 @@ const BUSY_SETTLE_MS = 60;
 const busyOff = new Map(); // thread id -> timer that will mark it idle
 const busySeen = new Map(); // thread id -> number of the newest fact about its turn (live event, own click, loaded queue)
 const thinkSeen = new Map(); // thread id -> number of the newest change of its thinking indicator
+const turnSeenOnServer = new Set(); // thread ids seen in st.queenTurns during the current busy run
 let busyFloor = 0; // number of the newest state snapshot in use: it speaks for every thread
 let busySeq = 0;
 const isNewestTurnFact = (tid, since) => since >= Math.max(busyFloor, busySeen.get(tid) || 0);
@@ -5075,9 +5090,34 @@ function syncBusyFrom(ids, since) {
   for (const tid of new Set([...S.busy, ...S.thinking.keys()])) {
     if (ids.includes(tid) || !isNewestTurnFact(tid, since)) continue;
     if (S.thinking.has(tid) && (thinkSeen.get(tid) || 0) <= since) clearThinking(tid);
+    turnSeenOnServer.delete(tid);
     setThreadBusy(tid, false, { since });
   }
   busyFloor = Math.max(busyFloor, since);
+}
+/**
+ * v1.1.7: the "is thinking" row of a turn that was already running when the page loaded, with the server's own start time.
+ * A newer event always wins, and a row that is already there only gets the older start time.
+ */
+function restoreThinking(turns, since) {
+  if (!Array.isArray(turns) || since < busyFloor) return;
+  // The thread is busy, but only its bees work: the "queen_idle" event got lost, so its row would stay for ever
+  const workers = Array.isArray(S.st?.workers) ? S.st.workers : [];
+  for (const tid of [...S.thinking.keys()]) {
+    const beesOnly = workers.some((w) => w?.status === "working" && w.threadId === tid && w.role !== "queen" && w.role !== "direct");
+    if (S.busy.has(tid) && !turns.some((t) => t?.threadId === tid) && (thinkSeen.get(tid) || 0) <= since && (turnSeenOnServer.has(tid) || beesOnly)) {
+      turnSeenOnServer.delete(tid);
+      clearThinking(tid);
+    }
+  }
+  for (const t of turns) {
+    if (!t?.threadId || !["queen", "review", "direct"].includes(t.phase) || !S.busy.has(t.threadId)) continue;
+    if ((thinkSeen.get(t.threadId) || 0) > since || (busySeen.get(t.threadId) || 0) > since) continue;
+    turnSeenOnServer.add(t.threadId);
+    noteThinking(t.threadId, t.phase);
+    thinkSeen.set(t.threadId, since);
+    S.thinkingSince.set(t.threadId, Math.min(Date.now(), Number(t.startedAt) || Date.now()));
+  }
 }
 function renderStopButton() {
   const b = $("#btnStop");
@@ -7554,6 +7594,7 @@ async function refreshState() {
   for (const [tid, phase] of S.thinking) if (!phase) S.thinking.delete(tid);
   const wasBusy = threadIsBusy(S.threadId);
   syncBusyFrom(st.queenBusy, busySince); // below the look and the layout, right above the one redraw
+  restoreThinking(st.queenTurns, busySince);
   renderSidebar();
   renderChat();
   if (threadIsBusy(S.threadId) !== wasBusy) renderQueue(); // its "Stopped" line depends on it

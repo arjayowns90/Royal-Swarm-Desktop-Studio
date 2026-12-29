@@ -8,6 +8,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { dpapi } from "./keystore.mjs";
 import { cleanHttpUrl, cleanOrigin } from "./browser_store.mjs";
+import { backupFile, backupLabel } from "./data_layout.mjs";
 
 const VAULT_FILE = "browser_vault.bin";
 const VAULT_MAX = 5000;
@@ -21,6 +22,16 @@ function httpErr(message, status = 400) {
   return err;
 }
 
+const VAULT_UNREADABLE = "VAULT_UNREADABLE";
+/** The saved logins exist but cannot be read right now. Never the same as "there are none" (DAT-15). */
+function unreadableErr(cause) {
+  const err = httpErr("Your saved logins cannot be read right now, so nothing was changed. Try again, or choose Start a New Vault (the old file is kept).", 503);
+  err.code = VAULT_UNREADABLE;
+  err.cause = cause;
+  return err;
+}
+export const isVaultUnreadable = (e) => e?.code === VAULT_UNREADABLE;
+
 function cleanText(s, max = 240) {
   return String(s ?? "").replace(/[\r\n\0\t]+/g, " ").trim().slice(0, max);
 }
@@ -29,12 +40,23 @@ function newId() {
   return `pw_${Date.now().toString(36)}_${crypto.randomBytes(5).toString("hex")}`;
 }
 
-function writeFileAtomic(filePath, content) {
+const RENAME_WAITS_MS = [20, 60, 150, 300];
+/** Rename with a few short retries: on Windows a virus scanner or backup tool can hold a file for a moment. */
+async function renameWithRetry(from, to, rename = fs.renameSync) {
+  for (let i = 0; ; i++) {
+    try { return rename(from, to); } catch (err) {
+      if (!["EPERM", "EBUSY", "EACCES"].includes(err?.code) || i >= RENAME_WAITS_MS.length) throw err;
+      await new Promise((r) => setTimeout(r, RENAME_WAITS_MS[i]));
+    }
+  }
+}
+
+async function writeFileAtomic(filePath, content, rename) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, content, { encoding: "utf8", mode: 0o600 });
   try {
-    fs.renameSync(tmp, filePath);
+    fs.writeFileSync(tmp, content, { encoding: "utf8", mode: 0o600 });
+    await renameWithRetry(tmp, filePath, rename);
   } catch (err) {
     try { fs.unlinkSync(tmp); } catch { /* ignore */ }
     throw err;
@@ -136,12 +158,14 @@ export function parsePasswordCsv(csvText) {
 }
 
 function createAesCipher(keyPath) {
-  function getKey() {
-    if (fs.existsSync(keyPath)) {
-      const buf = fs.readFileSync(keyPath);
-      if (buf.length === 32) return buf;
-    }
+  // Only saving may make a key. Making one while reading would lock the saved logins away for good (DAT-15).
+  function getKey({ createIfMissing = false } = {}) {
+    let buf = null;
+    try { buf = fs.readFileSync(keyPath); } catch (err) { if (err?.code !== "ENOENT") throw err; }
+    if (buf?.length === 32) return buf;
+    if (!createIfMissing) throw new Error("the local vault key is missing or damaged");
     fs.mkdirSync(path.dirname(keyPath), { recursive: true });
+    if (buf?.length) fs.renameSync(keyPath, backupFile(path.dirname(keyPath), `${path.basename(keyPath)}.unreadable.${Date.now()}.bak`)); // kept, never overwritten
     const k = crypto.randomBytes(32);
     fs.writeFileSync(keyPath, k, { mode: 0o600 });
     return k;
@@ -149,7 +173,7 @@ function createAesCipher(keyPath) {
   return {
     async protect(plainBuf) {
       const iv = crypto.randomBytes(12);
-      const cipher = crypto.createCipheriv("aes-256-gcm", getKey(), iv);
+      const cipher = crypto.createCipheriv("aes-256-gcm", getKey({ createIfMissing: true }), iv);
       const enc = Buffer.concat([cipher.update(plainBuf), cipher.final()]);
       const tag = cipher.getAuthTag();
       return MAGIC_AES + Buffer.concat([iv, tag, enc]).toString("base64");
@@ -159,7 +183,7 @@ function createAesCipher(keyPath) {
       const iv = raw.subarray(0, 12);
       const tag = raw.subarray(12, 28);
       const enc = raw.subarray(28);
-      const decipher = crypto.createDecipheriv("aes-256-gcm", getKey(), iv);
+      const decipher = crypto.createDecipheriv("aes-256-gcm", getKey({ createIfMissing: false }), iv);
       decipher.setAuthTag(tag);
       return Buffer.concat([decipher.update(enc), decipher.final()]);
     },
@@ -173,6 +197,7 @@ export function createPasswordVault({
   dataDir,
   useDpapi = process.platform === "win32" && !process.env.NODE_TEST_CONTEXT,
   dpapiImpl = dpapi,
+  renameImpl = fs.renameSync,
 } = {}) {
   const dir = path.resolve(String(dataDir || "."));
   const vaultPath = path.join(dir, VAULT_FILE);
@@ -193,7 +218,6 @@ export function createPasswordVault({
 
   async function decryptFile(rawText) {
     const s = String(rawText || "").trim();
-    if (!s) return [];
     let plainBuf;
     if (s.startsWith(MAGIC_DPAPI)) {
       const b64 = await dpapiImpl("Unprotect", s.slice(MAGIC_DPAPI.length).trim());
@@ -204,38 +228,63 @@ export function createPasswordVault({
       throw new Error("unrecognized password vault format");
     }
     const parsed = JSON.parse(plainBuf.toString("utf8"));
-    return Array.isArray(parsed?.entries) ? parsed.entries : [];
+    if (!Array.isArray(parsed?.entries)) throw new Error("the vault holds no list of logins");
+    return parsed.entries;
+  }
+
+  /** The vault file as text, or null when there is none yet (missing or 0 bytes). Any other read error is thrown. */
+  function readVaultFile() {
+    try {
+      const text = fs.readFileSync(vaultPath, "utf8");
+      return text.length ? text : null;
+    } catch (err) {
+      if (err?.code === "ENOENT") return null;
+      throw err;
+    }
   }
 
   async function ensureLoaded() {
     if (entries !== null) return entries;
     if (!loadPromise) {
-      loadPromise = (async () => {
-        if (!fs.existsSync(vaultPath)) {
-          entries = [];
-          return entries;
-        }
+      const load = (async () => {
         try {
-          const text = fs.readFileSync(vaultPath, "utf8");
-          const loaded = await decryptFile(text);
+          const text = readVaultFile();
+          const loaded = text === null ? [] : await decryptFile(text);
           entries = loaded
             .filter((e) => e && typeof e === "object" && cleanOrigin(e.origin || e.url) && typeof e.password === "string" && e.password.length > 0)
             .slice(0, VAULT_MAX);
-        } catch {
-          entries = [];
+        } catch (err) {
+          throw unreadableErr(err);
         }
         return entries;
       })();
+      loadPromise = load;
+      load.catch(() => { if (loadPromise === load) loadPromise = null; }); // the next call reads the file again
     }
     return loadPromise;
   }
 
-  function persist(snapshot) {
-    writeChain = writeChain.then(async () => {
-      const blob = await encryptEntries(snapshot);
-      writeFileAtomic(vaultPath, blob);
+  /** Run one change after the other. A failed one is reported to its own caller only and never blocks the next. */
+  function inOrder(task) {
+    const run = writeChain.then(task);
+    writeChain = run.then(() => {}, () => {});
+    return run;
+  }
+
+  /**
+   * One read-change-save step. `change(list)` works on a deep copy and returns { result, changed }. The copy becomes the
+   * live list only after it is safely on disk, so a failed save changes nothing.
+   */
+  function mutate(change) {
+    return inOrder(async () => {
+      const next = structuredClone(await ensureLoaded());
+      const { result, changed } = change(next);
+      if (changed) {
+        await writeFileAtomic(vaultPath, await encryptEntries(next), renameImpl);
+        entries = next;
+      }
+      return result;
     });
-    return writeChain;
   }
 
   function toPublicMeta(e) {
@@ -296,9 +345,24 @@ export function createPasswordVault({
       return { id: item.id, origin: item.origin, username: item.username, password: item.password };
     },
 
+    /**
+     * The user's own choice when the vault cannot be read: the old file is renamed (never deleted, never decrypted to
+     * disk) and an empty vault begins. A vault that can be read is left alone.
+     */
+    startNewVault() {
+      return inOrder(async () => {
+        let readable = true;
+        try { await ensureLoaded(); } catch (err) { if (!isVaultUnreadable(err)) throw err; readable = false; }
+        if (readable) throw httpErr("Your saved logins can be read, so no new vault is needed.", 409);
+        const keptAs = backupFile(dir, `${VAULT_FILE}.unreadable.${Date.now()}.bak`);
+        await renameWithRetry(vaultPath, keptAs, renameImpl);
+        entries = [];
+        return { ok: true, keptAs: path.dirname(keptAs) === dir ? path.basename(keptAs) : backupLabel(path.basename(keptAs)) };
+      });
+    },
+
     /** Add or update a saved login. */
     async upsert(input = {}) {
-      const list = await ensureLoaded();
       const rawUrl = String(input?.url || input?.origin || "").trim();
       const candidate = /^https?:\/\//i.test(rawUrl) ? rawUrl : (rawUrl && rawUrl.includes(".") ? `https://${rawUrl}` : "");
       const url = cleanHttpUrl(candidate);
@@ -313,108 +377,107 @@ export function createPasswordVault({
       const note = cleanText(input?.note || "", 400);
       const now = Date.now();
 
-      if (input?.id) {
-        const existing = list.find((e) => e.id === input.id);
-        if (!existing) throw httpErr("saved login not found", 404);
-        existing.name = name;
-        existing.url = url;
-        existing.origin = origin;
-        existing.username = username;
-        existing.password = password;
-        existing.note = note;
-        existing.conflict = "";
-        existing.conflictSource = "";
-        existing.updatedAt = now;
-        await persist(list.slice());
-        return toPublicMeta(existing);
-      }
+      return mutate((list) => {
+        if (input?.id) {
+          const existing = list.find((e) => e.id === input.id);
+          if (!existing) throw httpErr("saved login not found", 404);
+          existing.name = name;
+          existing.url = url;
+          existing.origin = origin;
+          existing.username = username;
+          existing.password = password;
+          existing.note = note;
+          existing.conflict = "";
+          existing.conflictSource = "";
+          existing.updatedAt = now;
+          return { result: toPublicMeta(existing), changed: true };
+        }
 
-      // Exact duplicate check
-      const exact = list.find((e) => e.origin === origin && e.username.toLowerCase() === username.toLowerCase() && e.password === password);
-      if (exact) return toPublicMeta(exact);
+        // Exact duplicate check
+        const exact = list.find((e) => e.origin === origin && e.username.toLowerCase() === username.toLowerCase() && e.password === password);
+        if (exact) return { result: toPublicMeta(exact), changed: false };
 
-      // Update if same origin + username when explicitly saved by user, unless keeping conflict
-      const sameUser = list.find((e) => e.origin === origin && e.username.toLowerCase() === username.toLowerCase());
-      if (sameUser && input?.keepDuplicate !== true) {
-        sameUser.name = name;
-        sameUser.url = url;
-        sameUser.password = password;
-        sameUser.note = note || sameUser.note;
-        sameUser.conflict = "";
-        sameUser.conflictSource = "";
-        sameUser.updatedAt = now;
-        await persist(list.slice());
-        return toPublicMeta(sameUser);
-      }
+        // Update if same origin + username when explicitly saved by user, unless keeping conflict
+        const sameUser = list.find((e) => e.origin === origin && e.username.toLowerCase() === username.toLowerCase());
+        if (sameUser && input?.keepDuplicate !== true) {
+          sameUser.name = name;
+          sameUser.url = url;
+          sameUser.password = password;
+          sameUser.note = note || sameUser.note;
+          sameUser.conflict = "";
+          sameUser.conflictSource = "";
+          sameUser.updatedAt = now;
+          return { result: toPublicMeta(sameUser), changed: true };
+        }
 
-      if (list.length >= VAULT_MAX) throw httpErr(`at most ${VAULT_MAX} logins can be stored`);
-      const item = {
-        id: newId(),
-        name,
-        url,
-        origin,
-        username,
-        password,
-        note,
-        conflict: sameUser ? "Duplicate — different password" : "",
-        conflictSource: sameUser ? cleanText(input?.sourceLabel || "", 60) : "",
-        createdAt: now,
-        updatedAt: now,
-      };
-      list.unshift(item);
-      await persist(list.slice());
-      return toPublicMeta(item);
+        if (list.length >= VAULT_MAX) throw httpErr(`at most ${VAULT_MAX} logins can be stored`);
+        const item = {
+          id: newId(),
+          name,
+          url,
+          origin,
+          username,
+          password,
+          note,
+          conflict: sameUser ? "Duplicate — different password" : "",
+          conflictSource: sameUser ? cleanText(input?.sourceLabel || "", 60) : "",
+          createdAt: now,
+          updatedAt: now,
+        };
+        list.unshift(item);
+        return { result: toPublicMeta(item), changed: true };
+      });
     },
 
     /** Delete a saved login by id. */
     async remove(id) {
-      const list = await ensureLoaded();
-      const idx = list.findIndex((e) => e.id === id);
-      if (idx < 0) throw httpErr("saved login not found", 404);
-      list.splice(idx, 1);
-      await persist(list.slice());
-      return { ok: true, id };
+      return mutate((list) => {
+        const idx = list.findIndex((e) => e.id === id);
+        if (idx < 0) throw httpErr("saved login not found", 404);
+        list.splice(idx, 1);
+        return { result: { ok: true, id }, changed: true };
+      });
     },
 
     /** Import passwords from a standard CSV export with seamless deduplication & conflict tagging. */
     async importCsv(csvText, { sourceLabel = "CSV import" } = {}) {
-      const list = await ensureLoaded();
       const parsed = parsePasswordCsv(csvText);
-      const src = cleanText(sourceLabel, 60) || "CSV import";
-      let added = 0;
-      let skipped = 0;
-      let conflicts = 0;
-      const now = Date.now();
+      return mutate((list) => {
+        const src = cleanText(sourceLabel, 60) || "CSV import";
+        let added = 0;
+        let skipped = 0;
+        let conflicts = 0;
+        const now = Date.now();
 
-      for (const row of parsed) {
-        if (list.length >= VAULT_MAX) { skipped++; continue; }
-        const userKey = row.username.toLowerCase();
-        const exact = list.find((e) => e.origin === row.origin && e.username.toLowerCase() === userKey && e.password === row.password);
-        if (exact) {
-          skipped++;
-          continue;
+        for (const row of parsed) {
+          if (list.length >= VAULT_MAX) { skipped++; continue; }
+          const userKey = row.username.toLowerCase();
+          const exact = list.find((e) => e.origin === row.origin && e.username.toLowerCase() === userKey && e.password === row.password);
+          if (exact) {
+            skipped++;
+            continue;
+          }
+          const sameUser = list.find((e) => e.origin === row.origin && e.username.toLowerCase() === userKey);
+          const isConflict = Boolean(sameUser);
+          if (isConflict) conflicts++;
+          list.push({
+            id: newId(),
+            name: row.name,
+            url: row.url,
+            origin: row.origin,
+            username: row.username,
+            password: row.password,
+            note: row.note,
+            conflict: isConflict ? "Duplicate — different password" : "",
+            conflictSource: isConflict ? src : "",
+            createdAt: now,
+            updatedAt: now,
+          });
+          added++;
         }
-        const sameUser = list.find((e) => e.origin === row.origin && e.username.toLowerCase() === userKey);
-        const isConflict = Boolean(sameUser);
-        if (isConflict) conflicts++;
-        list.push({
-          id: newId(),
-          name: row.name,
-          url: row.url,
-          origin: row.origin,
-          username: row.username,
-          password: row.password,
-          note: row.note,
-          conflict: isConflict ? "Duplicate — different password" : "",
-          conflictSource: isConflict ? src : "",
-          createdAt: now,
-          updatedAt: now,
-        });
-        added++;
-      }
 
-      if (added > 0) await persist(list.slice());
-      return { ok: true, added, skipped, conflicts, total: list.length };
+        return { result: { ok: true, added, skipped, conflicts, total: list.length }, changed: added > 0 };
+      });
     },
 
     /**
@@ -432,42 +495,42 @@ export function createPasswordVault({
      * a tagged conflict, exactly like the CSV import.
      */
     async importFromBackup(items, { sourceLabel = "Backup restore" } = {}) {
-      const list = await ensureLoaded();
-      const src = cleanText(sourceLabel, 60) || "Backup restore";
-      let added = 0;
-      let skipped = 0;
-      let conflicts = 0;
-      const now = Date.now();
-      for (const raw of Array.isArray(items) ? items : []) {
-        const url = cleanHttpUrl(String(raw?.url || raw?.origin || ""));
-        const origin = cleanOrigin(raw?.origin || url);
-        const password = typeof raw?.password === "string" ? raw.password : "";
-        if (!origin || !password || list.length >= VAULT_MAX) { skipped++; continue; }
-        const username = cleanText(raw?.username || "", 240);
-        const userKey = username.toLowerCase();
-        if (list.find((e) => e.origin === origin && e.username.toLowerCase() === userKey && e.password === password)) { skipped++; continue; }
-        const sameUser = list.find((e) => e.origin === origin && e.username.toLowerCase() === userKey);
-        if (sameUser) conflicts++;
-        let hostLabel = origin;
-        try { hostLabel = new URL(origin).hostname; } catch { /* fallback */ }
-        const id = typeof raw?.id === "string" && /^pw_[\w]{1,60}$/.test(raw.id) && !list.some((e) => e.id === raw.id) ? raw.id : newId();
-        list.push({
-          id,
-          name: cleanText(raw?.name || hostLabel, 120) || hostLabel,
-          url: url || origin,
-          origin,
-          username,
-          password,
-          note: cleanText(raw?.note || "", 400),
-          conflict: sameUser ? "Duplicate — different password" : "",
-          conflictSource: sameUser ? src : "",
-          createdAt: Number.isFinite(raw?.createdAt) ? raw.createdAt : now,
-          updatedAt: Number.isFinite(raw?.updatedAt) ? raw.updatedAt : now,
-        });
-        added++;
-      }
-      if (added > 0) await persist(list.slice());
-      return { ok: true, added, skipped, conflicts, total: list.length };
+      return mutate((list) => {
+        const src = cleanText(sourceLabel, 60) || "Backup restore";
+        let added = 0;
+        let skipped = 0;
+        let conflicts = 0;
+        const now = Date.now();
+        for (const raw of Array.isArray(items) ? items : []) {
+          const url = cleanHttpUrl(String(raw?.url || raw?.origin || ""));
+          const origin = cleanOrigin(raw?.origin || url);
+          const password = typeof raw?.password === "string" ? raw.password : "";
+          if (!origin || !password || list.length >= VAULT_MAX) { skipped++; continue; }
+          const username = cleanText(raw?.username || "", 240);
+          const userKey = username.toLowerCase();
+          if (list.find((e) => e.origin === origin && e.username.toLowerCase() === userKey && e.password === password)) { skipped++; continue; }
+          const sameUser = list.find((e) => e.origin === origin && e.username.toLowerCase() === userKey);
+          if (sameUser) conflicts++;
+          let hostLabel = origin;
+          try { hostLabel = new URL(origin).hostname; } catch { /* fallback */ }
+          const id = typeof raw?.id === "string" && /^pw_[\w]{1,60}$/.test(raw.id) && !list.some((e) => e.id === raw.id) ? raw.id : newId();
+          list.push({
+            id,
+            name: cleanText(raw?.name || hostLabel, 120) || hostLabel,
+            url: url || origin,
+            origin,
+            username,
+            password,
+            note: cleanText(raw?.note || "", 400),
+            conflict: sameUser ? "Duplicate — different password" : "",
+            conflictSource: sameUser ? src : "",
+            createdAt: Number.isFinite(raw?.createdAt) ? raw.createdAt : now,
+            updatedAt: Number.isFinite(raw?.updatedAt) ? raw.updatedAt : now,
+          });
+          added++;
+        }
+        return { result: { ok: true, added, skipped, conflicts, total: list.length }, changed: added > 0 };
+      });
     },
   };
 }

@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { git, repoRoot, headCommit, snapshotTree, diffTrees, changedFiles, isSafeRef, isTreeId } from "./checkpoints.mjs";
 import { BASELINE_FILE, EXPORT_FILES } from "./methods.mjs";
-import { FILES_CODE, TOO_LARGE_CODE, checkView, coversFiles, listUncommitted, missingOf, saveTicked, tooLargeOf, withProjectLock } from "./uncommitted_files.mjs";
+import { FILES_CODE, TOO_LARGE_CODE, checkView, coversFiles, heavyStaged, listUncommitted, missingOf, saveTicked, tooLargeOf, withProjectLock } from "./uncommitted_files.mjs";
 
 export const WORKER_ID_RE = /^[A-Za-z0-9][\w-]{0,79}$/;
 export const HMD_BRANCH_RE = /^hmd\/[A-Za-z0-9][\w-]{0,79}$/;
@@ -39,6 +39,7 @@ export function listedObjects(out) {
     return { blob, path: (at < 0 ? "" : line.slice(at + 1)) || blob };
   });
 }
+const sizedNames = (files) => `${files.slice(0, 5).map((f) => `${f.path} (${Math.ceil(f.size / 1048576)} MB)`).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}`;
 /**
  * HST-34: refuse a merge that would bring a file over GitHub's limit into the branch. Every commit of the range counts, not only the last
  * one: a file that one commit adds and the next one deletes stays in the history, and GitHub refuses the push. Nothing is rewritten here.
@@ -51,8 +52,7 @@ async function refuseTooLarge(root, from, to, what) {
     files = await tooLargeOf(root, listedObjects(r.stdout));
   } catch (e) { throw fail(`${what} refused: the file sizes could not be checked (${String(e?.message || e).slice(0, 300)}). Nothing was merged. Try again.`, 409, { code: "size_check_failed" }); }
   if (!files.length) return;
-  const names = files.slice(0, 5).map((f) => `${f.path} (${Math.ceil(f.size / 1048576)} MB)`).join(", ");
-  throw fail(`${what} refused: larger than 100 MB, and GitHub refuses such files: ${names}${files.length > 5 ? ` and ${files.length - 5} more` : ""}. That also counts when a later commit deletes the file again. Nothing was merged. Do the work again without this file in Git: use Git LFS for it, or add it to .gitignore.`, 409, { code: TOO_LARGE_CODE, files });
+  throw fail(`${what} refused: larger than 100 MB, and GitHub refuses such files: ${sizedNames(files)}. That also counts when a later commit deletes the file again. Nothing was merged. Do the work again without this file in Git: use Git LFS for it, or add it to .gitignore.`, 409, { code: TOO_LARGE_CODE, files });
 }
 const samePath = (a, b) => {
   const n = (p) => path.resolve(p).replace(/[\\/]+$/, "");
@@ -371,8 +371,12 @@ export function createWorktreeManager({ dataDir, productionFiles = null, ownFile
     return { workerId, branch: wt.branch, path: wt.path, files, stat, empty: files.length === 0 };
   }
 
-  /** Commit pending worktree changes onto its own hmd/* branch (with fallback identity), e.g. before Round 2 branches off it. */
-  async function commitSnapshot(projectPath, workerId, message = "") {
+  /**
+   * Commit pending worktree changes onto its own hmd/* branch (with fallback identity), e.g. before Round 2 branches off it.
+   * refuseLarge (HST-34): for the branch of a whole job. A file GitHub refuses would stay in its history for good, so nothing is committed and
+   * the file is named; it stays in the folder, and everything committed before is as it was.
+   */
+  async function commitSnapshot(projectPath, workerId, message = "", { refuseLarge = false } = {}) {
     const { wt } = await find(projectPath, workerId);
     if (!wt) throw fail("unknown worktree", 404);
     if (!HMD_BRANCH_RE.test(wt.branch)) throw fail("refusing: not an hmd/* branch", 403);
@@ -380,6 +384,14 @@ export function createWorktreeManager({ dataDir, productionFiles = null, ownFile
     if (!add.ok) throw fail(errText(add, "git add failed in the worktree"), 500);
     const staged = await git(["diff", "--cached", "--quiet"], { cwd: wt.path });
     if (staged.code === 1) {
+      if (refuseLarge) {
+        let heavy;
+        try { heavy = await heavyStaged(wt.path); } catch (e) { await git(["reset", "-q"], { cwd: wt.path }); throw fail(`Nothing was saved to the job's branch: the file sizes could not be checked (${String(e?.message || e).slice(0, 300)}). Try again.`, 409, { code: "size_check_failed" }); }
+        if (heavy.length) {
+          await git(["reset", "-q"], { cwd: wt.path });
+          throw fail(`Nothing was saved to the job's branch: larger than 100 MB, and GitHub refuses such files: ${sizedNames(heavy)}. It lies in the job's own folder (${path.basename(wt.path)}), left there by a check or a bee that only reads. Finished work is safe. Delete the file there, add it to .gitignore or use Git LFS for it, then try again.`, 409, { code: TOO_LARGE_CODE, files: heavy });
+        }
+      }
       const id = await commitIdentity(wt.path);
       const c = await git([...id.args, "commit", "-m", String(message || `Royal-Swarm worker ${workerId}`).slice(0, 500)], { cwd: wt.path, env: id.env });
       if (!c.ok) throw fail(errText(c, "git commit failed in the worktree"), 500);
@@ -388,14 +400,14 @@ export function createWorktreeManager({ dataDir, productionFiles = null, ownFile
   }
 
   /** Everything the bee changed vs the commit its branch forked from (committed + uncommitted + untracked). */
-  async function diff(projectPath, workerId, { baseRef = null } = {}) {
+  async function diff(projectPath, workerId, { baseRef = null, secrets = null } = {}) {
     const { root, wt } = await find(projectPath, workerId);
     if (!wt) throw fail("unknown worktree", 404);
     const forkPoint = await diffBase(projectPath, workerId, await forkPointOf(root, wt, baseRef));
     const snap = await snapshotTree(wt.path);
     if (!snap.ok) throw fail(snap.error || "snapshot failed", 500);
     const files = await changedFiles(wt.path, forkPoint, snap.tree);
-    return { workerId, branch: wt.branch, path: wt.path, files, ...(await diffTrees(wt.path, forkPoint, snap.tree)) };
+    return { workerId, branch: wt.branch, path: wt.path, files, ...(await diffTrees(wt.path, forkPoint, snap.tree, { secrets })) };
   }
 
   /**
@@ -496,6 +508,8 @@ export function createWorktreeManager({ dataDir, productionFiles = null, ownFile
       if (!add.ok) throw fail(errText(add, "git add failed in the worktree"), 500);
       const staged = await git(["diff", "--cached", "--quiet"], { cwd: wt.path });
       if (staged.code === 1) {
+        const heavy = await heavyStaged(wt.path); // HST-34: a filter of Git LFS that does not work leaves no real pointer behind
+        if (heavy.length) { await git(["reset", "-q"], { cwd: wt.path }); throw fail(`merge refused: Git LFS did not take over these files: ${sizedNames(heavy)}. Nothing was merged. Repair Git LFS, or add the files to .gitignore.`, 409, { code: TOO_LARGE_CODE, files: heavy }); }
         const c = await git([...id.args, "commit", "-m", `Royal-Swarm worker ${workerId}`], { cwd: wt.path, env: id.env });
         if (!c.ok) throw fail(errText(c, "git commit failed in the worktree"), 500);
         committedInWorktree = true;

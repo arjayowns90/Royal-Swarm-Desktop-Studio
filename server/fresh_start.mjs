@@ -25,7 +25,7 @@ const QUOTE_MIN_CHARS = 8;
 const QUOTE_MAX_CHARS = 300;
 
 const bytes = (s) => Buffer.byteLength(String(s ?? ""), "utf8");
-const oneLine = (s, max = 160) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
+const oneLine = (s, max = 160) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "")}…` : t; };
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
 // ==== Transcript — every stored message, in files a read-only run can read completely ====

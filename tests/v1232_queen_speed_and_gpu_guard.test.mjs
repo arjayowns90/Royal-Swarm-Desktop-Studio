@@ -11,17 +11,17 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { StateStore, DEFAULT_SAFETY, normalizeSafety } from "../server/state_store.mjs";
 import { buildRouterState, parseSlash, pickCoordinator, DEFAULT_COORDINATOR_MODEL, TASK_MODEL_SLOTS } from "../server/router.mjs";
 import { Orchestrator, buildQueenContext, parseQueenOutput, chooseQueenTier, scoutRule, BATCHING_RULE_MARK, CONSOLIDATED_REVIEW_MARK, WORKER_SPEED_MARK, WORKER_SPEED_RULES } from "../server/orchestrator.mjs";
 import { checkHardwareGuards, isGpuItem, isHeavyItem, HardwareService, HARDWARE_GUARD_DEFAULTS } from "../server/hardware.mjs";
+import { tempDir } from "./temp_dirs.mjs";
 
 const GB = 1024 ** 3;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const read = (...p) => fs.readFileSync(path.join(import.meta.dirname, "..", ...p), "utf8");
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v1232q-"));
+const tmp = () => tempDir("hmd-v1232q-");
 async function waitFor(fn, { timeoutMs = 8000, what = "condition" } = {}) {
   const t0 = Date.now();
   for (;;) {

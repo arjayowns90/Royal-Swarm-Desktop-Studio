@@ -25,10 +25,13 @@ export function fileSize(n) {
 
 /** v1.1.1: what a clicked button says until the answer is there. */
 const DOING = { save: "Saving to Git…", folder: "Switching to the Project Folder…", without: "Starting…", cancel: "Cancelling…", reload: "Checking…" };
+/** v1.1.7: every file on the card is locked, so there is nothing Save could ever do here. */
+const nothingToSave = (check) => !check?.startBlocked && arr(check?.files).length > 0 && arr(check.files).every((f) => f.locked);
 /** The Save button names what it waits for. ticked: how many files are ticked (unknown = the card was not drawn yet). */
 export function saveLabel({ kind = "bees", check, writing = false, ticked = 1 }) {
   const t = TEXT[kind] || TEXT.bees;
   if (check?.startBlocked) return t.save;
+  if (nothingToSave(check)) return "Save to Git: No File Can Be Saved";
   if (writing) return "Save to Git: Waiting for the Other Bee";
   if (check?.saveBlocked) return "Save to Git: Not Possible Right Now";
   return ticked ? `${t.save} (Suggested)` : "Save to Git: Tick a File First";
@@ -42,7 +45,8 @@ export function fileCheckHtml({ id = "", kind = "bees", folder = true, project =
   const unborn = Boolean(check?.startBlocked); // no first commit: only the project folder or Cancel is left, so nothing else is suggested
   const row = (f) => `<label class="ufc-row${f.locked ? " ufc-off" : ""}"><input type="checkbox" data-fc-path="${esc(f.path)}"${f.ticked && !f.locked && !unborn ? " checked" : ""}${f.locked || busy || unborn ? " disabled" : ""}><span class="ufc-main"><span class="ufc-path">${esc(f.path)}</span>${f.reason ? `<span class="ufc-why">${esc(f.reason)}</span>` : ""}</span><span class="ufc-tag">${esc([STATE[f.state] || "", fileSize(f.size)].filter(Boolean).join(" · "))}</span></label>`;
   const more = (check?.total || 0) - files.length;
-  const barred = { save: check?.saveBlocked, without: check?.startBlocked };
+  const stuck = nothingToSave(check); // then the way on is the suggested button, not a Save that can never work
+  const barred = { save: check?.saveBlocked || stuck, without: check?.startBlocked };
   const none = check && !check.total; // e.g. "Check Again" after the user saved everything in another program
   const act = (choice, label, cls = "ghost") => `<button type="button" class="btn sm ${cls}" data-fc-choice="${choice}"${barred[choice] || (busy && (choice !== "cancel" || doing === "cancel")) ? " disabled" : ""}>${esc(doing === choice ? DOING[choice] : label)}</button>`; // Cancel stays open to a click while something else runs
   return `<section class="perm-card ufc-card" role="group" aria-label="Files not saved in Git" data-fc-card="${esc(id)}"><div class="perm-head"><span class="perm-kind">Files not saved in Git</span>${project ? `<span class="perm-label">Project: ${esc(project)}</span>` : ""}</div>`
@@ -51,12 +55,12 @@ export function fileCheckHtml({ id = "", kind = "bees", folder = true, project =
     + (again ? '<p class="ufc-note ufc-again">The list of files changed after your last answer, so this is asked again.</p>' : "")
     + (check?.notice ? `<p class="ufc-err ufc-late" role="alert">${esc(check.notice)}</p>` : "")
     + `${unborn ? "" : `<label class="ufc-all"><input type="checkbox" data-fc-all${busy ? " disabled" : ""}> <span data-fc-count></span></label>`}<div class="ufc-files">${files.map(row).join("")}${more > 0 ? `<div class="ufc-row ufc-off">and ${more} more</div>` : ""}</div>`
-    + `<p class="ufc-note">${unborn ? "Until then, saving files from this card and starting an isolated copy are not possible." : check?.saveBlocked ? `Saving is not possible right now: ${esc(check.saveBlocked)}${writing ? " This card updates by itself when that bee is done." : ""}` : `Saving makes a commit of the ticked files on ${check?.branch ? `the branch ${esc(check.branch)}` : "your branch"}, only on this PC. Nothing is pushed.`}</p>`
+    + `<p class="ufc-note">${unborn ? "Until then, saving files from this card and starting an isolated copy are not possible." : stuck ? "None of these files can be saved from here. The reason is under each name." : check?.saveBlocked ? `Saving is not possible right now: ${esc(check.saveBlocked)}${writing ? " This card updates by itself when that bee is done." : ""}` : `Saving makes a commit of the ticked files on ${check?.branch ? `the branch ${esc(check.branch)}` : "your branch"}, only on this PC. Nothing is pushed.`}</p>`
     + (folder && kind !== "merge" ? `<p class="ufc-note">${esc(FOLDER_NOTE[kind] || FOLDER_NOTE.studio)}</p>` : "")
     + (none || unborn ? "" : `<p class="ufc-note">${kind === "merge" ? "Leaving them: the merge goes on around them. It stops if it would change one of them." : "Starting without them: every bee is told which files it does not have, and merging later asks again."}</p>`)
     + (info ? `<p class="ufc-note ufc-info" role="status">${esc(info)}</p>` : "")
     + (error ? `<p class="ufc-err" role="alert">${esc(error)}</p>` : "")
-    + `<div class="perm-actions">${act("save", saveLabel({ kind, check, writing }), unborn ? "ghost" : "primary")}${folder && kind !== "merge" ? act("folder", `Work in the Project Folder Instead${unborn ? " (Suggested)" : ""}`, unborn ? "primary" : "ghost") : ""}${act("without", kind === "merge" ? (none ? "Merge Now" : "Merge and Leave Them") : none ? "Start Now" : "Start Without Them")}${id && id !== "dialog" ? `<button type="button" class="btn sm ghost" data-fc-reload${doing === "reload" ? " disabled" : off}>${doing === "reload" ? DOING.reload : "Check Again"}</button>` : ""}${act("cancel", "Cancel")}</div></section>`;
+    + `<div class="perm-actions">${act("save", saveLabel({ kind, check, writing }), unborn || stuck ? "ghost" : "primary")}${folder && kind !== "merge" ? act("folder", `Work in the Project Folder Instead${unborn ? " (Suggested)" : ""}`, unborn ? "primary" : "ghost") : ""}${act("without", kind === "merge" ? (none ? "Merge Now" : "Merge and Leave Them") : none ? "Start Now" : "Start Without Them", stuck ? "primary" : "ghost")}${id && id !== "dialog" ? `<button type="button" class="btn sm ghost" data-fc-reload${doing === "reload" ? " disabled" : off}>${doing === "reload" ? DOING.reload : "Check Again"}</button>` : ""}${act("cancel", "Cancel")}</div></section>`;
 }
 
 /** HST-34: what the box for all files ticks. A big file is only ever ticked by hand. */
@@ -87,6 +91,19 @@ const keepTicks = (old, check) => {
   const seen = new Map(arr(old.check?.files).map((f) => [f.path, f]));
   return new Set(arr(check?.files).filter((f) => !f.locked && (seen.has(f.path) ? old.selected.has(f.path) && (!f.big || seen.get(f.path).big === true) : f.ticked && !f.big)).map((f) => f.path));
 };
+/** v1.1.7: keepTicks() never takes a tick away in silence. How many went, and why; "" when none did. */
+function lostTicks(old, check) {
+  if (check?.startBlocked) return "";
+  const was = new Map(arr(old.check?.files).map((f) => [f.path, f]));
+  const mine = arr(check?.files).filter((f) => old.selected.has(f.path) && was.has(f.path));
+  const locked = mine.filter((f) => f.locked).length;
+  const grown = mine.filter((f) => !f.locked && f.big && was.get(f.path).big !== true).length;
+  const ticks = (n) => (n === 1 ? "its tick was removed" : "their ticks were removed");
+  return [
+    grown ? `${count(grown)} grew over 50 MB, so ${ticks(grown)}. Tick ${grown === 1 ? "it" : "them"} again yourself if ${grown === 1 ? "it" : "they"} should be saved.` : "",
+    locked ? `${count(locked)} cannot be saved any more, so ${ticks(locked)}.` : "",
+  ].filter(Boolean).join(" ");
+}
 function onTick(card, box) {
   if (box.dataset.fcAll !== undefined) {
     const all = new Set(bulk(card.check));
@@ -137,11 +154,11 @@ export function createFileCheckCards({ api, toast, modal, rerender, projectName 
     try {
       const v = await inTime(LIST_MS, (signal) => api(url(card.id), undefined, { signal }));
       if (turn !== card.asked) return;
-      const old = card.check; const wrote = card.writing;
+      const old = card.check; const wrote = card.writing; const lost = old ? lostTicks(card, v.check) : "";
       card.selected = old ? keepTicks(card, v.check) : startTicks(v.check);
       card.check = v.check; card.error = "";
       take(card, v);
-      const diff = old ? listChange(old, v.check) : "";
+      const diff = [old ? listChange(old, v.check) : "", lost].filter(Boolean).join(" ");
       if (by === "user") card.info = `Checked at ${new Date().toLocaleTimeString()}. ${diff || "The list is the same."}`;
       else if (wrote && !card.writing) card.info = `The other bee is done. ${diff}`.trim();
       else if (diff) card.info = `The list was updated. ${diff}`;
@@ -167,7 +184,7 @@ export function createFileCheckCards({ api, toast, modal, rerender, projectName 
     } catch (e) {
       if (turn !== card.at) return;
       if (e.status === 404) { if (open.has(card.id)) gone(card); }
-      else if (e.data?.check) { card.asked = (card.asked || 0) + 1; card.selected = keepTicks(card, e.data.check); card.check = e.data.check; }
+      else if (e.data?.check) { card.asked = (card.asked || 0) + 1; card.info = lostTicks(card, e.data.check); card.selected = keepTicks(card, e.data.check); card.check = e.data.check; }
       card.error = e.message;
     }
     if (turn !== card.at) return;
@@ -178,7 +195,7 @@ export function createFileCheckCards({ api, toast, modal, rerender, projectName 
 
   function ask(check, { kind, error, before = null, onCard = () => {} }) {
     return new Promise((resolve) => {
-      const card = { id: "dialog", kind, folder: check.folder === true, check, selected: before ? keepTicks(before, check) : startTicks(check), error, busy: false }; onCard(card);
+      const card = { id: "dialog", kind, folder: check.folder === true, check, selected: before ? keepTicks(before, check) : startTicks(check), error, busy: false, info: before ? lostTicks(before, check) : "" }; onCard(card);
       const { back, close } = modal(`<div class="modal small ufc-dialog" aria-label="Files not saved in Git">${fileCheckHtml(card)}</div>`, { onDismiss: () => resolve(null), overlay: true });
       const root = back.querySelector("[data-fc-card]");
       applyTicks(root, card);

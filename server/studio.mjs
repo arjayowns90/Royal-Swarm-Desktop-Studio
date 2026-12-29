@@ -27,7 +27,9 @@ import { git } from "./checkpoints.mjs";
 import { LEAD_NO_POPUP_RULE, NO_POPUP_RULES } from "./headless_rules.mjs";
 import { jsonEnd } from "./json_scan.mjs";
 import { OBLIGATION_ID_RE } from "./methods.mjs";
-import { MAX_DRAWN_FILES, TEXT_DETECTORS, describeHits, isAssetFile } from "./method_checks.mjs";
+import { LIMIT_KEY, MAX_DRAWN_FILES, TEXT_DETECTORS, decodeText, describeHits, isAssetFile } from "./method_checks.mjs";
+import { scanOwnedFiles } from "./scoped_snapshots.mjs";
+import { execHiddenAsync } from "./subprocess.mjs";
 import { productionGateOf } from "./production_gate.mjs";
 import { hashFiles } from "./proof_capture.mjs";
 import { seatModels } from "./discovery.mjs";
@@ -35,7 +37,7 @@ import { hungRunFeedback } from "./run_watch.mjs";
 import { isScoutItem, isToollessQueenRunner, pickForTask, pickLead, withRoutingPrefs, workerSeatBlock } from "./router.mjs";
 import { effectiveSpecialty, normalizeSpecialty, specialtyChoices } from "./specialties.mjs";
 import { applyPlannedOps, normalizeProjectStudio } from "./state_store.mjs";
-import { coveredByGrant, detectGameEngine, effectiveAuditChanges, fencedChanges, normalizeDeptPath, ownedInside, resolveOwner, scanRepoForSuggestions, settleFence } from "./studio_ownership.mjs";
+import { coveredByGrant, detectGameEngine, effectiveAuditChanges, fencedChanges, normalizeDeptPath, ownedInside, resolveOwner, scanRepoForSuggestions, settleFence, toProjectRel } from "./studio_ownership.mjs";
 import { deniedFeedback, deniedWhat, partialText } from "./tool_denied.mjs";
 import { FILES_CODE, checkView, coversFiles, isSourceCode, missingFilesNote, secretName, secretText } from "./uncommitted_files.mjs";
 import { DIFF_CONFIG, DIFF_FLAGS, diffLines, skippedNote } from "./diff_parts.mjs";
@@ -48,7 +50,7 @@ import { fixBrief } from "./parallel_qa.mjs";
 import { RETURN_INSTRUCTION, neutralizeReturnLabels, parseWorkerReturn, returnLines, returnSummary } from "./worker_return.mjs";
 import { cleanOwns, hideQuotedMarks, normalizeOwnedPath, pathsOverlap } from "./wave_planner.mjs";
 import { isObj } from "./shared_utils.mjs";
-import { REVIEW_REPORT_CHARS, REVIEW_REPORT_CHARS_INLINE, clipReport, createReportFiles, fitNotes, fitReports, reportRules, reviewList, shareBudget } from "./studio_reports.mjs";
+import { REVIEW_REPORT_CHARS, REVIEW_REPORT_CHARS_INLINE, clipReport, createReportFiles, fitNotes, fitReports, reportLines, reportRules, reviewList, shareBudget, withoutPaths } from "./studio_reports.mjs";
 import { studioChecklist } from "./step_checklist.mjs";
 
 // ==== Limits and states — the fixed numbers, and which status means what ====
@@ -109,10 +111,11 @@ export const leadTaskType = (v) => {
 /** v2.9.0 (MTH-04): what a Lead is told when its job may only do part of the work. */
 const GATE_MODE_TEXT = Object.freeze({
   read_only: "\n- The production gate is closed and this job is READ-ONLY: plan research and audits only. No task of this job can write.",
+  repair: "\n- Open findings hold the production gate closed and this is a REPAIR job: it settles these findings and does nothing else. The server refuses a change in any other file.",
   proof: "\n- The production gate is closed and this is a PROOF job: build only the smallest real example of the hardest case. The server limits the bee starts and the new asset files.",
 });
 
-const oneLine = (s, max = 200) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
+const oneLine = (s, max = 200) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "")}…` : t; };
 const httpError = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 const sha256 = (s) => crypto.createHash("sha256").update(String(s), "utf8").digest("hex");
 const newId = (prefix) => `${prefix}_${crypto.randomBytes(6).toString("hex")}`;
@@ -183,7 +186,7 @@ export function parseQueenDispatch(reply) {
     .map((e) => ({
       dept: String(e.dept ?? e.deptId ?? e.department).trim(), brief: String(e.brief ?? e.task).trim(), needs: strings(e.needs),
       // v2.9.0 (MTH-04): only a wish. The server decides what a closed production gate lets through, and it enforces the limits.
-      ...(typeof e.proof === "string" && OBLIGATION_ID_RE.test(e.proof) ? { proof: e.proof } : {}), ...(typeof e.method === "string" && OBLIGATION_ID_RE.test(e.method) ? { method: e.method } : {}), ...(e.readOnly === true ? { readOnly: true } : {}),
+      ...(typeof e.proof === "string" && OBLIGATION_ID_RE.test(e.proof) ? { proof: e.proof } : {}), ...(typeof e.method === "string" && OBLIGATION_ID_RE.test(e.method) ? { method: e.method } : {}), ...(e.readOnly === true ? { readOnly: true } : {}), ...(e.repair === true ? { repair: true } : {}),
     }));
   return { text: r.text, entries: entries.length ? entries : null, error: entries.length ? r.error : r.error || "DEPT_DISPATCH: no department with a brief" };
 }
@@ -653,7 +656,7 @@ export function createStudio({
       ctx.turn.stopped = true;
       ctx.fileAsk?.abort();
       const reason = { end_now: "Stopped by END NOW.", update_hold: "Paused for the update. Click Resume to continue.", shutdown: "Royal-Swarm was closed. Click Resume to continue.", deadline: "Stopped: the time limit was reached.", user_stop: stoppedText(ctx.stoppedBy) }[view.reason] || view.reason || null;
-      save(ctx, { status: view.status, reason });
+      save(ctx, { status: view.status, reason, spent: owesLeftCheck(ctx, view.status) });
       for (const [taskId, token] of ctx.claims)
         rows().releaseTask(taskId, token, { status: view.status === "parked" ? "paused_on_restart" : "cancelled" });
       ctx.claims.clear();
@@ -694,7 +697,7 @@ export function createStudio({
         return { ...(job.spent?.byDept || {}), ...Object.fromEntries([...this.depts].map(([k, v]) => [k, v.launches])) };
       },
       depts: new Map(), claims: new Map(), queued: new Set(), activeMs: job.spent?.activeMs || 0, since: now(), startedAt: job.spent?.startedAt || now(),
-      gateMode: job.spent?.gate?.mode || null, proof: job.spent?.gate?.pillarId || null, integration: job.spent?.integration || null, snapshotId: job.spent?.snapshotId || null, reports: job.spent?.reports || {}, makers: new Set(job.spent?.makers || []), blockedAssets: { ...(job.spent?.blockedAssets || {}) }, outside: new Set(job.spent?.outsideChanges || []), fenced: new Set(job.spent?.fencedChanges || []), stuck: { ...(job.spent?.stuck || {}) }, approach: { ...(job.spent?.approach || {}) }, fileChoice: job.spent?.fileChoice || null, fileAsk: null, cancelled: false, denied: new Set(), saidSeat: new Set(), notes: (job.spent?.told || []).filter((x) => !x.queen).map((x) => x.note), told: (job.spent?.told || []).map((x) => ({ ...x })), methodBlocks: new Map(), park: null, closed: false,
+      repair: job.spent?.gate?.mode === "repair" ? job.spent.gate.files || [] : null, gateMode: job.spent?.gate?.mode || null, proof: job.spent?.gate?.pillarId || null, integration: job.spent?.integration || null, snapshotId: job.spent?.snapshotId || null, reports: job.spent?.reports || {}, makers: new Set(job.spent?.makers || []), blockedAssets: { ...(job.spent?.blockedAssets || {}) }, outside: new Set(job.spent?.outsideChanges || []), fenced: new Set(job.spent?.fencedChanges || []), stuck: { ...(job.spent?.stuck || {}) }, approach: { ...(job.spent?.approach || {}) }, fileChoice: job.spent?.fileChoice || null, fileAsk: null, cancelled: false, denied: new Set(), saidSeat: new Set(), notes: (job.spent?.told || []).filter((x) => !x.queen).map((x) => x.note), told: (job.spent?.told || []).map((x) => ({ ...x })), methodBlocks: new Map(), park: null, closed: false,
     };
   }
   function setDept(ctx, deptId, patch) {
@@ -758,7 +761,7 @@ export function createStudio({
     } catch (e) {
       r = { ok: false, message: String(e?.message || e) };
     }
-    if (!r.ok) return { ok: false, message: r.message || r.error || "the snapshot failed" };
+    if (!r.ok) return { ok: false, message: withoutPaths(r.message || r.error || "the snapshot failed", project.path) };
     rows()?.addSnapshot({ id: r.snapshotId, projectId: project.id, jobId, runId, attempt, owns: folders, manifestPath: r.manifestRelPath || r.manifestPath });
     return { ok: true, snapshotId: r.snapshotId, owns: folders };
   }
@@ -843,37 +846,43 @@ export function createStudio({
   async function auditWorker(ctx, dept, wt, snapshotId, grants, brief = {}) {
     let changedFiles;
     let outside = [];
+    let unread = []; // MTH-10: files that could not be compared count as changed, and the readable ones still count
     if (wt) {
       await worktrees.commitSnapshot(ctx.project.path, wt.ownerId, `Studio ${dept.name}: ${ctx.id}`);
       changedFiles = (await worktrees.diffStat(ctx.project.path, wt.ownerId, { baseRef: ctx.integration.branch })).files;
     } else {
       const cmp = await snapshots.compareSnapshot({ snapshotId });
-      if (!cmp.ok)
-        return { ok: false, files: [], violations: [], error: cmp.message || cmp.error || "the changes could not be compared" };
+      if (!cmp.ok && !cmp.changedInOwns)
+        return { ok: false, files: [], violations: [], error: withoutPaths(cmp.message || cmp.error || "the changes could not be compared", ctx.project.path) };
+      unread = (cmp.errors || []).map((x) => x.relPath);
       changedFiles = cmp.changedInOwns.map((c) => ({ path: c.relPath, afterHash: c.afterHash ?? null, status: c.status }));
       outside = cmp.outsideChanges.map((c) => c.relPath);
     }
+    const inGit = changedFiles.map((c) => c.path || c); // as Git names them; everything about owners goes by the names in the project folder
+    const added = changedFiles.filter((c) => c.status === "A" || c.status === "added").map((c) => c.path);
+    if (wt) changedFiles = changedFiles.map((c) => toProjectRel(wt, c));
     // The bee's own report is never asked: the changed files themselves decide whether it stayed inside its folders.
-    const audit = effectiveAuditChanges(changedFiles, dept.id, ownership(ctx.project));
+    const audit = effectiveAuditChanges(changedFiles, dept.id, jobOwnership(ctx, dept, grants));
     const violations = audit.violations.filter((v) => !coveredByGrant(v, grants)); // HST-32
-    const before = await textsBefore(ctx, wt, changedFiles.map((c) => c.path || c));
+    const before = await textsBefore(ctx, wt, [...inGit, ...unread]);
     // HST-14: Isolated, a fenced file fails the try. In the project folder itself it is only named: the user may have edited it.
     const fenced = fencedChanges([...changedFiles, ...outside], brief);
     if (!wt && violations.length) {
       const bad = changedFiles.filter((c) => violations.some((v) => v.path === c.path));
       await snapshots.restoreSelectedFiles({ snapshotId, selectedPaths: bad.map((c) => c.path), expectedHashes: Object.fromEntries(bad.map((c) => [c.path, c.afterHash])) });
     }
-    return { ok: violations.length === 0 && !(wt && fenced.length), fenced, files: changedFiles.map((c) => c.path || c), added: changedFiles.filter((c) => c.status === "A" || c.status === "added").map((c) => c.path), violations, outside, before };
+    return { ok: violations.length === 0 && !(wt && fenced.length), fenced, files: [...inGit, ...unread], added, violations, outside, before };
   }
 
   /** Git names files from the top of the repository, the contract from the project folder. Files outside the project fall away. */
-  const inProjectOf = (wt, list) => (wt ? list.map((f) => path.relative(wt.cwd, path.join(wt.path, f)).replace(/\\/g, "/")).filter((f) => f && !f.startsWith("..")) : list);
+  const inProjectOf = (wt, list) => (wt ? list.map((f) => toProjectRel(wt, f)).filter((f) => f && !f.startsWith("..")) : list);
   /**
    * MTH-09: how the files in which the contract finds something looked when the job began, so an old finding is not blamed on this bee.
    * Map of project path -> text. A file that did not exist, or cannot be read, is not in it, and then everything in it counts as new.
    */
-  async function textsBefore(ctx, wt, changedFiles) {
+  async function textsBefore(ctx, wt, changedFiles, { fromHead = null } = {}) {
     const out = new Map();
+    const blob = async (name, cwd) => { const r = await git(["show", name], { cwd, runProc: (f, a, o) => execHiddenAsync(f, a, { ...o, encoding: "latin1" }) }); return r.ok ? decodeText(Buffer.from(r.stdout, "latin1")) : null; }; // the bytes as they are: UTF-16 would not survive as UTF-8
     const g = gate();
     if (!changedFiles.length || !g.hasContract(ctx.projectId)) return out;
     const root = wt ? wt.cwd : ctx.project.path;
@@ -886,17 +895,18 @@ export function createStudio({
       try {
         let text = null;
         if (wt) {
-          const r = await git(["show", `${ctx.integration.baseCommit}:${file}`], { cwd: ctx.integration.path });
-          if (r.ok) text = r.stdout;
+          text = await blob(`${ctx.integration.baseCommit}:${file}`, ctx.integration.path);
+        } else if (fromHead?.has(rel.toLowerCase())) {
+          text = await blob(`HEAD:./${rel}`, ctx.project.path);
         } else {
           // the first copy this job made of that place, also after a Resume: a later one may already hold what an earlier bee of this job left there
           const low = rel.toLowerCase();
           copies ||= rows().listSnapshots(ctx.projectId).filter((s) => s.jobId === ctx.id).reverse();
           const first = copies.find((s) => (s.owns || []).some((o) => low === o.toLowerCase() || low.startsWith(`${o.toLowerCase()}/`)));
           const copy = first ? snapshots.savedCopyPath({ snapshotId: first.id, relPath: rel }) : null;
-          if (copy) text = await fs.promises.readFile(copy, "utf8");
+          if (copy) text = decodeText(await fs.promises.readFile(copy));
         }
-        if (typeof text === "string" && text.length <= 1024 * 1024 && !text.includes("\0")) out.set(rel, text);
+        if (typeof text === "string") out.set(rel, text);
       } catch { /* not readable: everything in it counts as new */ }
     }
     return out;
@@ -931,7 +941,7 @@ export function createStudio({
     noteOutside(ctx, dept, a.outside);
     noteFenced(ctx, dept, a.fenced);
     if (a.error)
-      return `An earlier bee stopped partway, and its changes could not be compared (${oneLine(a.error, 160)}). Check the files of this task before you go on.`;
+      return `An earlier bee stopped partway, and its changes could not be compared (${oneLine(withoutPaths(a.error, ctx.project.path), 160)}). Check the files of this task before you go on.`;
     const left = a.files.filter((f) => !a.violations.some((v) => v.path === f));
     return left.length ? `An earlier bee stopped partway and left changes in: ${left.slice(0, 20).join(", ")}${left.length > 20 ? ` and ${left.length - 20} more` : ""}. Look at them first, keep what is right and finish the task.` : "";
   }
@@ -942,44 +952,149 @@ export function createStudio({
    * open debt. Not after every single try: a debt closes the gate, and the bee's own next try could not start to repair it. A paused job
    * waits: Resume goes on with the same first copy, and Stop comes through here (endPaused()).
    */
+  /**
+   * MTH-11: a job that ends without success owes a look at the files it left. The mark is written together with the final status, so the app may
+   * die at any moment after it: boot() and the next start look again, and until then nothing that writes may start (admit()).
+   */
+  const owesLeftCheck = (ctx, status) => (["stopped", "failed"].includes(status) && !ctx.isolated && !ctx.readOnlyJob && gate().hasContract(ctx.projectId) ? { pendingLeftDebt: true } : {});
+  /** The findings are saved, or there is nothing to look at: the only place that takes the mark away. */
+  function clearLeftCheck(jobId) {
+    const spent = rows()?.getJob(jobId)?.spent;
+    if (spent?.pendingLeftDebt) rows().updateJob(jobId, { spent: { ...spent, pendingLeftDebt: false } });
+  }
+  const leftChecks = new Map(); // jobId -> the look that is running now
+  /** Look again at what ended jobs left. Never waited for: the mark keeps every writer out until it is done. */
+  function retryLeftChecks(projectId) {
+    const project = store.getProject(projectId);
+    for (const job of (project && rows()?.jobsWithUncheckedFiles?.(projectId)) || []) {
+      if (live.has(job.id) || leftChecks.has(job.id)) continue; // the job itself is about to do it
+      leftChecks.set(job.id, noteLeftDebt(newContext(job, { project, directive: null })).catch(() => {}).finally(() => { leftChecks.delete(job.id); changed(projectId); }));
+    }
+  }
+  /**
+   * MTH-10: what the contract finds in files that changed outside this job's folders while it ran. The user may have made them, so they are
+   * compared with the last commit, count as unclear, and are never put back.
+   */
+  async function outsideFindings(ctx, list) {
+    if (!list.length) return [];
+    const before = await textsBefore(ctx, null, list, { fromHead: new Set(list.map((f) => f.toLowerCase())) });
+    return (gate().checkFiles(ctx.projectId, ctx.project.path, list, { readBefore: (rel) => before.get(rel) })?.hits || []).map((h) => (h.key === LIMIT_KEY ? h : { ...h, tier: "flag", outside: true }));
+  }
+  /**
+   * MTH-10: the first copy of these folders is damaged or gone. What the last commit does not hold is checked against it; without Git every
+   * file there is, and all of it counts as new. -> { files, fromHead: does the commit say how they were before? }
+   */
+  async function ownsWithoutCopy(project, owns) {
+    const at = await git(["rev-parse", "--show-prefix"], { cwd: project.path });
+    const r = at.ok ? await git(["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--", ...owns], { cwd: project.path, env: { GIT_LITERAL_PATHSPECS: "1" } }) : at;
+    if (r.ok) return { fromHead: true, files: r.stdout.split("\0").filter(Boolean).map((l) => l.slice(3)).filter((f) => f.startsWith(at.stdout.trim())).map((f) => f.slice(at.stdout.trim().length)) };
+    const scan = await scanOwnedFiles(project.path, owns, { maxBytes: Infinity, maxFiles: Infinity });
+    return { fromHead: false, files: [...(scan.files || []), ...(scan.errors || [])].map((f) => f.relPath) };
+  }
   async function noteLeftDebt(ctx) {
     const g = gate();
-    if (ctx.isolated || ctx.readOnlyJob || !g.hasContract(ctx.projectId)) return;
+    if (ctx.isolated || ctx.readOnlyJob || !g.hasContract(ctx.projectId)) return clearLeftCheck(ctx.id);
     try {
-      const files = new Set(); const seen = [];
+      if (!fs.existsSync(ctx.project.path)) throw new Error("the project folder is not available");
+      const files = new Set(); const seen = []; const lost = new Set(); const away = new Set();
       for (const s of rows().listSnapshots(ctx.projectId).filter((x) => x.jobId === ctx.id && x.runId).reverse()) { // oldest first; one copy per place is enough
         if ((s.owns || []).every((o) => seen.includes(o))) continue;
         seen.push(...(s.owns || []));
         const cmp = await snapshots.compareSnapshot({ snapshotId: s.id });
-        if (!cmp.ok) throw new Error(cmp.message || cmp.error || "the changes could not be compared");
-        for (const c of cmp.changedInOwns) files.add(c.relPath);
+        for (const c of cmp.changedInOwns || []) files.add(c.relPath);
+        for (const c of cmp.outsideChanges || []) away.add(c.relPath);
+        for (const x of cmp.errors || []) files.add(x.relPath); // MTH-10: the check itself names what it cannot read; everything else still counts
+        if (!cmp.ok && !cmp.changedInOwns) for (const o of s.owns || []) lost.add(o);
       }
+      const outside = new Set(ctx.outside); // files outside the folders of this job's bees: its own, or the user's
+      for (const f of away) outside.add(f);
+      const now = lost.size ? await ownsWithoutCopy(ctx.project, [...lost]) : { files: [], fromHead: false };
+      for (const f of now.files) files.add(f);
       const left = [...files];
-      if (!left.length) return;
-      const before = await textsBefore(ctx, null, left);
+      const mine = (f) => files.has(f) || seen.some((o) => f.toLowerCase() === o.toLowerCase() || f.toLowerCase().startsWith(`${o.toLowerCase()}/`));
+      const strange = await outsideFindings(ctx, [...outside].filter((f) => !mine(f)));
+      if (!left.length && !strange.length) return clearLeftCheck(ctx.id);
+      const before = await textsBefore(ctx, null, left, { fromHead: now.fromHead ? new Set(now.files.map((f) => f.toLowerCase())) : null });
       const r = g.checkFiles(ctx.projectId, ctx.project.path, left, { readBefore: (rel) => before.get(rel) });
-      if (!r) return;
+      if (!r) return clearLeftCheck(ctx.id);
       g.noteDebt(ctx.projectId, r.hits, { checked: left, jobId: ctx.id });
+      if (strange.length) g.noteDebt(ctx.projectId, strange, { jobId: ctx.id });
+      clearLeftCheck(ctx.id); // only now: the findings are saved
+      noteDrawn(ctx, [...r.hits, ...strange]);
+      if (strange.length) ctx.notes.push(`Outside the folders of this job, perhaps made by the user, so nothing was put back. The gate stays closed until it is settled: ${describeHits(strange)}`);
       if (r.hits.length) ctx.notes.push(`Open production debt in the project folder, the gate stays closed until it is settled: ${describeHits(r.hits)}`);
       changed(ctx.projectId);
     } catch (e) {
-      const why = `The files this job left in the project folder could not be checked against the production contract (${oneLine(e?.message || e, 200)}). Look at them before you go on.`;
+      const why = `The files this job left in the project folder could not be checked against the production contract (${oneLine(withoutPaths(e?.message || e, ctx.project.path), 200)}). Look at them before you go on.`;
       ctx.notes.push(why);
+      try { save(ctx, { spent: { pendingLeftDebt: true } }); } catch { /* the mark of the final status is still there */ }
       say(ctx.threadId, why, { studioJobId: ctx.id });
     }
   }
 
+  /** v1.1.7 (MTH-09), Checkpointed: finished work is already in the folder, so its drawn shapes fail no try. They get one card of their own when the job is over. */
+  function noteDrawn(ctx, hits) {
+    const drawn = drawnOnly(ctx, hits.filter((h) => h.key !== LIMIT_KEY && drawnOnly(ctx, [h])));
+    const all = Object.entries(rows().getJob(ctx.id)?.spent?.stuck || {});
+    const kept = all.filter(([, x]) => x.trigger !== "open_findings" || x.offered || x.settled); // an earlier look of this same run is replaced
+    if (kept.length !== all.length) { ctx.stuck = Object.fromEntries(kept); save(ctx, { spent: { stuck: ctx.stuck } }); }
+    const key = (list) => [...new Set(list.map((x) => `${x.ruleId}|${x.file}`))].sort().join("\n");
+    if (!drawn || kept.some(([, x]) => x.trigger === "open_findings" && !x.settled && key(x.contractFiles || []) === key(drawn.files))) return;
+    noteStuck(ctx, { trigger: "open_findings", deptId: resolveOwner(drawn.files[0].file, ownership(ctx.project)).deptId || null, title: `drawn in code: ${[...new Set(drawn.files.map((x) => x.file))].slice(0, 3).join(", ")}`, file: drawn.files[0].file, drawn });
+  }
+
   /** Merge a finished worker into the job's branch. What a read-only bee left in that folder is committed first, or git would refuse. */
   async function integrateWorker(ctx, wt) {
-    await lockFor(`merge:${ctx.id}`)(() => worktrees.commitSnapshot(ctx.project.path, ctx.integration.ownerId, "Studio integration"));
+    await lockFor(`merge:${ctx.id}`)(() => worktrees.commitSnapshot(ctx.project.path, ctx.integration.ownerId, "Studio integration", { refuseLarge: true }));
     return lockFor(`merge:${ctx.id}`)(() => worktrees.integrate({ fromBranch: wt.branch, intoBranch: ctx.integration.branch, root: ctx.project.path }));
   }
 
   // ---- Production gate: may this task start, and does its result keep the agreed method (MTH-04) ----
+  /** v1.1.7 (MTH-04): the files of open findings this department may repair: its own ones, and those that belong to no department. */
+  const repairFor = (project, deptId, files) => { const own = ownership(project); return files.filter((f) => { const o = resolveOwner(f, own); return normalizeDeptPath(f).ok && (o.deptId ? o.deptId === deptId : ["shared", "unowned"].includes(o.reason)); }); };
+  /** Who owns what while this task runs: in a repair job its department owns nothing but the files this very task was given (grants). */
+  const jobOwnership = (ctx, dept, grants) => { const own = ownership(ctx.project); return ctx.repair ? { ...own, departments: own.departments.map((d) => (d.id === dept.id ? { ...d, owns: grants } : d)) } : own; };
+  /** Of the files this repair job was given: the ones whose findings are still open. What is settled is not edited again. */
+  const openRepair = (projectId, files) => { const open = new Set(gate().repairFiles(projectId, Infinity).map((f) => f.toLowerCase())); return files.filter((f) => open.has(f.toLowerCase())); };
+  const inRepair = (ctx, file) => ctx.repair.some((f) => f.toLowerCase() === String(file).toLowerCase());
+  /** What a repair job is about, for its Lead and its bees: the findings that are still open in its files. */
+  const repairText = (ctx) => { const open = [...new Map((gate().debtRows(ctx.projectId)?.rows || []).filter(({ row }) => row.key === LIMIT_KEY || inRepair(ctx, row.file)).map(({ row }) => [row.key, row])).values()]; const may = openRepair(ctx.projectId, ctx.repair); if (!may.length) return "Every finding this job had to settle is settled, so no file may change any more."; return `Only these files may change: ${may.join(", ")}.${open.length ? ` Settle every one of these findings: ${describeHits(open, MAX_DRAWN_FILES)}.` : ""} Take the forbidden thing out and use the real one instead. Nothing drawn in code may stand in for a real picture.`; };
+  /** Look at the files with open findings again before the gate is asked: what the user fixed by hand must not hold anything back. */
+  function rescan(projectId, root) {
+    try { if (!gate().isOpen(projectId)) gate().refreshDebt(projectId, root); } catch { /* the gate itself answers */ }
+  }
+  /** The same after the user allowed something. An open Isolated job keeps its findings in its own branch, so that is where they are looked for. */
+  function lookAgain(projectId) {
+    const open = (rows()?.listJobs(projectId) || []).find((j) => HOLDING_JOB.includes(j.status)); const project = store.getProject(projectId);
+    if (project) rescan(projectId, open?.spent?.integration?.cwd || project.path);
+    changed(projectId);
+  }
+  /** v1.1.7: what the newest finished job could not deliver because the contract refused shapes or labels drawn in code. Only cards that are still open count. */
+  function refusedDrawings(projectId) {
+    const job = (rows()?.listJobs(projectId) || [])[0];
+    if (!["ready", "failed"].includes(job?.status)) return [];
+    return Object.values(job.spent?.stuck || {}).filter((e) => !e.settled).flatMap((e) => e.contractFiles || []);
+  }
+  /**
+   * An Isolated repair fixes the files in its own branch. When the job is decided or over, the findings come back and the project folder
+   * itself is looked at: merged work settles them, a branch that was only kept does not.
+   */
+  function settleRepair(jobId) {
+    const job = rows()?.getJob(jobId); const project = job && store.getProject(job.projectId);
+    if (!project || !job.spent?.repairDebt || job.workspace === "in_place_checkpointed") return;
+    try { gate().reopenDebt(job.projectId, job.spent.repairDebt, project.path); changed(job.projectId); } catch { /* the next start looks again */ }
+  }
+  /** Why a repair task has no file to change. mine: the files of the job that belong to its department. */
+  function nothingToRepair(ctx, mine) {
+    if (!mine.length) return `This job only repairs ${ctx.repair.slice(0, 5).join(", ")}, and this department owns none of these files.`;
+    const a = gate().admit({ projectId: ctx.projectId, kind: "studio_task", paths: mine, repair: mine });
+    const open = (gate().debtRows(ctx.projectId)?.rows || []).some(({ row }) => mine.some((f) => f.toLowerCase() === String(row.file).toLowerCase()));
+    return open && !a.ok ? a.reason : `The findings in ${mine.slice(0, 5).join(", ")} are settled already, and this job changes nothing else.`; // open: something else closed the gate meanwhile
+  }
   /** MTH-04: may this one task start now? A task that cannot write always may. A proof task takes one start of the server's budget. */
   function admitTask(ctx, dept, brief, readOnly) {
     if (readOnly) return { ok: true, mode: "read_only" };
-    const a = gate().admit({ projectId: ctx.projectId, kind: "studio_task", paths: brief.sharedGrants?.length ? brief.sharedGrants : dept.owns, proof: ctx.proof ? { pillarId: ctx.proof } : null });
+    const a = gate().admit({ projectId: ctx.projectId, kind: "studio_task", paths: brief.sharedGrants?.length ? brief.sharedGrants : dept.owns, proof: ctx.proof ? { pillarId: ctx.proof } : null, repair: ctx.repair });
     if (!a.ok || a.mode !== "proof") return a;
     const room = gate().reserveProofLaunch(ctx.projectId, a.pillarId);
     return room.ok ? { ...a, refund: room.refund } : { ok: false, code: room.code, reason: room.reason };
@@ -1002,7 +1117,7 @@ export function createStudio({
     if (wt && !room.ok) return { reject: room.reason, settle() {} };
     if (wt && r.blocks.length) ctx.methodBlocks.set(task.id, r.blocks);
     if (wt && r.blocks.length) return { reject: `Not taken over, the production contract does not allow this: ${describeHits(r.blocks)}`, settle() {} };
-    const over = room.ok ? [] : [{ key: `MTH-04|${ctx.proof}|assets`, ruleId: "MTH-04", pillarId: ctx.proof, tier: "block", file: added.find(isAssetFile) || added[0], line: null, detail: room.reason }];
+    const over = room.ok ? [] : [{ key: `MTH-04|${ctx.proof}|assets`, ruleId: "MTH-04", pillarId: ctx.proof, tier: "block", file: added.find(isAssetFile) || added[0], files: added.filter(isAssetFile), line: null, detail: room.reason }];
     const hits = [...r.hits, ...over];
     return {
       reject: null,
@@ -1052,6 +1167,7 @@ export function createStudio({
       inPlace && !reads ? "You work in the project folder itself. Other people may be editing it: leave files you did not need to change alone. Do not use git." : "",
       reads ? `You only read${inPlace ? ", in the project folder itself" : ""}. Git may be used for looking only (status, log, diff, show, blame). Never run a git command that changes a file, the index, a branch or the history.` : "",
       gate().roleCard(ctx.projectId, dept.name) && `\n${gate().roleCard(ctx.projectId, dept.name)}`,
+      ctx.repair && !reads ? `\n## Repair of open findings\n${repairText(ctx)}` : "",
       missingNote(ctx) && `\n${missingNote(ctx)}`,
       `\n## Task\n${brief.task}`,
       `\n${NO_POPUP_RULES}`,
@@ -1069,6 +1185,11 @@ export function createStudio({
     if (!dept) return finishTask(ctx, task, null, { status: "blocked", summary: "This department no longer exists." });
     const brief = readBrief(task);
     if (ctx.gateMode === "read_only" || ctx.readOnlyJob) brief.readOnly = true; // MTH-04, HST-28: enforced here, whatever the Lead planned
+    if (ctx.repair && !isReadOnly(brief)) {
+      const mine = repairFor(ctx.project, dept.id, ctx.repair);
+      brief.sharedGrants = openRepair(ctx.projectId, mine); // MTH-04: nothing but the files of the open findings
+      if (!brief.sharedGrants.length) return finishTask(ctx, task, null, { status: "blocked", summary: oneLine(`Not started: ${nothingToRepair(ctx, mine)}`, SUMMARY_CHARS) });
+    }
     const grants = brief.sharedGrants || [];
     const readOnly = isReadOnly(brief);
     const image = brief.taskType === "image_gen"; // HST-12: a picture goes to a real generator, so a named seat never decides it
@@ -1081,6 +1202,11 @@ export function createStudio({
     }
     // Always in this order: department, shared files, project folder. Two tasks that took them the other way round could wait forever.
     return lockIf(!parallelJob(ctx), `dept:${dept.id}`)(() => lockIf(grants.length > 0, `shared:${ctx.projectId}`)(() => lockIf(!ctx.isolated && !readOnly, `write:${ctx.projectId}`)(async () => {
+      if (ctx.repair && !readOnly) { // the task before this one may have settled some of these files while this one waited for its turn
+        const left = openRepair(ctx.projectId, grants);
+        if (!left.length) return finishTask(ctx, task, null, { status: "blocked", summary: oneLine(`Not started: ${nothingToRepair(ctx, grants)}`, SUMMARY_CHARS) });
+        grants.splice(0, grants.length, ...left);
+      }
       if (!readOnly && !dept.owns.length && !grants.length)
         return finishTask(ctx, task, null, { status: "blocked", summary: "This department owns no folders yet, so it cannot write files." });
       if (!readOnly && ctx.isolated && settleFence({ files: brief.files, leaveAlone: brief.leaveAlone, owns: grants.length ? grants : dept.owns }).closed) // HST-14: every try would fail, so none is paid for
@@ -1154,7 +1280,7 @@ export function createStudio({
             }
             if (wt) { // a retry starts from what the job looks like now, never on top of a rejected attempt
               const mine = await worktrees.commitSnapshot(ctx.project.path, wt.ownerId, `Studio attempt ${attempt} (set aside)`);
-              const head = await lockFor(`merge:${ctx.id}`)(() => worktrees.commitSnapshot(ctx.project.path, ctx.integration.ownerId, "Studio integration"));
+              const head = await lockFor(`merge:${ctx.id}`)(() => worktrees.commitSnapshot(ctx.project.path, ctx.integration.ownerId, "Studio integration", { refuseLarge: true }));
               await worktrees.resetTo({ worktreePath: wt.path, commitSha: head.head, expectedBranch: wt.branch });
               if (redo) feedback += `\nYour earlier version is kept as commit ${mine.head}: look at it with "git show ${mine.head}".`;
             }
@@ -1168,7 +1294,7 @@ export function createStudio({
               ...(image ? { provider: null } : { provider: brief.provider || null, ...(brief.provider || brief.model ? { seatChoice: "lead" } : {}), ...(brief.model ? { model: brief.model } : {}) }), effort: effortForAttempt(brief.effort, n), readOnly, deptId: dept.id, specialty: effectiveSpecialty(dept), ...(grants.length ? { sharedGrants: grants } : {}),
               ...(readOnly && brief.needsShell ? { needsShell: true } : {}), // WRK-41
               ...(ctx.isolated && !ctx.readOnlyJob ? (readOnly ? { reviewCwd: ctx.integration.cwd } : { worktree: true }) : {}),
-              studio: { workerId, jobId: ctx.id, taskId: task.id, deptId: dept.id, attempt: n, title: oneLine(brief.task, 400), files: brief.files || [], refusedSeats: [...denials].filter(([, c]) => c >= 2).map(([id]) => id), directive: ctx.directive, snapshotId, ...(ctx.proof ? { proof: ctx.proof } : {}), paths: grants.length ? grants : dept.owns, onHandle: (h) => {
+              studio: { workerId, jobId: ctx.id, taskId: task.id, deptId: dept.id, attempt: n, title: oneLine(brief.task, 400), files: brief.files || [], refusedSeats: [...denials].filter(([, c]) => c >= 2).map(([id]) => id), directive: ctx.directive, snapshotId, ...(ctx.proof ? { proof: ctx.proof } : {}), ...(ctx.repair ? { repair: ctx.repair } : {}), paths: grants.length ? grants : dept.owns, onHandle: (h) => {
                 if (!launched) countWriter(1);
                 launched = true;
                 onHandle(h);
@@ -1391,6 +1517,7 @@ export function createStudio({
       `Folders you own: ${dept.owns.join(", ") || "none yet (your workers can only read)"}`,
       others.length ? `Other departments (never plan work in their folders): ${others.map((d) => `${d.name} [${d.owns.join(", ") || "none"}]`).join("; ")}` : "",
       gate().roleCard(ctx.projectId, dept.name) && `\n${gate().roleCard(ctx.projectId, dept.name)}${GATE_MODE_TEXT[ctx.gateMode] || ""}`,
+      ctx.repair ? `- ${repairText(ctx)}` : "",
       mem.length ? `\n## Department memory\n${mem.map((m) => `- (${m.kind}) ${m.text}`).join("\n")}` : "",
       `\n${NO_POPUP_RULES}`,
       ctx.readOnlyJob ? `\n${READ_ONLY_JOB}` : "",
@@ -1825,7 +1952,7 @@ export function createStudio({
   async function changedInJob(ctx) {
     if (ctx.readOnlyJob) return { root: ctx.project.path, files: [], from: null }; // HST-28: it cannot have changed any
     if (ctx.isolated) {
-      const { head } = await worktrees.commitSnapshot(ctx.project.path, ctx.integration.ownerId, "Studio integration");
+      const { head } = await worktrees.commitSnapshot(ctx.project.path, ctx.integration.ownerId, "Studio integration", { refuseLarge: true });
       if (head) noteHead(ctx.id, head);
       const from = await worktrees.diffBase(ctx.project.path, ctx.integration.ownerId, ctx.integration.baseCommit); // without the production files the server itself put there
       const r = await git(["diff", "--name-only", "-z", "--no-renames", from, "HEAD", "--"], { cwd: ctx.integration.path });
@@ -1894,7 +2021,7 @@ export function createStudio({
       return done(mandatory ? "unverified" : "passed", skipped.length ? `${ran} · not run: ${skipped.join("; ")}` : ran, skipped);
     } catch (e) {
       failure ??= null; // no check failed here, so the failure of an earlier seal must not be read as this one's
-      return done("failed", `The check could not run: ${oneLine(e?.message || e, 200)}`);
+      return done("failed", `The check could not run: ${oneLine(withoutPaths(e?.message || e, ctx.project.path), 200)}`);
     }
   }
 
@@ -1947,7 +2074,7 @@ export function createStudio({
       ctx.notes.push(...(r.notes || []));
       return r;
     } catch (e) {
-      ctx.notes.push(`The proof could not be taken: ${oneLine(e?.message || e, 200)}`);
+      ctx.notes.push(`The proof could not be taken: ${oneLine(withoutPaths(e?.message || e, ctx.project.path), 200)}`);
       return null;
     }
   }
@@ -1973,7 +2100,7 @@ export function createStudio({
       const locked = st.pillars.filter((p) => !p.open);
       const verdict = !st.approved ? ["unverified", "The production contract is not approved yet"] : st.stale ? ["unverified", "The exported contract was edited and is not approved"]
         : debt.some((d) => d.tier === "block") ? ["failed", `Open production debt: ${describeHits(debt)}`] : owed.length ? ["missing_asset", `Final assets are missing: ${owed.slice(0, 5).map((o) => `${o.id} (${o.reason || o.state})`).join(", ")}`]
-          : locked.length && locked.every((p) => p.awaitingApproval) ? ["awaiting_approval", `The proof passed and waits for your approval: ${locked.slice(0, 5).map((p) => p.title).join(", ")}`] : locked.length ? ["unverified", `Not proven yet: ${locked.slice(0, 5).map((p) => `${p.title}${p.message ? ` (${p.message})` : ""}`).join("; ")}`]
+          : locked.length && locked.every((p) => p.awaitingApproval) ? ["awaiting_approval", `The proof passed and waits for your approval: ${locked.slice(0, 5).map((p) => p.title).join(", ")}`] : locked.length && locked.every((p) => p.state === "open_proven") ? ["unverified", `Open production findings: ${describeHits(debt)}`] : locked.length ? ["unverified", `Not proven yet: ${locked.slice(0, 5).map((p) => `${p.title}${p.message ? ` (${p.message})` : ""}`).join("; ")}`]
             : st.pillars.some((p) => p.state === "open_accepted_unproven") ? ["accepted_unproven", "You accepted this work without proof"] : ["proven", "Every hard part is proven and its assets are real"];
       // HST-30: the gate only knows the hard parts. A job with unfinished work is never called proven, whatever the gate says.
       // The same question as job.incomplete and acceptJob(): a picture that only waits for a generator is named, but leaves nothing incomplete.
@@ -1983,7 +2110,7 @@ export function createStudio({
       const waits = waitText(open);
       return set({ status, summary: `${oneLine(text, 400)}${waits ? ` · Still waiting for a picture generator: ${oneLine(waits, 200)}` : ""}`, ...(incomplete ? { incomplete: true } : {}), checkedAt: now(), revision: st.revision, pillars: st.pillars.slice(0, 40).map((p) => ({ id: p.id, title: oneLine(p.title, 80), state: p.state, verdict: p.verdict || "UNVERIFIED" })), exceptions: g.exceptionLines(ctx.projectId).slice(0, 20), debt: debt.length });
     } catch (e) {
-      return set({ status: "unverified", summary: `The proof could not be checked: ${oneLine(e?.message || e, 200)}`, checkedAt: now(), pillars: [], exceptions: [], debt: 0 });
+      return set({ status: "unverified", summary: `The proof could not be checked: ${oneLine(withoutPaths(e?.message || e, ctx.project.path), 200)}`, checkedAt: now(), pillars: [], exceptions: [], debt: 0 });
     }
   }
   const proofText = (p) => (p ? `${p.status}: ${p.summary}${p.pillars?.length ? `\nParts: ${p.pillars.map((x) => `${x.title}: ${x.verdict} (${x.state})`).join("; ")}` : ""}\nExceptions in force: ${p.exceptions?.length ? p.exceptions.join("; ") : "none"}` : "");
@@ -2012,7 +2139,7 @@ export function createStudio({
       const had = saved();
       const survived = (findings) => {
         for (const f of survivingFindings(had.fixing, findings).slice(0, STUCK_CARDS_PER_JOB))
-          noteStuck(ctx, { trigger: "blind_review_repeat", title: f.problem, tail: `${f.file ? `${f.file}: ` : ""}${f.problem}`, deptId: f.file ? resolveOwner(f.file, ownership(ctx.project)).deptId || null : null, file: f.file, tries: 2 });
+          noteStuck(ctx, { trigger: "blind_review_repeat", title: f.problem, tail: `${f.file ? `${f.file}: ` : ""}${f.problem}`, deptId: f.file ? resolveOwner(toProjectRel(ctx.integration, f.file), ownership(ctx.project)).deptId || null : null, file: f.file, tries: 2 });
       };
       if (commit && had.commit === commit && ["passed", "findings", "partly_reviewed"].includes(had.status)) { // the same work was already reviewed: after a Resume, or a fix round that changed nothing
         if (!had.fixing?.length) return had;
@@ -2180,10 +2307,10 @@ export function createStudio({
   async function queenReview(ctx, seal, blind = null, retry = { ok: false, why: "this job cannot retry", instead: "" }) {
     const proof = rows().getJob(ctx.id)?.spent?.proofSeal || null;
     const names = new Map(rows().listDepartments(ctx.projectId, { includeArchived: true }).map((d) => [d.id, d.name]));
-    const list = Object.entries(ctx.reports).map(([id, r]) => ({ head: `### ${names.get(id) || id} (${id}): ${r.status}`, body: String(r.summary || ""), end: r.openTasks ? "\n(some of its tasks failed or are blocked)" : "" }));
+    const list = Object.entries(ctx.reports).map(([id, r]) => ({ name: names.get(id) || id, status: r.status, head: `### ${names.get(id) || id} (${id}): ${r.status}`, body: String(r.summary || ""), end: r.openTasks ? "\n(some of its tasks failed or are blocked)" : "" }));
     const left = ctx.readOnlyJob ? null : openWork(rows().getJob(ctx.id)); // HST-30
     const open = left ? openText(left) : ""; const waits = left ? waitText(left) : "";
-    const told = ctx.told.filter((x) => !x.queen);
+    let inPrompt = new Set(); // HST-33: the notes in the prompt that was really sent; the others are told next time
     const notes = [...new Set(ctx.notes)];
     const build = (reports, noted) => [
       "## Studio job finished: review it for the user", directiveBlock(ctx.directive), `\n## Department reports\n${reports || "none"}`, ctx.readOnlyJob ? "" : `\n## 🍯 Wax Seal\n${seal.status}: ${seal.summary || "no details"}`,
@@ -2209,12 +2336,13 @@ export function createStudio({
       const size = (s) => Buffer.byteLength(s, "utf8");
       const room = Number.isFinite(maxBytes) ? Math.max(0, Math.floor(maxBytes * REVIEW_SHARE) - size(build("", "")) - 2) : Infinity; // 2: the line ends around the notes
       const spare = room - (list.length ? size(fitReports(list)) : 0);
-      const noted = fitNotes(notes, { room: Math.max(Math.floor(room * REVIEW_NOTES_SHARE), spare) || 0, most: REVIEW_NOTES });
-      return build(list.length ? fitReports(list, { room: Math.max(0, room - size(noted)) }) : "", noted);
+      const noted = fitNotes(notes, { room: Math.max(Math.floor(room * REVIEW_NOTES_SHARE), spare) || 0, most: REVIEW_NOTES, onShown: (l) => { inPrompt = new Set(l); } });
+      return build(list.length ? fitReports(list, { room: Math.max(0, room - size(noted)) }) || reportLines(list, 24) : "", noted); // a name and a status per department is always said
     };
     const q = await orch().runStudioReview({ threadId: ctx.threadId, project: ctx.project, turn: ctx.turn, tail, onHandle: (h) => registry.trackRun(ctx.id, jobRun(orch(), h)) });
     if (halted(ctx)) return { halted: true };
     if (!q.text || q.failureKind === "auth") return { ok: false, error: q.error || "the review did not run" };
+    const told = ctx.told.filter((x) => !x.queen && inPrompt.has(x.note));
     toldRead(ctx, told, "queen");
     const d = parseQueenDispatch(q.text);
     const parsed = orch().parseQueen(d.text);
@@ -2243,6 +2371,7 @@ export function createStudio({
       if ((cur.proof || null) !== (e.proof || null))
         delete cur.proof; // two briefs for one department: only a shared wish counts
       cur.readOnly = cur.readOnly && e.readOnly === true;
+      cur.repair = cur.repair !== false && e.repair === true;
       cur.brief = cur.brief ? `${cur.brief}\n\n${e.brief}` : e.brief;
       cur.needs = [...new Set([...cur.needs, ...e.needs.map((n) => find(n)?.id).filter((n) => n && n !== d.id)])];
       byDept.set(d.id, cur);
@@ -2257,18 +2386,20 @@ export function createStudio({
     return t.id;
   }
   /** MTH-04: why this brief may not be handed out: it asks for a method that already failed, or the gate is closed for it. null = it may. */
-  function refusedEntry(projectId, e, { mode = null, pillarId = null } = {}) {
+  function refusedEntry(projectId, e, { mode = null, pillarId = null, repair = null } = {}) {
     const st = gate().status(projectId);
     if (!st) return null;
     const failed = st.pillars.find((p) => (!pillarId || p.id === pillarId) && p.rejectedMethods.includes(e.method || (pillarId ? p.methodId : null)));
     if (failed)
       return `The method "${oneLine(e.method || failed.methodId, 60)}" already failed for "${oneLine(failed.title, 80)}". It is not tried again; approve a contract with another method.`;
-    if (mode === "read_only") return null; // its tasks cannot write
-    const a = gate().admit({ projectId, kind: "studio_brief", paths: rows().getDepartment(e.deptId)?.owns || [], proof: pillarId ? { pillarId } : null });
+    if (mode === "read_only" || (repair && e.readOnly === true)) return null; // its tasks cannot write
+    const a = gate().admit({ projectId, kind: "studio_brief", paths: repair ? repairFor(needProject(projectId), e.deptId, repair) : rows().getDepartment(e.deptId)?.owns || [], proof: pillarId ? { pillarId } : null, repair });
     return a.ok ? null : a.reason;
   }
   const allowEntries = (ctx, entries) => entries.filter((e) => {
-    const why = refusedEntry(ctx.projectId, e, { mode: ctx.gateMode, pillarId: ctx.proof });
+    const repair = ctx.repair && openRepair(ctx.projectId, ctx.repair);
+    const mine = repair && e.readOnly !== true ? repairFor(ctx.project, e.deptId, ctx.repair) : null;
+    const why = mine && !openRepair(ctx.projectId, mine).length ? nothingToRepair(ctx, mine) : refusedEntry(ctx.projectId, e, { mode: ctx.gateMode, pillarId: ctx.proof, repair });
     if (why) sayDropped(ctx, `The work for ${rows().getDepartment(e.deptId)?.name || e.deptId} was not started. ${why}`);
     return !why;
   });
@@ -2313,8 +2444,17 @@ export function createStudio({
     const pillarId = pillars.size === 1 ? [...pillars][0] : null;
     const readOnly = list.every((e) => e.readOnly === true);
     const a = gate().admit({ projectId, kind: "studio_job", items: readOnly ? list.map(() => ({ readOnly: true })) : null, paths: list.flatMap((e) => { const o = rows().getDepartment(e.deptId)?.owns || []; return o.length ? o : [""]; }), proof: pillarId ? { pillarId } : null });
+    const files = a.ok || readOnly ? [] : gate().repairFiles(projectId);
+    if (!a.ok && files.length && list.every((e) => e.repair === true || e.readOnly === true)) { // v1.1.7: exactly the files of the open findings, and only the departments they belong to
+      const project = needProject(projectId);
+      const none = list.find((e) => e.readOnly !== true && !repairFor(project, e.deptId, files).length);
+      if (none) return { ok: false, code: a.code, message: `${rows().getDepartment(none.deptId)?.name || none.deptId} owns none of the files to repair (${files.slice(0, 5).join(", ")}). ${a.reason}` };
+      const mine = files.filter((f) => list.some((e) => e.readOnly !== true && repairFor(project, e.deptId, [f]).length));
+      const why = list.map((e) => refusedEntry(projectId, e, { mode: "repair", repair: mine })).find(Boolean);
+      return why ? { ok: false, code: "method_rejected", message: why } : { ok: true, gate: { mode: "repair", pillarId: null, files: mine } };
+    }
     if (!a.ok)
-      return { ok: false, code: a.code, message: `${a.reason} ${a.code === "gate_locked" ? "Ask for research (read-only) or for the proof job of one part." : "Only research (read-only) can start."}` };
+      return { ok: false, code: a.code, message: `${a.reason} ${a.code === "gate_locked" ? `Ask for research (read-only)${files.length ? ", for the repair of these files" : ""} or for the proof job of one part.` : "Only research (read-only) can start."}` };
     const mode = { mode: a.mode, pillarId: a.pillarId || null };
     const limited = ["read_only", "proof", "exception"].includes(a.mode);
     const why = list.map((e) => refusedEntry(projectId, e, mode)).find(Boolean);
@@ -2343,15 +2483,18 @@ export function createStudio({
     if (hold) return { ok: false, message: hold.status === "ready" ? "The last Studio job is finished and waits for your Merge or Keep. Decide that first." : hold.status.startsWith("pa") ? "A paused Studio job is still open. Resume or stop it first." : "A Studio job is already running in this project." };
     const { entries: list, unknown } = resolveEntries(project.id, entries);
     if (!list.length) return { ok: false, message: `No such department: ${unknown.join(", ") || "none named"}.` };
+    retryLeftChecks(project.id);
+    rescan(project.id, project.path);
     const pass = admitJob(project.id, list);
     if (!pass.ok) return { ok: false, code: pass.code, message: pass.message };
     const readOnlyJob = readsOnly(list, pass.gate); // HST-28: saved with the job and never changed again
     const id = newId("job");
     const at = now();
     const dir = must(rows().addDirective({ projectId: project.id, jobId: id, messageId, text: directiveText })).directive;
-    const job = must(rows().createJob({ id, projectId: project.id, threadId, status: "planning", workspace: isInPlace(project) ? "in_place_checkpointed" : "isolated_worktrees", directiveId: dir.id, planRunId, limits: { maxLaunches: studioLaunchLimit(list.length), maxMinutes: studioMinuteLimit(list.length) }, spent: { launches: 0, startedAt: at, activeMs: 0, ...(pass.gate ? { gate: pass.gate } : {}), ...(readOnlyJob ? { readOnlyJob: true } : {}), ...(allowedFiles ? { allowedFiles } : {}) } })).job;
+    const job = must(rows().createJob({ id, projectId: project.id, threadId, status: "planning", workspace: isInPlace(project) ? "in_place_checkpointed" : "isolated_worktrees", directiveId: dir.id, planRunId, limits: { maxLaunches: studioLaunchLimit(list.length), maxMinutes: studioMinuteLimit(list.length) }, spent: { launches: 0, startedAt: at, activeMs: 0, ...(pass.gate ? { gate: pass.gate } : {}), ...(pass.gate?.mode === "repair" ? { repairDebt: gate().debtRows(project.id) } : {}), ...(readOnlyJob ? { readOnlyJob: true } : {}), ...(allowedFiles ? { allowedFiles } : {}) } })).job;
     const ctx = newContext(job, { project, directive: dir });
     sayUnknown(ctx, unknown);
+    if (ctx.repair) say(threadId, `This job only repairs what holds the production gate closed, in exactly these files: ${ctx.repair.join(", ")}. Everything else waits until the gate is open again.`, { studioJobId: id });
     registry.register({ id, kind: "studio", label: `Studio: ${oneLine(directiveText, 80)}`, maxMinutes: job.limits.maxMinutes });
     live.set(id, ctx);
     launch(ctx, () => addLeadTasks(ctx, list));
@@ -2360,7 +2503,7 @@ export function createStudio({
 
   function launch(ctx, makeEntries) {
     ctx.done = runJob(ctx, makeEntries).catch((e) => {
-      closeJob(ctx, "failed", `Studio job failed: ${oneLine(e?.message || e, 300)}`);
+      closeJob(ctx, "failed", `Studio job failed: ${oneLine(withoutPaths(e?.message || e, ctx.project.path), 300)}`);
     }).finally(async () => {
       if (["stopped", "failed"].includes(rows()?.getJob(ctx.id)?.status)) await noteLeftDebt(ctx); // MTH-09
       live.delete(ctx.id);
@@ -2369,6 +2512,7 @@ export function createStudio({
       if (["stopped", "failed"].includes(job?.status)) {
         releaseBranch(job);
         cancelOpenTasks(ctx.id);
+        settleRepair(ctx.id);
       } // the automatic clean-up only ever removes the branch when it is empty
       settleStudioSteps(ctx.id);
       dropReports(ctx.id);
@@ -2498,13 +2642,16 @@ export function createStudio({
     if (!["ready", "failed"].includes(job.status)) throw httpError(409, `This job is already ${job.status.replace(/_/g, " ")}.`);
     if (!["normal", "full_tilt"].includes(store.getProtocol()) || orch().updateHold)
       throw httpError(409, orch().updateHold ? "An update is waiting. Try again after the restart." : "Switch to Normal or Full Tilt first.");
-    if (action === STUCK_ALLOW) return allowFiles(job, e);
+    if (action === STUCK_ALLOW) try { return allowFiles(job, e); } catch (err) {
+      if (err?.code === "ERR_REVISION_MISMATCH") dropStaleAllow(job, e);
+      await err?.pending; throw err;
+    }
     if (action === "investigate") return investigate(job, e);
     if (action === "council") { // v2.14.0: opens the start card in the chat. The stuck card stays open, and nothing has started
       if (e.councilBrief) throw httpError(409, "A council already wrote a brief for this.");
       return { ok: true, action, council: { projectId: job.projectId, threadId: job.threadId, stage: "stuck_bug", source: "stuck", jobId, stuckId, topic: `Why does this keep failing, and what should the next try do differently? ${oneLine(e.title, 200)}` } };
     }
-    return { ok: true, action, jobId: tryAgain(job, stuckId) };
+    try { return { ok: true, action, jobId: tryAgain(job, stuckId) }; } catch (err) { await err?.pending; throw err; }
   }
   /**
    * Start the stuck work once more: a finished job goes on, a failed one gets a new job. Throws before anything has started. -> the job's id
@@ -2522,9 +2669,11 @@ export function createStudio({
     if (!deptId) throw httpError(409, "No department fits this work any more.");
     const task = e.taskId ? rows().getTask(e.taskId) : null;
     const mode = job.spent?.gate || null;
+    rescan(project.id, project.path);
+    const repair = !mode?.pillarId && gate().repairFiles(project.id).length > 0; // MTH-04: the gate is closed by findings alone, so this can only be their repair
     const r = start({
       threadId: job.threadId, project, directiveText: rows().getDirective(job.directiveId)?.text || e.title, allowedFiles,
-      entries: [{ dept: deptId, brief: `${task ? readBrief(task).task : `Fix this: ${e.title}`}\n\n${approachText(e)}`, needs: [], ...(mode?.mode === "proof" ? { proof: mode.pillarId } : {}), ...(mode?.mode === "read_only" || job.spent?.readOnlyJob ? { readOnly: true } : {}) }],
+      entries: [{ dept: deptId, brief: `${task ? readBrief(task).task : `Fix this: ${e.title}`}\n\n${approachText(e)}`, needs: [], ...(mode?.mode === "proof" ? { proof: mode.pillarId } : {}), ...(mode?.mode === "read_only" || job.spent?.readOnlyJob ? { readOnly: true } : {}), ...(repair ? { repair: true } : {}) }],
     });
     if (!r.ok) throw httpError(409, r.message, { code: r.code });
     patchStuck(jobId, stuckId, { settled: "retry" });
@@ -2557,6 +2706,7 @@ export function createStudio({
    * request. When the retry cannot start, the exception is taken back at once, so none is left behind for work that never ran.
    */
   function allowFiles(job, e) {
+    if (e.trigger === "open_findings") return allowFound(job, e);
     if (!e.contractFiles?.length) throw httpError(400, "This card has no files to allow.");
     dropIdleGrants(job); // what an earlier click left behind and could not take back
     const earlier = rows().getJob(job.id).spent?.allowedFiles || [];
@@ -2580,6 +2730,27 @@ export function createStudio({
     if (jobId !== job.id) saveAllowed(job.id, earlier); // the new job holds the note now. It can still end before its first bee: dropIdleGrants()
     say(job.threadId, `You allowed shapes and labels drawn in code in exactly these files:\n${fileList(e)}\nThe exception ends when the production contract changes, and you can take it back in the list of exceptions. It proves nothing and does not open a locked proof gate. If such a finding was the only thing that held back a part you already approved, that part counts as open again. The task is tried again now.`, { studioJobId: job.id });
     return { ok: true, action: STUCK_ALLOW, jobId };
+  }
+
+  /** v1.1.7: the contract changed after the card was made, so its files can never be allowed again. The card loses that one button for good, also after a reload. */
+  function dropStaleAllow(job, e) {
+    patchStuck(job.id, e.id, { contractFiles: null, allowStale: true });
+    orch().refreshStudioAction?.({ threadId: job.threadId, jobId: job.id, entry: stuckOf(rows().getJob(job.id))[e.id] });
+    changed(job.projectId);
+  }
+
+  /** v1.1.7, Checkpointed: the work is done and stays; only its findings are open. The exception settles them, and no bee has to run again. */
+  function allowFound(job, e) {
+    if (!e.contractFiles?.length) throw httpError(400, "This card has no files to allow.");
+    const project = needProject(job.projectId);
+    store.methodStore.transaction(() => {
+      const made = gate().allowDrawnFiles({ projectId: job.projectId, blocks: e.contractFiles, revision: e.contractRevision, reason: `${STUCK_ALLOW_LABEL}: ${oneLine(e.title, 200)}`, userInitiated: true }).map((g) => g.id);
+      patchStuck(job.id, e.id, { allowed: made, settled: "allow" });
+    });
+    runProofSeal(newContext(rows().getJob(job.id), { project, directive: null })); // looks at every open finding again
+    say(job.threadId, `You allowed shapes and labels drawn in code in exactly these files:\n${fileList(e)}\nThe exception ends when the production contract changes, and you can take it back in the list of exceptions. It proves nothing. ${gate().isOpen(job.projectId) ? "The production gate is open again." : "The production gate is still closed for another reason."}`, { studioJobId: job.id });
+    changed(job.projectId);
+    return { ok: true, action: STUCK_ALLOW, jobId: job.id };
   }
 
   // ---- v2.14.0 / v2.15.0: what a council reads from a job, and the two things it may leave behind ----
@@ -2642,7 +2813,7 @@ export function createStudio({
     const stopped = { ok: false, reason: "you stopped it" };
     if (signal?.aborted) return stopped;
     const id = addFindings(jobId, { findings, hash, offered: true });
-    try { resumeJob(jobId, { userInitiated: true, stuckId: id }); } catch (err) { patchStuck(jobId, id, { settled: "closed" }); throw err; }
+    try { resumeJob(jobId, { userInitiated: true, stuckId: id }); } catch (err) { patchStuck(jobId, id, { settled: "closed" }); await err?.pending; throw err; }
     const done = Promise.resolve(live.get(jobId)?.done).catch(() => {});
     let stop; const ended = new Promise((r) => { stop = () => r(true); });
     signal?.addEventListener("abort", stop, { once: true });
@@ -2748,7 +2919,7 @@ export function createStudio({
   function closeJob(ctx, status, reason, { notice = true } = {}) {
     if (!ctx.closed) {
       ctx.closed = true;
-      save(ctx, { status, reason: reason || null, spent: { quotaParked: status === "parked" && ctx.quotaOut, signedOutParked: status === "parked" && ctx.signedOut } });
+      save(ctx, { status, reason: reason || null, spent: { ...owesLeftCheck(ctx, status), quotaParked: status === "parked" && ctx.quotaOut, signedOutParked: status === "parked" && ctx.signedOut } });
       registry.finish(ctx.id, ["ready", "kept"].includes(status) ? "done" : status, { outcome: status === "kept" ? "done" : status, reason: reason || null });
       settleStudioSteps(ctx.id);
       if (reason && notice) say(ctx.threadId, reason, { studioJobId: ctx.id });
@@ -2954,16 +3125,31 @@ export function createStudio({
 
   /** End a job that is paused, so no running context cleans up after it. */
   function endPaused(job, reason) {
-    rows().updateJob(job.id, { status: "stopped", reason });
+    const project = store.getProject(job.projectId);
+    const ctx = project ? newContext(job, { project, directive: null }) : null;
+    rows().updateJob(job.id, { status: "stopped", reason, spent: { ...(rows().getJob(job.id)?.spent || {}), ...(ctx ? owesLeftCheck(ctx, "stopped") : {}) } });
     settleStudioSteps(job.id);
     dropReports(job.id);
     settleStuck(job.id);
     cancelOpenTasks(job.id);
     releaseBranch(job);
+    settleRepair(job.id);
     changed(job.projectId);
     settlePlanRun(job.id);
-    const project = store.getProject(job.projectId);
     return project ? noteLeftDebt(newContext(job, { project, directive: null })) : Promise.resolve(); // MTH-09
+  }
+
+  /**
+   * v1.1.7 (MTH-04): the files this job may repair when it goes on, or null for an ordinary Resume. A paused repair job keeps those of its
+   * files that still have an open finding; [] = none is left, so what goes on may only read. A finished job whose stuck work is tried again becomes one when open findings alone hold the gate closed.
+   */
+  function repairOnResume(job, project, stuck, fixDept) {
+    const mode = job.spent?.gate || null;
+    if (stuck ? mode?.pillarId || job.spent?.readOnlyJob : mode?.mode !== "repair") return null;
+    rescan(job.projectId, job.spent?.integration?.cwd || project.path);
+    if (!stuck) return openRepair(job.projectId, mode.files || []);
+    const files = repairFor(project, stuck.taskId ? rows().getTask(stuck.taskId)?.deptId : fixDept, gate().repairFiles(job.projectId));
+    return files.length ? files : null;
   }
 
   /** Only ever called from the user's click on Resume. */
@@ -2983,7 +3169,8 @@ export function createStudio({
     if (!["normal", "full_tilt"].includes(store.getProtocol()) || orch().updateHold)
       throw httpError(409, orch().updateHold ? "An update is waiting. Resume after the restart." : "Switch to Normal or Full Tilt first.");
     const mode = job.spent?.gate || null;
-    const pass = gate().admit({ projectId: job.projectId, kind: "studio_resume", items: mode?.mode === "read_only" || job.spent?.readOnlyJob === true ? [{ readOnly: true }] : null, paths: rows().listTasks(jobId).filter((t) => t.tier === 2).flatMap((t) => rows().getDepartment(t.deptId)?.owns || [""]), proof: mode?.pillarId ? { pillarId: mode.pillarId } : null });
+    const repair = repairOnResume(job, project, stuck, fixDept);
+    const pass = gate().admit({ projectId: job.projectId, kind: "studio_resume", repair, items: mode?.mode === "read_only" || job.spent?.readOnlyJob === true || repair?.length === 0 ? [{ readOnly: true }] : null, paths: repair || rows().listTasks(jobId).filter((t) => t.tier === 2).flatMap((t) => rows().getDepartment(t.deptId)?.owns || [""]), proof: mode?.pillarId ? { pillarId: mode.pillarId } : null });
     if (!pass.ok) throw httpError(409, `${pass.reason} This job stays as it is.`, { code: pass.code }); // MTH-04
     const copies = job.spent?.readOnlyJob !== true; // HST-28: a read-only job works in no copy, so neither setting matters to it
     if (copies && (job.workspace === "in_place_checkpointed") !== isInPlace(project))
@@ -2998,8 +3185,8 @@ export function createStudio({
       throw httpError(409, `This job already used its whole time limit. Its finished work is safe: merge or keep it, and ask for ${stuck ? "the rest" : "the missing pictures"} in a new job.`);
     }
     if (!r.ok) {
-      endPaused(job, "Stopped: the time limit was reached.");
-      throw httpError(409, "This job already used its whole time limit, so it was stopped.");
+      const pending = endPaused(job, "Stopped: the time limit was reached.").catch(() => {}); // MTH-12: whoever answers the click waits for it, so the answer never comes before the findings are saved
+      throw httpError(409, "This job already used its whole time limit, so it was stopped.", { pending });
     }
     rows().requeuePausedTasks(jobId);
     for (const t of pictures) {
@@ -3010,7 +3197,7 @@ export function createStudio({
     investigating.get(jobId)?.abort();
     if (job.spent?.quotaParked)
       orch().clearQuotaCooldowns?.(); // every seat was out: the user's click means "try them again"
-    rows().updateJob(jobId, { status: "working", reason: null, ...(pictures.length ? { spent: { ...job.spent, blockedAssets: {} } } : {}), ...(stuck ? { spent: { ...job.spent, stuck: { ...job.spent.stuck, [stuck.id]: { ...stuck, settled: "retry" } }, ...(stuck.taskId ? { approach: { ...(job.spent.approach || {}), [stuck.taskId]: approachText(stuck) } } : {}) } } : {}) });
+    rows().updateJob(jobId, { status: "working", reason: null, ...(pictures.length ? { spent: { ...job.spent, blockedAssets: {} } } : {}), ...(stuck ? { spent: { ...job.spent, ...(repair ? { gate: { mode: "repair", pillarId: null, files: repair }, repairDebt: gate().debtRows(job.projectId) } : mode?.mode === "repair" ? { gate: null } : {}), stuck: { ...job.spent.stuck, [stuck.id]: { ...stuck, settled: "retry" } }, ...(stuck.taskId ? { approach: { ...(job.spent.approach || {}), [stuck.taskId]: approachText(stuck) } } : {}) } } : {}) });
     settleStudioSteps(jobId);
     const ctx = newContext(rows().getJob(jobId), { project, directive: rows().getDirective(job.directiveId) });
     live.set(jobId, ctx);
@@ -3053,7 +3240,7 @@ export function createStudio({
     const it = job?.spent?.integration;
     if (!it || CLOSED_JOB.includes(job.status) || !fs.existsSync(it.path))
       return { jobId: job?.id || null, branch: null, commit: null };
-    await worktrees.commitSnapshot(needProject(projectId).path, it.ownerId, "Studio: saved before the method was changed");
+    await worktrees.commitSnapshot(needProject(projectId).path, it.ownerId, "Studio: saved before the method was changed", { refuseLarge: true });
     return { jobId: job.id, branch: it.branch, commit: await integrationHead(job.id) };
   }
 
@@ -3068,7 +3255,10 @@ export function createStudio({
     return true;
   }
 
-  /** The user's Merge or Keep. planned.md ticks travel with the work: in the merge itself, or when it is kept. */
+  /**
+   * The user's Merge or Keep. planned.md ticks travel with the work: in the merge itself, or on the branch that is kept. The live planned.md is
+   * only ticked when the work really is in the checkout (a merge, or a job without its own branch); a kept branch ends the other ticks as refused.
+   */
   async function acceptJob(jobId, action, { confirmUnverified = false, confirmQualityUnproven = false, confirmIncomplete = false, fileChoice = null } = {}) {
     if (!["merge", "keep"].includes(action)) throw httpError(400, "action must be merge or keep");
     return lockFor(`accept:${jobId}`)(async () => {
@@ -3100,20 +3290,24 @@ export function createStudio({
       const mark = (status) => { for (const t of ticks) rows().savePlanTick({ ...t, status }); };
       const onBranch = it && fs.existsSync(it.path) && (await git(["ls-files", "--error-unmatch", "--", "planned.md"], { cwd: it.cwd })).ok;
       if (ticks.length && onBranch && writeTicks(it.cwd, ticks)) {
-        noteHead(jobId, (await worktrees.commitSnapshot(project.path, it.ownerId, "Studio: update planned.md")).head);
+        noteHead(jobId, (await worktrees.commitSnapshot(project.path, it.ownerId, "Studio: update planned.md", { refuseLarge: true })).head);
         mark("on_branch");
       }
       let merged = null;
       if (merge) merged = await worktrees.merge(project.path, it.ownerId, { message: `Studio job ${jobId}`, ownFiles, fileChoice: files });
-      if (ticks.length && !onBranch) {
+      if (ticks.length && !onBranch && (!it || merge)) {
         orch().applyOps(project, { queenSignedOff: true, ops: ticks.flatMap((t) => t.items || []) }, job.threadId);
         mark("applied");
       }
       if (merge) {
         for (const t of rows().listPlanTicks(jobId))
           if (t.status === "on_branch") rows().savePlanTick({ ...t, status: "applied" });
+      } else if (it) {
+        for (const t of rows().listPlanTicks(jobId))
+          if (t.status === "pending") rows().savePlanTick({ ...t, status: "refused" });
       }
       rows().updateJob(jobId, { status: merge ? "merged" : "kept", reason: null });
+      settleRepair(jobId);
       dropReports(jobId);
       settleStuck(jobId);
       if (it) {
@@ -3320,10 +3514,12 @@ export function createStudio({
     }
     if (!st || st.open) return "";
     const why = gate().admit({ projectId, kind: "studio_job" });
+    const files = gate().repairFiles(projectId);
     return [
       `## Production gate: CLOSED. ${why.ok ? "" : why.reason}`,
       ...st.pillars.filter((p) => !p.open).slice(0, 12).map((p) => `- ${p.id} | ${oneLine(p.title, 80)} | ${p.verdict || "UNVERIFIED"}${p.message ? ` | ${oneLine(p.message, 160)}` : ""} | proof starts used ${p.proof.launches} of ${p.proof.maxLaunches}${p.proof.raisedByUser ? " (raised by you)" : ""}${p.rejectedMethods.length ? ` | failed methods: ${p.rejectedMethods.join(", ")}` : ""}`),
       !why.ok && why.code !== "gate_locked" ? 'The server only starts research now (add "readOnly": true to every department entry). Everything else, proof work too, is refused, whatever it is called.' : 'The server only starts two kinds of department work now: research (add "readOnly": true to every department entry) or the proof of ONE part (add "proof": "<part id>" to every department entry). Everything else is refused, whatever it is called.',
+      ...(files.length ? [`One more kind may start: the repair of the open findings (add "repair": true to every department entry). It may only change exactly these files, and only by the department that owns them: ${files.join(", ")}.`] : []),
     ].join("\n");
   }
   function queenBlock(project, { full = true, threadId = null } = {}) {
@@ -3343,6 +3539,9 @@ export function createStudio({
     whenDone: (jobId) => live.get(jobId)?.done || Promise.resolve(),
     jobs: (projectId) => needRows().listJobs(projectId).slice(0, 50).map(jobView), job: (id) => jobView(needJob(id)),
     auditTarget, jobEvidence, jobBuilders, integrationHead, checkpointWork, stuckEvidence, saveStuckBrief, frozenSource, fixFindings, offerFindings,
+    lookAgain, refusedDrawings,
+    /** MTH-11: the looks at leftover files that boot() or a start began. */
+    leftChecksDone: () => Promise.all([...leftChecks.values()]).then(() => {}),
     linkCouncil: (jobId, runId) => {
       rows()?.updateJob(jobId, { council: { runId } });
       const j = rows()?.getJob(jobId);
@@ -3370,6 +3569,7 @@ export function createStudio({
         if (j.spent?.waxSeal?.status === "running")
           rows().updateJob(j.id, { spent: { ...j.spent, waxSeal: { status: "idle", summary: "Royal-Swarm was closed before all checks ran.", checkedAt: null } } });
       }
+      if (rows()) for (const p of store.state?.projects || []) { try { retryLeftChecks(p.id); } catch { /* the mark stays, and the next start asks again */ } }
       if (rows()) reportFiles.sweep(open);
     },
     /** End Now, an update or a shutdown also ends the checks the user started by hand. */
@@ -4016,7 +4216,7 @@ export function createEverBuzzService({ store, orchestrator, registry, worktrees
       orHeld(r);
       store.recordDetachedUsage({ projectId: run.projectId, workerId: r.workerId, provider: seats.worker.id, model: seats.worker.model, taskType: "ever_buzz", durationMs: r.durationMs, usage: r.usage });
       const files = workspace ? await workspace.changedFiles(before) : ((await snapshots.compareSnapshot({ snapshotId: lastSnapshot })).changedInOwns || []).map((c) => ({ path: c.relPath, afterHash: c.afterHash ?? null }));
-      const bad = dept ? effectiveAuditChanges(files, dept.id, studio.ownership(project)).violations : [];
+      const bad = dept ? effectiveAuditChanges(wt ? files.map((f) => toProjectRel(wt, f)) : files, dept.id, studio.ownership(project)).violations : [];
       if (bad.length) {
         if (workspace) await workspace.restore(before);
         else {

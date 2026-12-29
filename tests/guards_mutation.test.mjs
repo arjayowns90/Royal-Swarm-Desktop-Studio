@@ -35,11 +35,13 @@ const PLAIN_STOP = (() => {
 })();
 
 describe("permanent guard suite", () => {
-  test("the real repo passes every guard check in under 2 s", async () => {
+  // The real 2,000 ms budget is timed with nothing else running (guardSpeedGate in scripts/test_tiers.mjs). Here up to
+  // 7 other test files share the processor, so this only catches a guard that hangs.
+  test("the real repo passes every guard check without hanging", async () => {
     const rep = await runAllGuards();
     assert.deepEqual(rep.failures.map((f) => `${f.rule}: ${f.detail}`), []);
     assert.ok(rep.results.length >= 46, `expected >= 46 checks, got ${rep.results.length}`);
-    assert.ok(rep.ms < 2000, `suite took ${Math.round(rep.ms)} ms`);
+    assert.ok(rep.ms < 15_000, `suite took ${Math.round(rep.ms)} ms`);
   });
 
   const cases = [
@@ -912,6 +914,12 @@ describe("permanent guard suite", () => {
     ["workers:queen-idle-clears-thinking", (f) => edit(f, "web/app.js", "noteThinking(d.threadId, \"direct\")", "S.thinking.set(d.threadId, \"direct\")")],
     ["workers:queen-idle-clears-thinking", (f) => edit(f, "server/orchestrator.mjs", "    this.queenIdle(threadId); // v2.6.2: from here on the bees work, not the Queen\n", "")],
     ["workers:queen-idle-clears-thinking", (f) => edit(f, "server/orchestrator.mjs", "}).finally(() => this.queenIdle(threadId));\n", "});\n")],
+    ["workers:queen-idle-clears-thinking", (f) => edit(f, "web/app.js", "  restoreThinking(st.queenTurns, busySince);\n", "")],
+    ["workers:queen-idle-clears-thinking", (f) => edit(f, "server/orchestrator.mjs", "      this.turnPhase.delete(threadId);\n    }\n", "    }\n")],
+    ["methods:only-new-findings-count", (f) => edit(f, "server/studio.mjs", "if (err?.code === \"ERR_REVISION_MISMATCH\") dropStaleAllow(job, e);", "")],
+    ["methods:only-new-findings-count", (f) => edit(f, "web/pivot_card.js", "      // First what also works while the gate is open: then there is no part to look at.\n", "      if (!(ui.view && focusPillar(ui.view))) return false;\n      const p = 1; if (!p) return false;\n")],
+    ["methods:only-new-findings-count", (f) => edit(f, "server/production_gate.mjs", "files.size > 1", "files.size > 0")],
+    ["studio:github-size-limit", (f) => edit(f, "web/file_check_card.js", "card.info = lostTicks(card, e.data.check); ", "")],
     ["workers:queen-idle-clears-thinking", (f) => edit(f, "web/app.js", "if (d.phase === \"done\" || d.phase === \"queen_idle\") clearThinking", "if (d.phase === \"done\") clearThinking")],
     // v2.8.3 WRK-24
     ["workers:run-watchdogs", (f) => edit(f, "server/runners.mjs", "  workerMaxSec: 0, queenMaxSec: 0,", "  workerMaxSec: 0, queenMaxSec: 900,")],
@@ -1109,6 +1117,58 @@ describe("permanent guard suite", () => {
     // CTX-01 (v2.4.2 M9): the capability picker never re-routes into the focused thread
     ["data_safety:thread-pinned-before-await", (f) => edit(f, "web/app.js", "const sent = await api(`/api/threads/${origThreadId}/message`, { ...p.payload, capabilityChoice });", "const sent = await api(`/api/threads/${S.threadId}/message`, { ...p.payload, capabilityChoice });")],
     ["data_safety:thread-pinned-before-await", (f) => edit(f, "web/app.js", "openCapPicker({ threadId: sendThreadId,", "openCapPicker({ threadId: S.threadId,")],
+    // DAT-15 (v1.1.7): a vault that cannot be read is never replaced on its own
+    ["data_safety:vault-never-reset", (f) => edit(f, "server/password_vault.mjs", 'if (err?.code === "ENOENT") return null;', "return null;")],
+    ["data_safety:vault-never-reset", (f) => edit(f, "server/password_vault.mjs", "throw unreadableErr(err);", "entries = [];")],
+    ["data_safety:vault-never-reset", (f) => edit(f, "server/password_vault.mjs", "load.catch(() => { if (loadPromise === load) loadPromise = null; });", "load.catch(() => {});")],
+    ["data_safety:vault-never-reset", (f) => edit(f, "server/password_vault.mjs", "getKey({ createIfMissing: false })", "getKey({ createIfMissing: true })")],
+    ["data_safety:vault-never-reset", (f) => edit(f, "server/password_vault.mjs", "structuredClone(await ensureLoaded())", "await ensureLoaded()")],
+    ["data_safety:vault-never-reset", (f) => edit(f, "server/password_vault.mjs", "await renameWithRetry(vaultPath, keptAs, renameImpl);", "fs.unlinkSync(vaultPath);")],
+    // DAT-16 (v1.1.7): worker output hides the same keys that Git saving refuses
+    ["data_safety:worker-secrets-masked", (f) => edit(f, "server/keystore.mjs", 'for (const re of SERVICE_TOKENS_ALL) s = s.replace(re, "[redacted]");', "")],
+    ["data_safety:worker-secrets-masked", (f) => edit(f, "server/keystore.mjs", ", ...SERVICE_TOKEN_STARTS]", "]")],
+    ["data_safety:worker-secrets-masked", (f) => edit(f, "server/secret_patterns.mjs", "/\\bnpm_[A-Za-z0-9]{36,}/, ", "")],
+    ["data_safety:worker-secrets-masked", (f) => edit(f, "server/secret_patterns.mjs", ", ...SERVICE_TOKENS,", ",")],
+    // DAT-17 (v1.1.7): the Diffs tab names a file with a secret but never shows what is in it
+    ["data_safety:diff-secrets-hidden", (f) => edit(f, "server/index.mjs", "worktrees.diff(dir, wid, { secrets: SCREEN_SECRETS })", "worktrees.diff(dir, wid)")],
+    ["data_safety:diff-secrets-hidden", (f) => edit(f, "server/index.mjs", "branchDiff(root, base, { secrets: SCREEN_SECRETS })", "branchDiff(root, base)")],
+    ["data_safety:diff-secrets-hidden", (f) => edit(f, "server/index.mjs", "maskSecretParts(r.stdout, SCREEN_SECRETS)", "r.stdout")],
+    ["data_safety:diff-secrets-hidden", (f) => edit(f, "server/checkpoints.mjs", "cap(secrets ? maskSecretParts(text, secrets, { max: DIFF_MAX_CHARS }) : text)", "cap(text)")],
+    ["data_safety:diff-secrets-hidden", (f) => edit(f, "server/checkpoints.mjs", "if (secrets?.secretName(rel)) return", "if (false) return")],
+    ["data_safety:diff-secrets-hidden", (f) => edit(f, "server/git_worktrees.mjs", "snap.tree, { secrets }", "snap.tree")],
+    ["data_safety:diff-secrets-hidden", (f) => edit(f, "server/diff_parts.mjs", "safeParts(p.text, checks).skipped[0]?.why", "null")],
+    // v1.1.7 audit: the ways around these rules that the first version of the guards did not see
+    ["data_safety:vault-never-reset", (f) => edit(f, "server/password_vault.mjs", "getKey({ createIfMissing: false })", "getKey({ createIfMissing:true })")],
+    ["data_safety:vault-never-reset", (f) => edit(f, "server/password_vault.mjs", "getKey({ createIfMissing: false })", "getKey()")],
+    ["data_safety:worker-secrets-masked", (f) => edit(f, "server/secret_patterns.mjs", "\"glwt-\", ", "")],
+    ["data_safety:worker-secrets-masked", (f) => edit(f, "server/secret_patterns.mjs", "|wt|jsrt|hcat)", ")")],
+    ["data_safety:worker-secrets-masked", (f) => f.set("server/secret_patterns.mjs", f.get("server/secret_patterns.mjs").replace(/SERVICE_TOKEN_STARTS = Object\.freeze\(\[[^\]]*\]\)/, "SERVICE_TOKEN_STARTS = Object.freeze([])"))],
+    ["data_safety:diff-secrets-hidden", (f) => edit(f, "server/index.mjs", "send(res, 200, { mode, base, branch, ...(await branchDiff(root, base, { secrets: SCREEN_SECRETS })) });", "send(res, 200, { mode, base, branch, ...(await branchDiff(\n          root,\n          base,\n        )) });")],
+    ["data_safety:diff-secrets-hidden", (f) => edit(f, "server/index.mjs", "return send(res, 200, { mode, base, branch, ...(await branchDiff(root, base, { secrets: SCREEN_SECRETS })) });", "const plain = await branchDiff(root, base);\n        return send(res, 200, { mode, base, branch, ...plain });")],
+    ["data_safety:diff-secrets-hidden", (f) => edit(f, "server/index.mjs", "return send(res, 200, { mode, base, branch, ...(await branchDiff(root, base, { secrets: SCREEN_SECRETS })) });", "const read = branchDiff;\n        return send(res, 200, { mode, base, branch, ...(await read(root, base)) });")],
+    ["data_safety:diff-secrets-hidden", (f) => edit(f, "server/index.mjs", "        return send(res, 200, { diff: maskSecretParts(r.stdout, SCREEN_SECRETS) });", "        const text = r.stdout;\n        if (file) return send(res, 200, { diff: text });\n        return send(res, 200, { diff: maskSecretParts(r.stdout, SCREEN_SECRETS) });")],
+    ["data_safety:diff-secrets-hidden", (f) => edit(f, "server/diff_parts.mjs", "(?:git|cc|combined)", "(?:git)")],
+    ["methods:expired-resume-waits", (f) => edit(f, "server/studio.mjs", "endPaused(job, \"Stopped: the time limit was reached.\").catch(() => {});", "endPaused(job, \"Stopped: the time limit was reached.\");")],
+    ["methods:one-admission", (f) => edit(f, "server/production_gate.mjs", "arr(paths).length > 0 && ", "")],
+    ["methods:one-admission", (f) => edit(f, "server/studio.mjs", "return openRepair(job.projectId, mode.files || []);", "return mode.files || [];")],
+    ["methods:one-admission", (f) => edit(f, "server/studio.mjs", "brief.sharedGrants = openRepair(ctx.projectId, mine);", "brief.sharedGrants = mine;")],
+    ["methods:one-admission", (f) => edit(f, "server/studio.mjs", "const left = openRepair(ctx.projectId, grants);", "const left = grants;")],
+    ["gates:run-guards-wired", (f) => edit(f, "scripts/test_tiers.mjs", "make the guards faster, never raise the budget`);\n    process.exit(1);\n", "make the guards faster, never raise the budget`);\n")],
+    ["gates:run-guards-wired", (f) => f.set("scripts/test_tiers.mjs", f.get("scripts/test_tiers.mjs").replace(/if \(!speed\.ok\) \{[\s\S]*?process\.exit\(1\);\s*\}/, "if (!speed.ok) {}"))],
+    ["gates:run-guards-wired", (f) => edit(f, "scripts/test_tiers.mjs", "make the guards faster, never raise the budget`);\n    process.exit(1);\n", "make the guards faster, never raise the budget`);\n    if (process.env.CI) process.exit(1);\n")],
+    ["gates:run-guards-wired", (f) => edit(f, "scripts/test_tiers.mjs", "    if (!r.ok) return { ok: false, failed: true, times, budgetMs };\n", "")],
+    ["studio:github-size-limit", (f) => edit(f, "server/uncommitted_files.mjs", "await heavyBlobs(root, blobs)", "[]")],
+    ["studio:github-size-limit", (f) => edit(f, "server/uncommitted_files.mjs", "!LFS_POINTER.test(text.stdout)", "false")],
+    ["studio:github-size-limit", (f) => edit(f, "server/uncommitted_files.mjs", "const heavy = await tooLargeOf(root, entries);", "const heavy = [];")],
+    ["studio:github-size-limit", (f) => edit(f, "server/git_worktrees.mjs", "const heavy = await heavyStaged(wt.path); // HST-34", "const heavy = []; // HST-34")],
+    ["studio:github-size-limit", (f) => edit(f, "server/git_ops.mjs", "const heavy = await heavyStaged(root);", "const heavy = [];")],
+    ["methods:asset-debt-ends-by-budget", (f) => edit(f, "server/production_gate.mjs", 'return e?.code === "ENOENT" || e?.code === "ENOTDIR";', "return true;")],
+    ["methods:unread-is-open", (f) => edit(f, "server/method_checks.mjs", "todo.forEach((dir) => unseen(dir));", "")],
+    // V2M-08 (v1.1.7): a rescan never loads a chat that only mentions the id
+    ["v2_modules:chat-rescan-exact", (f) => edit(f, "server/chat_import.mjs", "if (nameHoldsId(c)) continue;", "")],
+    ["v2_modules:chat-rescan-exact", (f) => edit(f, "server/chat_import.mjs", "if (own === id) cands.push(c);", "if (own.includes(id)) cands.push(c);")],
+    ["v2_modules:chat-rescan-exact", (f) => edit(f, "server/chat_import.mjs", "if (cands.length !== 1) cands = [];", "")],
+    ["gates:run-guards-wired", (f) => edit(f, "scripts/test_tiers.mjs", "  const speed = guardSpeedGate();", "  const speed = { ok: true };")],
     // V2M-01..V2M-07 (v2.4.2 Wave 4): v2 module hardening — peer sync, plugins, sandbox, CLI updates, remote approvals, accounts, chat import
     ["v2_modules:peer-sync-transfer-safe", (f) => edit(f, "server/peer_collab.mjs", "export const PEER_TRANSFER_MAX_BYTES = 2 * 1024 * 1024;", "export const PEER_TRANSFER_MAX_BYTES = 512 * 1024;")],
     ["v2_modules:peer-sync-transfer-safe", (f) => edit(f, "server/peer_collab.mjs", "  if (!Array.isArray(pulled.items)) return fail(Object.assign(new Error(\"peer snapshot had no items array\"), { status: 502 }));\n", "")],
@@ -1373,7 +1433,7 @@ describe("permanent guard suite", () => {
     ["studio:review-questions-arrive", (f) => edit(f, "server/studio.mjs", "questions: parsed.userQuestions || []", "questions: []")],
     ["studio:review-questions-arrive", (f) => edit(f, "server/studio.mjs", "[\"ready\", \"kept\", \"failed\"].includes(rows()?.getJob(ctx.id)?.status)", "true")],
     ["studio:review-questions-arrive", (f) => edit(f, "server/studio.mjs", "const held = Boolean(retry?.ok && rv.questions?.length);", "const held = false;")],
-    ["studio:review-questions-arrive", (f) => edit(f, "server/orchestrator.mjs", "if (!turn?.stopped) this.offerQuestions(threadId, parsed.userQuestions); // v1.1.6", "// v1.1.6")],
+    ["studio:review-questions-arrive", (f) => edit(f, "server/orchestrator.mjs", "if (!turn?.stopped) this.offerQuestions(threadId, parsed.userQuestions, turn?.options || {}); // v1.1.6", "// v1.1.6")],
     ["studio:one-grant-judge", (f) => edit(f, "server/studio_ownership.mjs", "if (!violation || violation.deptId || ", "if (!violation || ")],
     ["studio:one-grant-judge", (f) => edit(f, "server/studio.mjs", "!coveredByGrant(v, grants)", "!grants.includes(v.path)")],
     ["studio:one-grant-judge", (f) => edit(f, "server/wave_planner.mjs", "coveredByGrant(v, r.item.sharedGrants", "r.item.sharedGrants?.includes(v.path) || (v, r.item.sharedGrants")],
@@ -1424,6 +1484,26 @@ describe("permanent guard suite", () => {
     ["studio:github-size-limit", (f) => edit(f, "web/file_check_card.js", " && (!f.big || seen.get(f.path).big === true)", "")],
     ["methods:only-new-findings-count", (f) => edit(f, "server/studio.mjs", "ctx.integration.baseCommit}:${file}", "HEAD:${file}")],
     ["methods:only-new-findings-count", (f) => edit(f, "server/stuck_loop.mjs", "...(entry?.contractFiles?.length ? [STUCK_ALLOW] : [])", "STUCK_ALLOW")],
+    ["methods:unread-is-open", (f) => edit(f, "server/method_checks.mjs", "...dropped, ...unread, ", "...dropped, ")],
+    ["methods:unread-is-open", (f) => edit(f, "server/method_checks.mjs", "if (isScript(rel)) failed?.(); return null; }\n}", "return null; }\n}")],
+    ["methods:unread-is-open", (f) => edit(f, "server/studio.mjs", "for (const x of cmp.errors || []) files.add(x.relPath);", "")],
+    ["methods:unread-is-open", (f) => edit(f, "server/studio.mjs", "{ ...h, tier: \"flag\", outside: true }", "h")],
+    ["methods:unread-is-open", (f) => edit(f, "server/production_gate.mjs", "if (h.outside && old && !old.outside) continue;", "")],
+    ["methods:left-check-survives", (f) => edit(f, "server/studio.mjs", "spent: { ...owesLeftCheck(ctx, status), quotaParked", "spent: { quotaParked")],
+    ["methods:left-check-survives", (f) => edit(f, "server/studio.mjs", "...(ctx ? owesLeftCheck(ctx, \"stopped\") : {})", "")],
+    ["methods:left-check-survives", (f) => edit(f, "server/studio.mjs", "try { retryLeftChecks(p.id); } catch", "try { } catch")],
+    ["methods:left-check-survives", (f) => edit(f, "server/production_gate.mjs", "code: \"left_unchecked\"", "code: \"x\"")],
+    ["methods:expired-resume-waits", (f) => edit(f, "server/v2_routes.mjs", "catch (e) { await e?.pending; throw e; }", "catch (e) { throw e; }")],
+    ["methods:expired-resume-waits", (f) => edit(f, "server/studio.mjs", "so it was stopped.\", { pending });", "so it was stopped.\");")],
+    ["methods:asset-debt-ends-by-budget", (f) => edit(f, "server/production_gate.mjs", "(isAssetDebt(d) || !clean.has(low(d.file)))", "!clean.has(low(d.file))")],
+    ["methods:asset-debt-ends-by-budget", (f) => edit(f, "server/production_gate.mjs", "    settleAssets(projectId, rev); // MTH-13: a debt about this very budget ends here when its files fit now\n", "")],
+    ["methods:asset-debt-ends-by-budget", (f) => edit(f, "server/studio.mjs", "files: added.filter(isAssetFile), line: null", "line: null")],
+    ["methods:limit-has-no-measure", (f) => edit(f, "server/production_gate.mjs", "if (!out.has(key)) out.set(key, null);", "")],
+    ["methods:one-admission", (f) => edit(f, "server/production_gate.mjs", "arr(paths).every(", "arr(paths).some(")],
+    ["methods:only-new-findings-count", (f) => edit(f, "server/method_checks.mjs", "&& !onlyDrawn(rule)) return false;", "&& false) return false;")],
+    ["studio:github-size-limit", (f) => edit(f, "server/studio.mjs", "\"Studio: saved before the method was changed\", { refuseLarge: true }", "\"Studio: saved before the method was changed\"")],
+    ["studio:github-size-limit", (f) => edit(f, "server/git_worktrees.mjs", "if (heavy.length) {", "if (false) {")],
+    ["studio:github-size-limit", (f) => edit(f, "server/uncommitted_files.mjs", "((await set(\"clean\")) || (await set(\"process\")))", "true")],
     ["studio:full-reports", (f) => edit(f, "server/studio_reports.mjs", "if (!rootIs(true)) return null;", "")],
     ["studio:full-reports", (f) => edit(f, "server/studio.mjs", "x.meta?.jobId === task.jobId && x.meta?.workerId === task.workerId", "x.meta?.workerId === task.workerId")],
     ["studio:full-reports", (f) => edit(f, "server/studio_reports.mjs", "[Truncated at ${n}/${s.length} chars]", "[...]")],

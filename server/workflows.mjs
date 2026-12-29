@@ -364,6 +364,18 @@ function sanitizeValues(values) {
   return out;
 }
 
+/** A step cannot choose its own model, so a new save says so instead of dropping the choice without a word. */
+function refuseStepModels(steps) {
+  const at = steps.findIndex((s) => s.model);
+  if (at >= 0) throw fail(`steps[${at}].model is not supported: a workflow step cannot choose its model. Remove "${steps[at].model}" and save again.`);
+}
+
+/** "model not applied (step 1: x)" for a workflow saved with step models before v1.1.7, or "". */
+export function modelNote(steps) {
+  const list = (steps || []).map((s, i) => (s?.model ? `step ${i + 1}: ${s.model}` : "")).filter(Boolean);
+  return list.length ? `model not applied (${list.join(", ")})` : "";
+}
+
 export class WorkflowStore {
   /** new WorkflowStore({ dataDir, clock }) or new WorkflowStore(dataDir) */
   constructor(opts = {}) {
@@ -409,6 +421,7 @@ export class WorkflowStore {
       delete input.createdAt; delete input.lastRunAt; delete input.lastRunId; delete input.lastStatus;
     }
     const wf = normalizeWorkflow(input, { now });
+    refuseStepModels(wf.steps);
     wf.createdAt = now;
     this.workflows.push(wf);
     this.#saveWorkflows();
@@ -423,6 +436,7 @@ export class WorkflowStore {
     if (isObj(patch.schedule)) merged.schedule = { ...cur.schedule, ...patch.schedule };
     Object.assign(merged, { id: cur.id, createdAt: cur.createdAt, lastRunAt: cur.lastRunAt, lastRunId: cur.lastRunId, lastStatus: cur.lastStatus });
     const next = normalizeWorkflow(merged, { now: this.clock() });
+    if (patch.steps !== undefined) refuseStepModels(next.steps); // an old workflow can still be renamed or rescheduled
     this.workflows[this.workflows.indexOf(cur)] = next;
     this.#saveWorkflows();
     return clone(next);
@@ -541,6 +555,7 @@ export class WorkflowStore {
 // v2.4 Wave C1: real execution + scheduling through the EXISTING engines (orchestrator submitMessage + scheduler.mjs)
 // ---------------------------------------------------------------------------------------------------------------------
 
+const NO_UTC = 'UTC times are not supported: schedules run in this PC\'s local time. Choose "local" and enter the local time.';
 const SCHED_HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 /**
@@ -553,6 +568,7 @@ export function toSchedulerSchedule(raw) {
   if (!isObj(raw)) throw fail("schedule must be an object");
   const kind = raw.kind ?? "manual";
   if (kind === "manual" || kind === "off") return null;
+  if (kind !== "interval" && raw.timezone === "UTC") throw fail(NO_UTC); // never run at another hour than the user chose
   if (kind === "cron") {
     const cron = typeof raw.cron === "string" ? raw.cron.trim().replace(/\s+/g, " ") : "";
     if (!cron || cron.length > 120 || cron.split(" ").length !== 5) throw fail("cron needs five fields: minute hour day month weekday");
@@ -567,8 +583,12 @@ export function toSchedulerSchedule(raw) {
     const timeHHMM = String(raw.timeHHMM ?? raw.time ?? "09:00");
     if (!SCHED_HHMM_RE.test(timeHHMM)) throw fail("schedule time must be HH:MM (24h)");
     if (kind === "daily") return { kind, timeHHMM };
-    const day = Number(raw.dayOfWeek ?? (Array.isArray(raw.days) ? raw.days[0] : 1));
-    if (!Number.isInteger(day) || day < 0 || day > 6) throw fail("weekly schedule needs a weekday 0-6");
+    const listed = raw.dayOfWeek === undefined ? (raw.days === undefined ? [1] : Array.isArray(raw.days) ? raw.days : [raw.days]) : [raw.dayOfWeek];
+    // Number(null), Number("") and Number([]) are 0, and 0 is Sunday: only a number or its digit names a day
+    const days = [...new Set(listed.map((d) => (typeof d === "number" || (typeof d === "string" && d.trim()) ? Number(d) : NaN)))].sort((a, b) => a - b);
+    if (!days.length || days.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) throw fail("weekly schedule needs a weekday 0-6");
+    const [day] = days;
+    if (days.length > 1) return { kind: "cron", cron: `${Number(timeHHMM.slice(3))} ${Number(timeHHMM.slice(0, 2))} * * ${days.join(",")}` }; // several days in one task
     return { kind, timeHHMM, dayOfWeek: day };
   }
   throw fail("schedule.kind must be manual, cron, interval, daily or weekly");
@@ -578,7 +598,8 @@ export function toSchedulerSchedule(raw) {
 export function workflowStepMessage(workflow, step, index, total) {
   const name = String(workflow?.name || "Workflow").slice(0, LIMITS.name);
   const title = String(step?.title || `Step ${index + 1}`).slice(0, LIMITS.title);
-  return `Workflow "${name}" — step ${index + 1}/${total}: ${title}\n\n${String(step?.prompt || "")}`;
+  const role = String(step?.role || "").trim();
+  return `Workflow "${name}" — step ${index + 1}/${total}: ${title}\n\n${role ? `Your role for this step: ${role}\n\n` : ""}${String(step?.prompt || "")}`;
 }
 
 /**
@@ -587,7 +608,7 @@ export function workflowStepMessage(workflow, step, index, total) {
  * wait in that thread's FIFO queue — protocol, SAVE locks, permission cards and guards all apply as for typed chat).
  * Returns { ok, run, threadId } or { ok: false, error, run }.
  */
-export async function executeWorkflowRun({ store, workflowId, threadId = null, values = {}, trigger = "manual", runId, createThread, submitMessage, now } = {}) {
+export async function executeWorkflowRun({ store, workflowId, threadId = null, values = {}, trigger = "manual", runId, createThread, submitMessage, note = null, now } = {}) {
   if (!(store instanceof WorkflowStore)) throw fail("executeWorkflowRun needs a WorkflowStore");
   if (typeof submitMessage !== "function" || typeof createThread !== "function") throw fail("workflow runs need the desktop orchestrator", "WORKFLOW_NO_ORCHESTRATOR");
   const begun = store.beginRun(workflowId, { runId, trigger, values, now });
@@ -605,10 +626,14 @@ export async function executeWorkflowRun({ store, workflowId, threadId = null, v
     store.setRunThread(begun.run.id, tid);
   } catch (e) { return finishFailed(e); }
   const steps = begun.steps;
+  const unapplied = modelNote(steps);
+  if (unapplied) { try { await note?.(tid, `Workflow "${wf?.name || "run"}": ${unapplied}. The steps run on the models this chat normally uses.`); } catch { /* a notice only */ } }
+  // autonomous: nobody typed these words, so they never switch a protocol and count as unattended at the production gate
+  const options = { autonomous: true, ...(trigger === "schedule" ? { scheduled: true } : {}) };
   for (let i = 0; i < steps.length; i++) {
     const text = workflowStepMessage(wf, steps[i], i, steps.length);
     try {
-      await submitMessage(tid, { text, prompt: text, meta: { workflowRun: begun.run.id, workflowStep: i + 1 } });
+      await submitMessage(tid, { text, prompt: text, meta: { workflowRun: begun.run.id, workflowStep: i + 1 }, options: { ...options } });
     } catch (e) { return finishFailed(new Error(`step ${i + 1}/${steps.length} not submitted: ${String(e?.message || e)}`)); }
   }
   return { ok: true, run: store.getRun(begun.run.id), threadId: tid };

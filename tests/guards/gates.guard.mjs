@@ -151,6 +151,14 @@ export async function run(ctx) {
     else if (run < 0 || run < at) bad.push(`${TIERS}: runGuardsGate() must run before node --test starts a tier`);
     const reg = src.search(/\bregistrationProblems\s*\(\s*\)/);
     if (reg < 0 || (run >= 0 && reg > run)) bad.push(`${TIERS}: must fail on unregistered / missing test files (registrationProblems()) before running a tier`);
+    const speed = src.search(/\bconst speed = guardSpeedGate\(\);\s*if \(!speed\.ok\) \{/); // v1.1.7: the 2,000 ms budget is timed with nothing else running
+    if (speed < at || (run >= 0 && speed > run)) bad.push(`${TIERS}: guardSpeedGate() must stop a slow guard suite after the gate and before a tier starts`);
+    const slow = src.search(/\bif \(!speed\.ok\) \{/); // it really ends the run: exit is the last thing the block does, and no condition stands before it
+    const stop = slow < 0 ? "" : blockAfter(src, slow);
+    if (!/;\s*process\.exit\(\s*[1-9]\d*\s*\);?\s*\}$/.test(stop) || /\b(?:if|while|for|return|function)\b|=>/.test(stop.replace(/"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/g, ""))) bad.push(`${TIERS}: a slow or failing guard suite must end the tier with process.exit(1)`);
+    const timing = blockAfter(src, src.indexOf(") {", src.search(/export function guardSpeedGate\(/)));
+    const fails = timing.search(/if \(!r\.ok\) return \{ ok: false,/); const fast = timing.search(/if \(r\.ms < budgetMs\) return \{ ok: true,/);
+    if (fails < 0 || fast < fails) bad.push(`${TIERS}: guardSpeedGate() must fail at once when a guard run ends with an error; only a slow run that passed is timed again`);
     if (!/tier\s*===\s*["']browser["']\s*\?\s*1\b/.test(src)) bad.push(`${TIERS}: the browser tier must run with --test-concurrency=1`);
     // v2.4.5 (Astra P2): one shell-free full-suite runner, and real network listeners classified as integration
     if (!/"all"/.test(src) || !/\bnode\s+(?:\.\/)?scripts\/test_tiers\.mjs\s+all\b/.test(String(scripts["test:all"] || ""))) bad.push(`package.json: 'test:all' must run node ${TIERS} all (spawnSync argument arrays, no cmd.exe 8,191-char limit)`);

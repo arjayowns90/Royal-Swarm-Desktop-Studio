@@ -4,7 +4,6 @@
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { startServer } from "../server/index.mjs";
@@ -17,13 +16,13 @@ import {
 import { renderInline, classifyLink, extractLinks, looksLikeLinkTarget, baseName } from "../web/render_utils.js";
 import { normalizeItems, menuHtml, clampToViewport, SEPARATOR } from "../web/context_menu.js";
 import { threadMenu, projectMenu, fileLinkMenu, imageMenu, webLinkMenu, messageMenu, beeMenu, panelMenu, BLOCKED_OPEN_EXTENSIONS, blockedForOpen } from "../web/menu_items.js";
+import { tempDir } from "./temp_dirs.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), "utf8");
 const BS = String.fromCharCode(92); // backslash (Windows paths are built at runtime: the privacy scan forbids literal drive paths)
 const winPath = (drive, ...parts) => [`${drive}:`, ...parts].join(BS);
-const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v122-"));
-after(() => { try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch { /* ignore */ } });
+const tmpRoot = tempDir("hmd-v122-");
 let n = 0;
 const tmp = (name) => { const d = path.join(tmpRoot, `${name}-${++n}`); fs.mkdirSync(d, { recursive: true }); return d; };
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("fake-png-body-0123456789")]);
@@ -308,8 +307,9 @@ describe("3. thread & project context-menu actions (HTTP + persisted)", () => {
     projA = (await req("POST", "/api/projects", { name: "Alpha", path: dirA })).body;
     projB = (await req("POST", "/api/projects", { name: "Beta", path: path.join(root, "b") })).body;
   });
-  after(async () => { await app?.close(); });
-  const reload = () => new StateStore(opts());
+  const reloaded = []; // an open database keeps its folder on Windows
+  after(async () => { await app?.close(); for (const s of reloaded) s.close(); });
+  const reload = () => { const s = new StateStore(opts()); reloaded.push(s); return s; };
 
   test("pin / unread / rename / archive / move project are validated and persisted", async () => {
     const t = (await req("POST", "/api/threads", { projectId: projA.id, title: "First" })).body;

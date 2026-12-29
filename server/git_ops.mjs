@@ -8,6 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execHiddenAsync } from "./subprocess.mjs";
 import { git, repoRoot, headCommit, safeRelPath, isSafeRef, resolveBaseBranch, parseNameStatusZ } from "./checkpoints.mjs";
+import { TOO_LARGE_CODE, heavyStaged } from "./uncommitted_files.mjs";
 
 export const COMMIT_MESSAGE_MAX = 5000;
 export const REMOTE_RE = /^[A-Za-z0-9][\w.-]{0,99}$/;
@@ -147,6 +148,8 @@ export async function commit(projectPath, { message, stageAll = false, paths = n
   }
   const staged = await git(["diff", "--cached", "--quiet"], { cwd: root });
   if (staged.code === 0) throw fail("nothing staged to commit — tick 'Stage all' or stage files first", 409);
+  const heavy = await heavyStaged(root); // HST-34: what Git really holds counts, also when a filter of Git LFS is set up
+  if (heavy.length) throw fail(`Nothing was committed: larger than 100 MB, and GitHub refuses such files: ${heavy.slice(0, 5).map((f) => f.path).join(", ")}${heavy.length > 5 ? ` and ${heavy.length - 5} more` : ""}. Unstage them, then use Git LFS for them or add them to .gitignore.`, 409, { code: TOO_LARGE_CODE });
   const c = await git(["commit", "-m", msg], { cwd: root, disableFsmonitor: false });
   if (!c.ok) throw fail(`git commit failed: ${errText(c, "unknown error")}`, 500);
   const head = await headCommit(root);

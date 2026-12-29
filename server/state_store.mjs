@@ -691,14 +691,14 @@ export function antigravityWorkspaceRest(abs, home = os.homedir()) {
 export function sensitiveFolderReason(folder, opts = {}) {
   return folderReason(folder, opts, 0);
 }
-function folderReason(folder, { dataDir = null, home = os.homedir(), extra = false, env = process.env } = {}, depth = 0) {
+function folderReason(folder, { dataDir = null, home = os.homedir(), extra = false, env = process.env, main = null } = {}, depth = 0) {
   const raw = String(folder ?? "");
   let shape = unsafePathShape(raw, { allowUnc: true });
   if (!shape && raw) shape = unsafePathShape(path.resolve(raw), { allowUnc: true });
   if (shape === "a short (8.3) path name" && depth === 0) {
     // an 8.3 name that resolves to a real long-name folder is judged by that real folder
     const real = realFolderPath(path.resolve(raw));
-    if (real && !/~\d/.test(real)) return folderReason(real, { dataDir, home, extra, env }, depth + 1);
+    if (real && !/~\d/.test(real)) return folderReason(real, { dataDir, home, extra, env, main: main && realFolderPath(main) }, depth + 1);
   }
   if (shape) return shape;
   const abs = path.resolve(raw);
@@ -711,7 +711,8 @@ function folderReason(folder, { dataDir = null, home = os.homedir(), extra = fal
     if (sysRoot && folderInside(abs, sysRoot)) return "a system folder";
   // v1.2.26 audit R3: a main project folder in an Antigravity workspace skips the .gemini rule (only for the part below
   // scratch / playground); .gemini itself, its other sub-folders and every extra folder stay blocked
-  const agRest = !extra ? antigravityWorkspaceRest(abs, home) : null;
+  // v1.1.7: so may a plan file inside that main folder (main = its path, the real one when the real path is checked)
+  const agRest = !extra || (main && folderInside(abs, main)) ? antigravityWorkspaceRest(abs, home) : null;
   const credSegs = agRest ? agRest.map((s) => s.replace(/[. ]+$/, "")) : segs;
   if (credSegs.some((s) => SENSITIVE_FOLDER_SEGMENTS.includes(s))) return "a credential folder";
   if (segs.some((s, i) => s === "appdata" && segs[i + 2] === "microsoft")) return "a Windows credential / key folder";
@@ -727,7 +728,7 @@ function folderReason(folder, { dataDir = null, home = os.homedir(), extra = fal
     const real = realFolderPath(abs);
     if (real && folderKey(real) !== folderKey(abs)) {
       const realDataDir = dataDir ? (realFolderPath(dataDir) || dataDir) : null;
-      return folderReason(real, { dataDir: realDataDir, home, extra, env }, depth + 1);
+      return folderReason(real, { dataDir: realDataDir, home, extra, env, main: main && realFolderPath(main) }, depth + 1);
     }
   }
   return null;
@@ -930,11 +931,9 @@ export function compactWorkerForDisk(w) {
 export const UPDATE_RESUME_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
 const UPDATE_RESUME_PROTOCOLS = ["full_tilt", "normal", "wind_down", "end_now"];
 const clipStr = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
-const plainOptions = (o) => (isPlainObject(o) ? {
-  ...(o.webSearch === true ? { webSearch: true } : {}),
-  ...(o.deepResearch === true ? { deepResearch: true } : {}),
-  ...(o.scheduled === true ? { scheduled: true } : {}),
-} : {});
+/** The saved message options of waiting work: its web access and what kind of run it is. Every other flag is dropped. */
+const RESUMED_FLAGS = Object.freeze(["webSearch", "deepResearch", "scheduled", "planRun", "autonomous"]);
+const plainOptions = (o) => (isPlainObject(o) ? Object.fromEntries(RESUMED_FLAGS.filter((k) => o[k] === true).map((k) => [k, true])) : {});
 const jsonCopy = (v) => { try { return JSON.parse(JSON.stringify(v)); } catch { return {}; } };
 
 /**
@@ -1040,10 +1039,7 @@ export function normalizeQuotaPaused(raw, threads = null) {
     if (typeof tid !== "string" || !tid || tid === "__proto__") continue;
     if (validThreads && !validThreads.has(tid)) continue;
     if (!isPlainObject(entry) || typeof entry.text !== "string" || !entry.text.trim()) continue;
-    const opts = isPlainObject(entry.options) ? {
-      ...(entry.options.webSearch === true ? { webSearch: true } : {}),
-      ...(entry.options.deepResearch === true ? { deepResearch: true } : {}),
-    } : {};
+    const opts = plainOptions(entry.options);
     const taskTypes = Array.isArray(entry.taskTypes)
       ? [...new Set(entry.taskTypes.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim().slice(0, 40)))].slice(0, 12)
       : [];
@@ -3096,6 +3092,7 @@ export class StateStore {
     this.protocolOverride = protocol;
     this.state.protocol = protocol;
     this.state.protocolUpdatedAt = Date.now();
+    if (protocol === "end_now") this.endNowCount = (this.endNowCount || 0) + 1; // sends still being prepared compare it
     this.applyProtocolToPlanRuns(protocol);
     this.emit("protocol", { protocol });
     return protocol;
@@ -3124,6 +3121,7 @@ export class StateStore {
     this.protocolOverride = protocol; // in effect immediately, even if a save below throws
     this.state.protocol = protocol;
     this.state.protocolUpdatedAt = now;
+    if (protocol === "end_now") this.endNowCount = (this.endNowCount || 0) + 1;
     this.applyProtocolToPlanRuns(protocol); // v2.3 WRK-12: persisted by the save below
     this.save();
     if (this.syncOn)
@@ -3424,8 +3422,9 @@ export class StateStore {
    * v1.2.26 audit: a project's plan file must be an existing regular *.md file INSIDE the project folder or one of its
    * extra folders. Before this, any existing file (state.json, a credential file, a system file) could be set as
    * plannedPath and then overwritten wholesale through POST /api/planned/save.
+   * main = the project folder itself: only a file that really lies in it may be in an Antigravity workspace, never one of an extra folder.
    */
-  normalizePlannedPath(raw, roots = []) {
+  normalizePlannedPath(raw, roots = [], { main = null } = {}) {
     if (typeof raw !== "string" || !raw.trim() || /[\r\n\0]/.test(raw))
       throw Object.assign(new Error("plannedPath must be null or an existing .md file path"), { status: 400 });
     const abs = path.resolve(raw.trim());
@@ -3445,7 +3444,9 @@ export class StateStore {
       return rr && folderInside(realMd, rr) && folderKey(realMd) !== folderKey(rr);
     }))
       throw Object.assign(new Error("plannedPath must be inside the project folder or one of its extra folders"), { status: 400 });
-    if (sensitiveFolderReason(path.dirname(abs), { dataDir: this.dataDir, extra: true }))
+    const realMain = main && !sensitiveFolderReason(main, { dataDir: this.dataDir }) ? realFolderPath(main) : null;
+    const inMain = realMain && folderInside(realMd, realMain) ? main : null;
+    if (sensitiveFolderReason(path.dirname(abs), { dataDir: this.dataDir, extra: true, main: inMain }) || (inMain && sensitiveFolderReason(path.dirname(realMd), { dataDir: this.dataDir, extra: true, main: realMain })))
       throw Object.assign(new Error("plannedPath is in a protected folder"), { status: 400 });
     return abs;
   }
@@ -3459,7 +3460,7 @@ export class StateStore {
     const why = sensitiveFolderReason(abs, { dataDir: this.dataDir });
     if (why) throw Object.assign(new Error(`project folder not allowed (${why}): ${abs}`), { status: 400 });
     const extras = extraFolders !== undefined ? this.normalizeExtraFolders(extraFolders, abs) : [];
-    const checkedPlanned = plannedPath === undefined || plannedPath === null || plannedPath === "" ? null : this.normalizePlannedPath(plannedPath, [abs, ...extras]);
+    const checkedPlanned = plannedPath === undefined || plannedPath === null || plannedPath === "" ? null : this.normalizePlannedPath(plannedPath, [abs, ...extras], { main: abs });
     const findPlanned = () => {
       if (checkedPlanned) return checkedPlanned;
       if (fs.existsSync(path.join(abs, "planned.md"))) return path.join(abs, "planned.md");
@@ -3756,7 +3757,7 @@ export class StateStore {
     }
     if ("plannedPath" in body) {
       if (body.plannedPath === null || body.plannedPath === "") patch.plannedPath = null;
-      else patch.plannedPath = this.normalizePlannedPath(body.plannedPath, [p.path, ...(patch.extraFolders || (Array.isArray(p.extraFolders) ? p.extraFolders : []))]);
+      else patch.plannedPath = this.normalizePlannedPath(body.plannedPath, [p.path, ...(patch.extraFolders || (Array.isArray(p.extraFolders) ? p.extraFolders : []))], { main: p.path });
     } else if ("extraFolders" in body && p.plannedPath && !folderInside(p.plannedPath, p.path) && !patch.extraFolders.some((f) => folderInside(p.plannedPath, f))) {
       // the plan file lived in an extra folder that was just removed: forget it (it would no longer be a granted folder)
       patch.plannedPath = null;

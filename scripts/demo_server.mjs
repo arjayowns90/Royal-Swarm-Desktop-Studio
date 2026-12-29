@@ -99,6 +99,9 @@ export async function startDemo({ port = 0, metricsOptions = {}, serverOptions =
   const [mainName, ...otherNames] = N.projects?.length ? N.projects : DEFAULT_DEMO_NAMES.projects;
   // v1.2.26: projects live NEXT TO the data folder (a project inside Royal-Swarm's own dataDir is refused by the store)
   const baseDir = fs.mkdtempSync(path.join(tmpRoot, "hmd-demo-"));
+  // v1.1.7: exactly this folder goes again. A file that is still held open for a moment is tried again, and once more when the process ends.
+  const removeBase = () => { try { fs.rmSync(baseDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* still held open */ } return !fs.existsSync(baseDir); };
+  process.once("exit", removeBase);
   const dataDir = path.join(baseDir, "data");
   fs.mkdirSync(dataDir, { recursive: true });
   const homeDir = path.join(baseDir, "home"); // synthetic, empty unless a caller seeds it
@@ -189,7 +192,7 @@ export async function startDemo({ port = 0, metricsOptions = {}, serverOptions =
   app.scheduler.create({ title: "Daily Repo Digest", prompt: "Summarize yesterday's commits, open diffs, and next priorities every morning.", schedule: { kind: "daily", timeHHMM: "09:00" }, projectId: atlas.id, permissionMode: "readonly" });
   app.scheduler.create({ title: "Nightly Test Sweep", prompt: "Run the project test suite and flag regressions every night.", schedule: { kind: "daily", timeHHMM: "23:00" }, target: "/a", projectId: atlas.id, permissionMode: "review" });
 
-  const close = async () => { await app.close(); try { fs.rmSync(baseDir, { recursive: true, force: true }); } catch { /* best effort */ } };
+  const close = async () => { try { await app.close(); } finally { for (let i = 0; i < 20 && !removeBase(); i++) await new Promise((r) => setTimeout(r, 100)); } };
   return { app, url: app.url, dataDir, homeDir, projectDir: atlasPath, projectId: atlas.id, threadId: t1.id, close };
 }
 

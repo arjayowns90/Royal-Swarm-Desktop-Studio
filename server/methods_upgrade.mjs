@@ -19,7 +19,7 @@ import { snapshotTree } from "./checkpoints.mjs";
 import { canonicalJson, createMethodStore } from "./db_store.mjs";
 import { validateVerifierCommand } from "./hill_verify.mjs";
 import { pickProofScene } from "./godot_capture.mjs";
-import { RASTER, TEST_FILE_RE, auditObligations, findConsumers, inspectImageFile, isAssetFile, runDetectors } from "./method_checks.mjs";
+import { DRAW_CALLS, RASTER, TEST_FILE_RE, auditObligations, findConsumers, inspectImageFile, isAssetFile, runDetectors } from "./method_checks.mjs";
 import {
   BASELINE_FILE,
   EXPORT_DIR,
@@ -339,10 +339,10 @@ function buildProposedContract({ detected, sourceFiles, assetFiles, projectDir, 
 
   if (detected.kind === "game") {
     const primitiveLiterals = detected.engine === "godot"
-      ? ["draw_rect", "draw_circle", "draw_polygon", "draw_colored_polygon"]
+      ? [...DRAW_CALLS.godot]
       : detected.engine === "unity"
-        ? ["CreatePrimitive", "DrawWireCube", "Debug.DrawLine"]
-        : ["DrawDebugBox", "DrawDebugSphere", "draw_rect"];
+        ? [...DRAW_CALLS.unity]
+        : [...DRAW_CALLS.other];
     const proofCapture = detected.engine === "godot" && (!detected.engineRoot || nameable(detected.engineRoot))
       ? { adapter: "godot", fps: 12, frames: 24, ...(detected.engineRoot ? { project: detected.engineRoot } : {}), ...(proofScene?.fill ? { scene: proofScene.fill } : {}) }
       : undefined;

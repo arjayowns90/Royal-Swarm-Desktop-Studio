@@ -16,7 +16,7 @@ import { createPreviewManager, detectPreviewCommand } from "./worktree_preview.m
 export const LIVE_MAX_STEPS = 6;
 const STATIC_FOLDERS = ["", "public", "web", "dist", "site"];
 const START = Object.freeze({ name: "Start page", open: "/", click: null });
-const oneLine = (s, max = 200) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
+const oneLine = (s, max = 200) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "")}…` : t; };
 const READ_ONLY = "This is strictly read-only: change nothing, start nothing.";
 /** The driver is Astra when it sits in this council, else the first seat that can. */
 export const driverOf = (seats) => seats.find((s) => s.provider === "codex") || seats[0] || null;

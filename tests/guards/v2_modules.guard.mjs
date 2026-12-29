@@ -1,7 +1,8 @@
-// Mechanism: Data & Isolation — v2 module hardening (docs/DESIGN_RULES.md V2M-01..V2M-07): peer sync never truncates or
+// Mechanism: Data & Isolation — v2 module hardening (docs/DESIGN_RULES.md V2M-01..V2M-08): peer sync never truncates or
 // wipes a snapshot, plugin upgrades are transactional, the plugin sandbox never leaks listeners, CLI updates are verified
 // honestly under one lock, remote approvals surface failures with bounded tickets, account usage stays honest, and chat
-// import picks one canonical transcript, parses one-line JSONL, streams the extra importers and reports failed saves.
+// import picks one canonical transcript, parses one-line JSONL, streams the extra importers and reports failed saves; a rescan never
+// loads a chat that only mentions the id.
 import { blockAfter, matchParen, stripJsComments, verdict } from "./_scan.mjs";
 
 export const guardMeta = {
@@ -15,6 +16,7 @@ export const guardMeta = {
     "v2_modules:remote-approvals-bounded",
     "v2_modules:account-usage-honest",
     "v2_modules:chat-import-deterministic-bounded",
+    "v2_modules:chat-rescan-exact",
   ],
 };
 
@@ -175,6 +177,19 @@ export async function run(ctx) {
     const auto = fnBody(ci, /export async function autoImportChats\(/);
     if (!/result\.saveError =/.test(auto) || /store\.save\(\); \} catch \{ result\.failed\+\+; \}/.test(auto)) p.push(`${F}: autoImportChats() must surface a failed final save instead of reporting imported: N`);
     out.push(verdict("v2_modules:chat-import-deterministic-bounded", p));
+  }
+
+  // V2M-08 (v1.1.7): a rescan loads the log with this id, never one that only mentions it
+  {
+    const F = "server/chat_import.mjs";
+    const ci = src(F);
+    const load = fnBody(ci, /export async function loadChat\(/);
+    const p = [];
+    if (!/if \(nameHoldsId\(c\)\) continue;/.test(load)) p.push(`${F}: loadChat() must skip a log whose name already carries another chat id`);
+    if (!/if \(own === id\) cands\.push\(c\);/.test(load) || /\.includes\(id\)/.test(load)) p.push(`${F}: loadChat() must compare the log's own id exactly, never search its text`);
+    if (!/if \(cands\.length !== 1\) cands = \[\];/.test(load)) p.push(`${F}: loadChat() must refuse when several logs claim the id`);
+    if (!/NAME_UUID_RE\.test\(/.test(fnBody(ci, /function nameHoldsId\(/))) p.push(`${F}: nameHoldsId() must know the uuid in a Codex log name`);
+    out.push(verdict("v2_modules:chat-rescan-exact", p));
   }
   return out;
 }

@@ -32,6 +32,51 @@ export function clampPopoverRoom(el, { zoomOf = () => 1 } = {}) {
   return room;
 }
 
+// ==== Choice panel — the question above the chat box never takes the whole chat (v1.1.7) ====
+/** The panel may take this much even where three fifths would be less, as long as the chat keeps its own part. */
+export const MIN_CHOICE_PX = 150;
+/** This much chat always stays in view. */
+export const MIN_CHAT_PX = 96;
+/** The height of the panel's first line. Only a pane too small for the chat and this line together gives the chat less. */
+const HEAD_PX = 48;
+/**
+ * Pure: the most the panel may take of `room` (CSS px that the chat and the panel share): three fifths, or MIN_CHOICE_PX when that is more,
+ * and never so much that less than MIN_CHAT_PX of chat are left. A pane that has no size yet gives MIN_CHOICE_PX.
+ */
+export function choiceCap(room) {
+  const r = Number(room);
+  if (!Number.isFinite(r) || r <= 0) return MIN_CHOICE_PX;
+  return Math.floor(Math.max(HEAD_PX, Math.min(Math.max(MIN_CHOICE_PX, r * 0.6), r - MIN_CHAT_PX)));
+}
+/** Measure one dock and set `--choice-max` on it. offsetHeight does not change with the CSS zoom, so no factor is needed. */
+export function clampChoiceDock(dockEl) {
+  const pane = dockEl?.closest?.(".chatpane, #view-chat");
+  if (!pane || dockEl.hidden) return null;
+  let others = 0;
+  for (let el = dockEl; el !== pane; el = el.parentElement)
+    for (const x of el.parentElement.children)
+      if (x !== el && !x.matches(".chat-scroll, .cp-list") && !["absolute", "fixed"].includes(getComputedStyle(x).position)) others += x.offsetHeight;
+  const cap = `${choiceCap(pane.clientHeight - others)}px`;
+  if (dockEl.style.getPropertyValue("--choice-max") !== cap) dockEl.style.setProperty("--choice-max", cap);
+  return cap;
+}
+/** Measure again when the pane or anything beside the dock (the chat box grows with its text) changes its size. */
+export function watchChoiceDock(dockEl) {
+  const pane = dockEl?.closest?.(".chatpane, #view-chat");
+  if (!pane || typeof ResizeObserver !== "function") return;
+  const ro = new ResizeObserver(() => clampChoiceDock(dockEl));
+  ro.observe(pane);
+  for (const x of dockEl.parentElement.children) if (x !== dockEl) ro.observe(x);
+}
+/** Scroll only the list of answers, never the page: the keyboard can reach an answer that is out of sight. */
+export function showOption(opt) {
+  const box = opt?.closest?.(".choice-opts");
+  if (!box) return;
+  const top = opt.offsetTop - box.offsetTop;
+  if (top < box.scrollTop) box.scrollTop = top - 3;
+  else if (top + opt.offsetHeight > box.scrollTop + box.clientHeight) box.scrollTop = top + opt.offsetHeight - box.clientHeight + 3;
+}
+
 /** Re-clamp whenever one of the popovers opens (its `hidden` flips) or the window resizes. */
 export function watchPopoverRoom(doc = document, { selectors = ROOM_POPOVERS, zoomOf = () => 1 } = {}) {
   const els = selectors.map((s) => doc.querySelector(s)).filter(Boolean);

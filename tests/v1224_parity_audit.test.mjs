@@ -11,7 +11,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -19,17 +18,18 @@ import { StateStore } from "../server/state_store.mjs";
 import { Orchestrator, buildQueenContext } from "../server/orchestrator.mjs";
 import { extensionsSummary } from "../server/extensions.mjs";
 import { startServer } from "../server/index.mjs";
+import { tempDir } from "./temp_dirs.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
 
 function tmpDir(prefix = "hmd-audit-") {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return tempDir(prefix);
 }
 
 // Project/extra folders outside AppData (since cleanPermissionPath blocks AppData on Windows).
 function tmpWorkspaceDir(prefix = "hmd-audit-ws-") {
-  return fs.mkdtempSync(path.join(ROOT, prefix));
+  return tempDir(prefix, ROOT);
 }
 
 function makeRouterState(store, { workerPct = 10 } = {}) {

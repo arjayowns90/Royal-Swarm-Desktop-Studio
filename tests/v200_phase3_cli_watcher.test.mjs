@@ -1,16 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   WATCHED_CLIS, parseSemverLoose, compareSemver, parseHelpCapabilities, diffCliCapabilities, createCliWatcher,
   CLI_WATCHER_STATE_FILE, PROBE_TIMEOUT_MS,
 } from "../server/cli_watcher.mjs";
+import { tempDir } from "./temp_dirs.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "hmd-cliwatch-"));
+const tmpDir = () => tempDir("hmd-cliwatch-");
 
 const HELP_V1 = `Usage: claude [options]
   -p, --print              print response

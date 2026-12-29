@@ -42,7 +42,7 @@ const REPORT_FLOOR_CHARS = 600;
 const sha256 = (s) => crypto.createHash("sha256").update(String(s), "utf8").digest("hex");
 const bytes = (s) => Buffer.byteLength(String(s), "utf8");
 const kb = (n) => `${Math.ceil(n / 1000)} KB`;
-const oneLine = (s, max = 300) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
+const oneLine = (s, max = 300) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "")}…` : t; };
 
 /** Benchmark weight of a seat ({ id, provider, model }) or of an id. */
 export function seatWeight(seat, weights = DEFAULT_COUNCIL_WEIGHTS) {

@@ -60,6 +60,18 @@ export function normalizeUpdateSettings(patch = {}, cur = DEFAULT_UPDATE_SETTING
   return out;
 }
 
+const VERSION_NUMBER = "(?:0|[1-9]\\d{0,8})";
+const PRE_RELEASE_PART = "(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)";
+const RELEASE_VERSION_RE = new RegExp(`^[vV]?(${VERSION_NUMBER}\\.${VERSION_NUMBER}\\.${VERSION_NUMBER}(?:-${PRE_RELEASE_PART}(?:\\.${PRE_RELEASE_PART})*)?)$`);
+/**
+ * The ONE answer to "is this a version Royal-Swarm releases?": MAJOR.MINOR.PATCH with an optional pre-release (SemVer 2), with or without a
+ * leading v. -> "1.2.3" | null. The update check and the installer both ask here, so nothing is announced that cannot be installed.
+ */
+export function releaseVersion(tag) {
+  const s = typeof tag === "string" ? tag.trim() : "";
+  return s.length <= 64 ? RELEASE_VERSION_RE.exec(s)?.[1] || null : null;
+}
+
 /** -1 / 0 / 1 for dotted versions ("v1.2.10" > "1.2.9"); pre-release tags sort before the release (SemVer 2 rules). */
 export function compareVersions(a, b) {
   // v1.2.26 audit R2: split("-", 2) DROPPED everything after a second "-" ("rc-2" == "rc-1"), pre-releases were
@@ -213,7 +225,8 @@ export function createUpdateChecker({ currentVersion, getSettings = () => DEFAUL
         const j = await res.json();
         const tag = String(j?.tag_name || j?.name || "").trim();
         if (!tag) throw new Error("release has no version tag");
-        const latest = tag.replace(/^v/i, "");
+        const latest = releaseVersion(tag);
+        if (!latest) throw new Error("the newest release has no valid version number");
         const url = safeReleaseUrl(j.html_url, b.repo) || new URL(`/${b.repo}/releases/latest`, GITHUB_WEB).toString();
         const asset = pickSetupAsset(j.assets, b.repo);
         if (asset && !asset.sha256 && (asset.sha256Url || asset.sigUrl)) {

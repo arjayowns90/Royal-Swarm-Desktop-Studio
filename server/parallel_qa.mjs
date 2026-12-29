@@ -16,7 +16,7 @@ const HEAD_ROOM_BYTES = 700; // the lines every part starts with
 const EMPTY_TREE = Object.freeze({ 40: "4b825dc642cb6eb9a060e54bf8d69288fbee4904", 64: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321" });
 const BASE_REFS = Object.freeze(["origin/HEAD", "main", "master", "origin/main", "origin/master"]);
 const bytes = (s) => Buffer.byteLength(String(s ?? ""), "utf8");
-const oneLine = (s, max = 300) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
+const oneLine = (s, max = 300) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "")}…` : t; };
 const refuse = (message, status = 409) => Object.assign(new Error(message), { status });
 export const isCommit = (h) => typeof h === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(h);
 

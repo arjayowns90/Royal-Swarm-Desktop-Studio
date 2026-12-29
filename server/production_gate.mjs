@@ -9,10 +9,14 @@
 // Data flow: request -> admit -> yes or a reason. Proof: facts -> recordVerdict -> the user approves -> the gate opens.
 // Partners: studio.mjs, orchestrator.mjs, v2_routes.mjs (clicks), db_store.mjs (tables), method_checks.mjs, git_worktrees.mjs.
 // Rules: MTH-02, MTH-03, MTH-04, MTH-05, MTH-06, MTH-07, MTH-08.
+import fs from "node:fs";
+import path from "node:path";
 import { decodePng, luminance, meanAndDeviation, sha256 } from "./image_metrics.mjs";
-import { LIMIT_KEY, allowsDrawn, auditObligations, drawnScope, isAssetFile, limitHit, runDetectors } from "./method_checks.mjs";
-import { EXPIRY_EVENTS, EXPORT_FILES, PREDICATES, PROOF_LIMITS, VERDICTS, canonicalContract, checkExportDrift, hashContract, hashInputs, matchesAny, matchesGlob, productionFilesOf, renderRoleCard, serializeContract, serverWrittenFiles, validateContract, validateGlob, writeExports } from "./methods.mjs";
+import { LIMIT_KEY, MAX_DRAWN_FILES, TEXT_DETECTORS, allowsDrawn, auditObligations, describeHits, drawnScope, drawnUnderMth05, isAssetFile, limitHit, runDetectors, waiverFor } from "./method_checks.mjs";
+import { EXPIRY_EVENTS, EXPORT_DIR, EXPORT_FILES, PREDICATES, PROOF_LIMITS, VERDICTS, canonicalContract, checkExportDrift, hashContract, hashInputs, matchesAny, matchesGlob, productionFilesOf, renderRoleCard, serializeContract, serverWrittenFiles, validateContract, validateGlob, writeExports } from "./methods.mjs";
 import { arr, isObj } from "./shared_utils.mjs";
+
+const HUD_FOLDER_RE = /^(?:ui|gui|huds?|interface)$/i;
 
 // ==== Limits and small helpers ====
 export const MAX_FOCUSED_FIXES = 2;
@@ -239,6 +243,42 @@ export function createProductionGate({ store, now = Date.now }) {
     }
     return made;
   }
+  /**
+   * v1.1.7, the user's click for whole HUD folders: the same exception, but the server alone writes down which rules it answers (the ones about
+   * shapes and labels drawn in code). Without such a rule there is nothing to allow. The contract itself stays as it is.
+   */
+  function allowHudFolders({ projectId, paths, revision = null, reason = null, userInitiated = false }) {
+    if (userInitiated !== true) throw fail("Only the user can allow this for a folder.", 403);
+    const rev = contractRev(projectId);
+    if (revision != null && rev?.revision !== revision) throw fail("The contract changed since you looked at it. Check it again.", 409, { code: "ERR_REVISION_MISMATCH" });
+    const rules = hudRules(projectId);
+    if (!rules.length) throw fail("The production contract has no rule about shapes or labels drawn in code, so there is nothing to allow for these folders.", 409, { code: "no_drawn_rule" });
+    return issueGrant({ projectId, ruleId: "MTH-05", predicateId: "registered_vector_or_hud", scope: { paths }, evidence: { rules }, reason, userInitiated });
+  }
+  const hudRules = (projectId) => { const rev = contractRev(projectId); return rev?.status === "approved" ? arr(rev.contract.rules).filter(drawnUnderMth05).map((r) => r.id) : []; };
+  /**
+   * v1.1.7: the HUD folders worth one button: at least two files in the same ui / hud / gui / interface folder were refused for shapes or
+   * labels drawn in code, and no exception answers them yet. refused: what a finished job could not deliver, [{ ruleId, file }]. A lone HUD file
+   * outside such a folder never gets a folder here; it stays with "Allow These Exact Files". -> [{ path: "game/scripts/ui/**", files: 2 }]
+   */
+  function hudFolders(projectId, refused = []) {
+    const rules = hudRules(projectId);
+    if (!rules.length) return [];
+    const { contract } = contractRev(projectId);
+    const grants = evaluateGrants(projectId);
+    const answered = (h) => waiverFor({ contract, rule: contract.rules.find((r) => r.id === h.ruleId), file: h.file, grants });
+    const folders = new Map();
+    for (const h of [...(debtRows(projectId)?.rows || []).map(({ row }) => row), ...arr(refused)]) {
+      if (h.key === LIMIT_KEY || !h.file || !rules.includes(h.ruleId) || answered(h)) continue;
+      const parts = String(h.file).replace(/\\/g, "/").split("/");
+      const at = parts.slice(0, -1).findIndex((x) => HUD_FOLDER_RE.test(x));
+      if (at < 0) continue;
+      const glob = `${parts.slice(0, at + 1).join("/")}/**`;
+      if (!validateGlob(glob).ok) continue;
+      folders.set(glob, (folders.get(glob) || new Set()).add(h.file.toLowerCase()));
+    }
+    return [...folders].filter(([, files]) => files.size > 1).map(([p, files]) => ({ path: p, files: files.size })).sort((a, b) => b.files - a.files).slice(0, 3);
+  }
   /** Take a grant back. A gate that was only open because of it closes at once. */
   function revokeGrant(grantId, { userInitiated = false } = {}) {
     const g = need().getGrant(grantId);
@@ -386,6 +426,7 @@ export function createProductionGate({ store, now = Date.now }) {
       if (n < spent) throw fail(`This proof already used ${spent} ${what}, so the limit cannot be lower.`);
     }
     saveDetails(projectId, pillarId, rev, { proofBudget: { maxLaunches, maxNewAssets, revision: rev.revision, at: now() } });
+    settleAssets(projectId, rev); // MTH-13: a debt about this very budget ends here when its files fit now
     return budgetOf(p, gateRow(projectId, pillarId, rev));
   }
   /** Take one launch of a pillar's proof budget before the bee starts. -> { ok, refund() } | { ok: false, reason } */
@@ -431,6 +472,10 @@ export function createProductionGate({ store, now = Date.now }) {
 
   // ==== Admission — the one question every automated start asks (MTH-04) ====
   const readOnlyItem = (x) => x?.readOnly === true || (READ_TYPES.has(x?.taskType) && x?.readOnly !== false) || x?.role === "scout";
+  /** MTH-11: is there an ended job whose leftover files nobody has checked yet? What cannot be read counts as yes. */
+  function leftUnchecked(projectId) {
+    try { return arr(store?.studioStore?.jobsWithUncheckedFiles?.(projectId)).length > 0; } catch { return true; }
+  }
   /** Do these folders lie completely inside a user's path exception for unproven work? */
   function coveredByUser(projectId, paths) {
     const list = arr(paths).map((p) => String(p || "").replace(/\\/g, "/").replace(/\/\*\*?$/, "").replace(/\/+$/, "")).filter(Boolean);
@@ -443,20 +488,26 @@ export function createProductionGate({ store, now = Date.now }) {
   /**
    * May this automated work start? The single decision for Studio jobs, Start Work, /batch, saved workflows, the Queen's bees,
    * Honey Climb and Ever-Buzz.
-   *  request: { projectId, kind, manual, items: [{ taskType, readOnly, role, owns, paths }], paths, proof: { pillarId }, discovery, method }
-   *  -> { ok: true, mode: "legacy" | "manual" | "open" | "read_only" | "proof" | "exception", ... }
+   *  request: { projectId, kind, manual, items: [{ taskType, readOnly, role, owns, paths }], paths, proof: { pillarId }, repair, discovery, method }
+   *  -> { ok: true, mode: "legacy" | "manual" | "open" | "read_only" | "proof" | "exception" | "repair", ... }
+   * repair (v1.1.7): the wish to settle open findings. It only helps when every closed part is proven and nothing but findings closes it, and
+   * then only for exactly the files of those findings (files), and paths must name them. A list = the files the server gave this job: one whose
+   * findings are settled meanwhile is not among them any more.
    *   | { ok: false, code, reason, pillars }
    */
   function admit(request = {}) {
-    const { projectId = null, kind = "work", manual = false, items = null, paths = null, proof = null, discovery = false } = request;
+    const { projectId = null, kind = "work", manual = false, items = null, paths = null, proof = null, repair = null, discovery = false } = request;
     let rev = null;
     try { if (!projectId || !db()?.hasContract(projectId)) return { ok: true, legacy: true, mode: "legacy" }; rev = contractRev(projectId); } catch (e) { return { ok: false, code: "gate_unreadable", reason: `The production contract could not be read (${oneLine(e?.message || e, 120)}), so nothing automatic starts.`, pillars: [] }; }
     if (manual === true) return { ok: true, legacy: false, mode: "manual" };
     if (!rev)
       return { ok: false, code: "contract_not_approved", reason: "This project has a production contract, but no revision of it is in force. Approve one first.", pillars: [] };
     const s = status(projectId);
+    const reads = discovery === true || (arr(items).length > 0 && items.every(readOnlyItem));
+    // MTH-11: what an ended job left in the folder is not known yet, so nobody writes on top of it
+    if (!reads && leftUnchecked(projectId)) return { ok: false, legacy: false, code: "left_unchecked", reason: "The files that an ended Studio job left in the project folder are still being checked against the production contract. Try again in a moment.", kind, revision: s.revision, pillars: [] };
     if (s.open) return { ok: true, legacy: false, mode: "open", revision: s.revision };
-    if (discovery === true || (arr(items).length && items.every(readOnlyItem)))
+    if (reads)
       return { ok: true, legacy: false, mode: "read_only", revision: s.revision };
     const closed = s.pillars.filter((p) => !p.open);
     const names = closed.slice(0, 4).map((p) => `"${oneLine(p.title, 60)}"`).join(", ");
@@ -479,11 +530,66 @@ export function createProductionGate({ store, now = Date.now }) {
     const g = coveredByUser(projectId, paths || arr(items).flatMap((x) => (arr(x?.paths).length ? x.paths : arr(x?.owns).length ? x.owns : [""])));
     if (g)
       return { ok: true, legacy: false, mode: "exception", grantId: g.id, ceiling: g.ceiling, revision: s.revision };
+    const debts = [...new Map(closed.flatMap((p) => p.debt).map((d) => [d.key, d])).values()].sort((a, b) => (a.tier === "block" ? 0 : 1) - (b.tier === "block" ? 0 : 1));
+    const found = debts.length ? `Open findings: ${describeHits(debts, 4)}. ` : "";
+    if (closed.every((p) => p.state === "open_proven")) { // the proof counts: only findings hold it back
+      const files = repairFilesOf(s);
+      const mine = Array.isArray(repair) ? new Set(repair.map((f) => String(f).toLowerCase())) : null;
+      const may = new Set(repairFilesOf(s, Infinity).map((f) => f.toLowerCase()).filter((f) => !mine || mine.has(f))); // still open, and given to this job
+      if (repair && files.length && arr(paths).length > 0 && arr(paths).every((p) => may.has(String(p).toLowerCase()))) return { ok: true, legacy: false, mode: "repair", files, revision: s.revision };
+      return no("gate_locked", `The proof of ${names} counts, but the gate is closed. ${found}Until that is settled only research, the proof job itself and a repair of ${files.length ? "exactly these files" : "nothing else"} may run.`);
+    }
     if (closed.every((p) => p.awaitingApproval)) return no("gate_locked", `The proof of ${names} passed and waits for your approval. Until then only research and the proof job itself may run.`);
-    return no("gate_locked", `Not proven yet: ${names}. Until then only research and the proof job itself may run.`);
+    return no("gate_locked", `Not proven yet: ${names}. ${found}Until then only research and the proof job itself may run.`);
   }
 
+  /** The files of the findings that alone hold back proven parts, clear ones first, never more than a job can be told by name (max). [] = something else closes the gate. */
+  function repairFilesOf(s, max = MAX_DRAWN_FILES) {
+    const closed = arr(s?.pillars).filter((p) => !p.open);
+    if (!closed.length || !s.approved || !s.resolved || s.stale || closed.some((p) => p.state !== "open_proven")) return [];
+    const debts = closed.flatMap((p) => p.debt);
+    const files = [...debts.filter((d) => d.tier === "block"), ...debts.filter((d) => d.tier !== "block")].flatMap(filesOf);
+    return [...new Map(files.filter((f) => f && !matchesGlob(f, EXPORT_DIR)).map((f) => [f.toLowerCase(), f])).values()].slice(0, max);
+  }
+  const repairFiles = (projectId, max) => repairFilesOf(status(projectId), max);
+
   // ==== Debts and deliveries — findings stay until the file is settled (MTH-05) ====
+  /** The files a debt is about. */
+  const filesOf = (d) => (d.key === LIMIT_KEY ? restOf(d) : arr(d.files).length ? d.files : [d.file]);
+  /** MTH-13: too many new asset files is about the proof budget. No detector knows it, so no look at a file ever settles it. */
+  const isAssetDebt = (d) => /^MTH-04\|.*\|assets$/.test(String(d?.key));
+  /** Only "there is no such file" means deleted. A file that is locked or forbidden (EACCES, EPERM, EBUSY) is still there. */
+  const isGone = (abs) => { try { fs.statSync(abs); return false; } catch (e) { return e?.code === "ENOENT" || e?.code === "ENOTDIR"; } };
+  /**
+   * MTH-13: count the files of that debt again. It ends when those that are still there fit the budget, and then they count as used. A row from
+   * before v1.1.7 names no list: it ends when its file is gone, or when the user raised the budget after it was made.
+   */
+  function settleAssets(projectId, rev) {
+    const root = projectDir(projectId);
+    if (!root || isGone(root)) return; // an absent folder says nothing about its files
+    for (const p of arr(rev.contract.pillars)) {
+      const gate = gateRow(projectId, p.id, rev); const debt = arr(gate.details?.debt); const row = debt.find(isAssetDebt);
+      if (!row) continue;
+      const left = filesOf(row).filter((f) => f && !isGone(path.join(root, f)));
+      const proof = gate.details?.proof || {}; const all = [...new Set([...arr(proof.newAssets), ...left])]; const budget = budgetOf(p, gate);
+      const over = arr(row.files).length ? left.length > 0 && all.length > budget.maxNewAssets : left.length > 0 && !(budget.raisedByUser && (gate.details?.proofBudget?.at || 0) >= (row.at || 0));
+      if (!over) saveDetails(projectId, p.id, rev, { debt: debt.filter((d) => d !== row), ...(left.length ? { proof: { ...proof, newAssets: all } } : {}) });
+      else if (arr(row.files).length && left.length !== row.files.length) saveDetails(projectId, p.id, rev, { debt: debt.map((d) => (d === row ? { ...row, files: left, file: left[0] } : d)) });
+    }
+  }
+  /** Every open debt with its part, as a repair job keeps it: its own branch may settle a finding that still stands in the project. */
+  const debtRows = (projectId) => { const s = status(projectId); return s ? { revision: s.revision, rows: s.pillars.flatMap((p) => p.debt.map((row) => ({ pillarId: p.id, row }))) } : null; };
+  /** Put these debts back with their old measure, then look at the files in root: what is really fixed there is settled at once. */
+  function reopenDebt(projectId, saved, root) {
+    const rev = contractRev(projectId);
+    if (!rev || rev.status !== "approved") return;
+    if (saved?.revision === rev.revision) for (const p of arr(rev.contract.pillars)) {
+      const cur = arr(gateRow(projectId, p.id, rev).details?.debt); const list = new Map(cur.map((d) => [d.key, d]));
+      for (const { pillarId, row } of arr(saved.rows)) if (pillarId === p.id) list.set(row.key, row.key === LIMIT_KEY && list.has(row.key) ? { ...list.get(row.key), rest: [...new Set([...restOf(list.get(row.key)), ...restOf(row)])] } : list.get(row.key) || row);
+      if (list.size && JSON.stringify([...list.values()]) !== JSON.stringify(cur)) saveDetails(projectId, p.id, rev, { debt: [...list.values()] });
+    }
+    refreshDebt(projectId, root);
+  }
   /**
    * Remember what the detectors found, on the pillar of the rule (or on every pillar). Checked files without a hit are cleared, but never one
    * that a limit kept from being looked at completely (LIMIT_KEY): those stay open, by name, until a later check has seen each of them.
@@ -499,13 +605,15 @@ export function createProductionGate({ store, now = Date.now }) {
       const mine = arr(hits).filter((h) => h.key !== LIMIT_KEY && (!h.pillarId || h.pillarId === p.id));
       const cur = arr(gateRow(projectId, p.id, rev).details?.debt);
       const limit = cur.find((d) => d.key === LIMIT_KEY);
-      const next = new Map(cur.filter((d) => d !== limit && !clean.has(low(d.file))).map((d) => [d.key, d]));
+      const next = new Map(cur.filter((d) => d !== limit && (isAssetDebt(d) || !clean.has(low(d.file)))).map((d) => [d.key, d]));
       const rest = new Map([...(limit ? restOf(limit) : []), ...missed].filter((f) => !clean.has(low(f))).map((f) => [low(f), f]));
       for (const h of mine) {
         // MTH-09: what was old when the debt was made stays the measure for as long as the debt is open. A row without a list is strict.
         const old = cur.find((d) => d.key === h.key);
+        if (h.outside && old && !old.outside) continue; // MTH-10: a finding of a job itself is never made weaker
+        const outside = h.outside === true || (old?.outside === true && !jobId); // a mere second look does not say who made it
         const allowed = old ? old.allowed : arr(h.allowed).length && h.allowed.length <= MAX_ALLOWED ? h.allowed : undefined;
-        next.set(h.key, { key: h.key, ruleId: h.ruleId, tier: h.tier, file: h.file, line: h.line ?? null, detail: h.detail, jobId, at: now(), ...(allowed ? { allowed } : {}) });
+        next.set(h.key, { key: h.key, ruleId: h.ruleId, tier: outside ? "flag" : h.tier, file: h.file, line: h.line ?? null, detail: h.detail, jobId: jobId ?? old?.jobId ?? null, at: now(), ...(allowed ? { allowed } : {}), ...(outside ? { outside } : {}), ...(arr(h.files).length ? { files: [...new Set([...arr(old?.files), ...h.files])] } : {}) });
       }
       const unclear = [...next.values()].filter((d) => d.tier !== "block");
       for (const d of unclear.slice(0, Math.max(0, unclear.length - MAX_DEBT))) { next.delete(d.key); rest.set(low(d.file), d.file); }
@@ -522,6 +630,11 @@ export function createProductionGate({ store, now = Date.now }) {
     for (const p of arr(rev.contract.pillars))
       for (const d of arr(gateRow(projectId, p.id, rev).details?.debt))
         out.set(d.key, arr(d.allowed).length && out.get(d.key) !== null ? d.allowed : null);
+    // MTH-14: a file no limit let anybody look at has no measure. Until it was looked at once, nothing in it counts as old
+    const texts = arr(rev.contract.rules).filter((r) => TEXT_DETECTORS.includes(r.detector?.id));
+    for (const p of arr(rev.contract.pillars))
+      for (const d of arr(gateRow(projectId, p.id, rev).details?.debt).filter((x) => x.key === LIMIT_KEY))
+        for (const f of restOf(d)) for (const r of texts) { const key = `${r.id}|${String(f).replace(/\\/g, "/").toLowerCase()}`; if (!out.has(key)) out.set(key, null); }
     return out;
   }
   /**
@@ -537,8 +650,9 @@ export function createProductionGate({ store, now = Date.now }) {
   function refreshDebt(projectId, root) {
     const rev = contractRev(projectId);
     if (!rev || rev.status !== "approved") return [];
-    const files = [...new Set(arr(rev.contract.pillars).flatMap((p) => arr(gateRow(projectId, p.id, rev).details?.debt).flatMap((d) => (d.key === LIMIT_KEY ? restOf(d) : [d.file]))))];
+    const files = [...new Set(arr(rev.contract.pillars).flatMap((p) => arr(gateRow(projectId, p.id, rev).details?.debt).flatMap(filesOf)))];
     if (files.length) noteDebt(projectId, runDetectors({ contract: rev.contract, root, files, grants: evaluateGrants(projectId), ownFiles: ownFiles(projectId, root), allowed: allowedOf(projectId, rev) }).hits, { checked: files });
+    settleAssets(projectId, rev);
     return files;
   }
   /** A finished task said it delivers an obligation. Only the files that really changed are recorded; whether they are final is checked every time. */
@@ -724,8 +838,8 @@ export function createProductionGate({ store, now = Date.now }) {
   const exceptionLines = (projectId) => evaluateGrants(projectId).map((g) => `${g.predicateId} (${g.ruleId}; ${[arr(g.scope?.paths).join(", "), g.scope?.pillarId, arr(g.scope?.obligationIds).join(", ")].filter(Boolean).join("; ")}): ${g.recordedAs}, at most ${g.ceiling}`);
 
   return {
-    admit, status, isOpen, hasContract: (projectId) => Boolean(projectId && db()?.hasContract(projectId)), saveDraft, approve, exportContract, issueGrant, drawnFiles, allowDrawnFiles, revokeGrant, takeBack, evaluateGrants, acceptUnproven, approveProof, pivot, switchMethod, otherMethods, recordVerdict,
-    amendProofBudget, reserveProofLaunch, noteProofAssets, checkFiles, noteDebt, refreshDebt, noteDelivery, obligations, rejectedMethods, recipeHash, roleCard, approvedChecks, ownFiles, productionFiles, exceptionLines,
+    admit, status, isOpen, hasContract: (projectId) => Boolean(projectId && db()?.hasContract(projectId)), saveDraft, approve, exportContract, issueGrant, drawnFiles, allowDrawnFiles, allowHudFolders, hudRules, revokeGrant, takeBack, evaluateGrants, acceptUnproven, approveProof, pivot, switchMethod, otherMethods, recordVerdict,
+    amendProofBudget, reserveProofLaunch, noteProofAssets, checkFiles, noteDebt, refreshDebt, repairFiles, debtRows, hudFolders, reopenDebt, noteDelivery, obligations, rejectedMethods, recipeHash, roleCard, approvedChecks, ownFiles, productionFiles, exceptionLines,
     attempts: (projectId, pillarId) => {
       const rev = contractRev(projectId);
       return rev ? db().listAttempts(projectId, pillarId, rev.revision) : [];

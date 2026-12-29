@@ -1,5 +1,5 @@
 // Mechanism: Production Methods — exceptions are mandatory data, only the server grants them, proof comes before scaling, the
-// verdict has one order and a merge is never a proof (docs/DESIGN_RULES.md MTH-01..MTH-09). Structure and pure self-tests only:
+// verdict has one order and a merge is never a proof (docs/DESIGN_RULES.md MTH-01..MTH-14). Structure and pure self-tests only:
 // anything with files, git, a database or fake bees lives in tests/v290_methods_and_gate.test.mjs.
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,7 +9,7 @@ import { blockAfter, matchParen, stripJsComments, verdict } from "./_scan.mjs";
 export const guardMeta = {
   id: "methods",
   mechanism: "Production Methods",
-  rules: ["methods:contract-and-exceptions", "methods:server-only-grants", "methods:rejected-methods-stay-out", "methods:one-admission", "methods:detectors-and-obligations", "methods:current-real-capture", "methods:verdict-order", "methods:merge-is-not-proof", "methods:only-new-findings-count"],
+  rules: ["methods:contract-and-exceptions", "methods:server-only-grants", "methods:rejected-methods-stay-out", "methods:one-admission", "methods:detectors-and-obligations", "methods:current-real-capture", "methods:verdict-order", "methods:merge-is-not-proof", "methods:only-new-findings-count", "methods:unread-is-open", "methods:left-check-survives", "methods:expired-resume-waits", "methods:asset-debt-ends-by-budget", "methods:limit-has-no-measure"],
 };
 
 const METHODS = "server/methods.mjs"; const GATE = "server/production_gate.mjs"; const CHECKS = "server/method_checks.mjs"; const STUDIO = "server/studio.mjs"; const ORCH = "server/orchestrator.mjs"; const ROUTES = "server/v2_routes.mjs"; const DB = "server/db_store.mjs";
@@ -87,6 +87,8 @@ export async function run(ctx) {
 
   // MTH-04
   await check("methods:one-admission", async (need) => {
+    need(/if \(repair && files\.length && arr\(paths\)\.length > 0 && arr\(paths\)\.every\(\(p\) => may\.has\(/.test(fn(gate, "admit")) && /every\(\(p\) => p\.state === "open_proven"\)/.test(fn(gate, "admit")), `${GATE}: a repair needs a proven gate, and touches nothing but the files of the open findings`);
+    const task = fn(studio, "runTask"); need(/if \(!stuck\) return openRepair\(job\.projectId, mode\.files \|\| \[\]\);/.test(fn(studio, "repairOnResume")) && /brief\.sharedGrants = openRepair\(ctx\.projectId, mine\);/.test(task) && /const left = openRepair\(ctx\.projectId, grants\);\s*if \(!left\.length\) return/.test(task) && /repairFiles\(projectId, Infinity\)/.test(studio), `${STUDIO}: a repair goes on with the files that still have an open finding, on Resume and before every task that writes`);
     need(/const pass = admitJob\(project\.id, list\);\s*if \(!pass\.ok\) return/.test(studio), `${STUDIO}: start() must ask the gate`);
     need(/kind: "studio_resume"/.test(studio) && /if \(!pass\.ok\) throw httpError\(409/.test(fn(studio, "resumeJob")), `${STUDIO}: resumeJob() must ask the gate`);
     need(/const pass = admitTask\(ctx, dept, brief, readOnly\);\s*if \(!pass\.ok\)/.test(studio), `${STUDIO}: every task must ask the gate`);
@@ -227,8 +229,45 @@ export async function run(ctx) {
     const waives = (detector, over = {}) => Boolean(C.waiverFor({ contract: {}, rule: { id: "R", detector: { id: detector } }, file: "ui/a.png", grants: [{ predicateId: "registered_vector_or_hud", ruleId: "MTH-05", scope: { paths: ["ui/**"] }, ...over }] }));
     need(C.TEXT_DETECTORS.every((d) => waives(d)) && !waives("flat_or_tiny_image") && !waives("forbidden_file_kind") && waives("flat_or_tiny_image", { predicateId: "user_approved_greybox" }) && !waives("literal_token_in_globs", { evidence: { rules: ["OTHER"] } }), `${CHECKS}: waiverFor() self-test failed`);
     const rule = (over) => ({ id: "R", detector: { id: "literal_token_in_globs" }, ...over }); need(!C.allowsDrawn(rule()) && C.allowsDrawn(rule({ id: "NO-PRIMITIVE-ART" })) && C.allowsDrawn(rule({ exceptions: [{ predicateId: "registered_vector_or_hud" }] })) && !C.allowsDrawn(rule({ id: "NO-PRIMITIVE-ART", detector: { id: "flat_or_tiny_image" } })), `${CHECKS}: allowsDrawn() self-test failed`);
+    // v1.1.7: an old button goes for good, and what was allowed can be taken back while the gate is open
+    need(/if \(err\?\.code === "ERR_REVISION_MISMATCH"\) dropStaleAllow\(job, e\);/.test(fn(studio, "stuckAction")) && /contractFiles: null/.test(fn(studio, "dropStaleAllow")) && /refreshStudioAction/.test(fn(studio, "dropStaleAllow")), `${STUDIO}: a card made with an older contract loses its button to allow files, also after a reload`);
+    const pv = src("web/pivot_card.js"); need(before(pv.slice(pv.indexOf("    onClick(e) {")), /at\("\[data-pv-revoke\]"\)/, /if \(!p\) return false;/) && /exceptionStripHtml\(\{ view: ui\.view/.test(pv) && /view\.gate\?\.open !== true\) return "";/.test(pv), "web/pivot_card.js: while the gate is open, every exception the user allowed still has its Revoke button");
+    need(/files\.size > 1/.test(fn(gate, "hudFolders")) && /waiverFor\(/.test(fn(gate, "hudFolders")), `${GATE}: a HUD folder is only offered for several refused files that nothing answers yet`);
     need(S.stuckActions({ contractFiles: [{ file: "a" }] }).at(-1) === S.STUCK_ALLOW && S.stuckActions({ contractFiles: [{ file: "a" }] })[0] !== S.STUCK_ALLOW && (ctx.text("web/render_utils.js") || "").includes(`"${S.STUCK_ALLOW_LABEL}": "`) && !S.stuckActions({}).includes(S.STUCK_ALLOW) && S.stuckActionOf(S.STUCK_ALLOW_LABEL) === S.STUCK_ALLOW, `${STUCK}: stuckActions() self-test failed`);
     need(["tests/a.gd", "a.test.js", "test_a.py", "game/test_a.py"].every((f) => C.TEST_FILE_RE.test(f)) && !C.TEST_FILE_RE.test("ui/contest.gd"), `${CHECKS}: TEST_FILE_RE self-test failed`);
+    need(raw.includes('g.ruleId === "MTH-05" && rule.id !== "MTH-05" && !onlyDrawn(rule)) return false;') && /\(onlyDrawn\(rule\) && \(rule\.detector\.id === "placeholder_wording_scan"/.test(raw), `${CHECKS}: an exception for drawn things answers no ban of another word`);
+    const hud = [{ predicateId: "registered_vector_or_hud", ruleId: "MTH-05", scope: { paths: ["ui/**"] } }]; const banOf = (w) => rule({ id: "NO-PRIMITIVE-ART", detector: { id: "literal_token_in_globs", literals: [w] } }); need(C.allowsDrawn(banOf("draw_rect")) && !C.allowsDrawn(banOf("eval")) && C.waiverFor({ contract: {}, rule: banOf("draw_rect"), file: "ui/a.gd", grants: hud }) && !C.waiverFor({ contract: {}, rule: banOf("eval"), file: "ui/a.gd", grants: hud }), `${CHECKS}: only known drawing words are drawn things`);
+    need(/evidence: \{ rules \}/.test(fn(gate, "allowHudFolders")) && /if \(!rules\.length\) throw/.test(fn(gate, "allowHudFolders")) && /userInitiated !== true\) throw/.test(fn(gate, "allowHudFolders")), `${GATE}: the server alone fills in the rules of a HUD folder`);
+  });
+  // MTH-10 (v1.1.7)
+  await check("methods:unread-is-open", async (need) => {
+    const run = fn(checks, "runDetectors"); const read = fn(checks, "readText"); const left = fn(studio, "noteLeftDebt");
+    need(/\[\.\.\.dropped, \.\.\.unread, /.test(run) && (read.match(/if \(isScript\(rel\)\) failed\?\.\(\);/g) || []).length === 2, `${CHECKS}: a script that could not be read stays open by name`);
+    need(/for \(const x of cmp\.errors \|\| \[\]\) files\.add\(x\.relPath\);/.test(left) && /ownsWithoutCopy\(ctx\.project, \[\.\.\.lost\]\)/.test(left) && /unread = \(cmp\.errors \|\| \[\]\)\.map/.test(fn(studio, "auditWorker")), `${STUDIO}: one unreadable file never switches off the check of the others`);
+    need(/tier: "flag", outside: true/.test(fn(studio, "outsideFindings")) && !/restore/.test(fn(studio, "outsideFindings") + left) && /if \(h\.outside && old && !old\.outside\) continue;/.test(fn(gate, "noteDebt")), `${STUDIO}, ${GATE}: changes outside the job are unclear, never put back, and make no blocking row weaker`);
+    need(/todo\.forEach\(\(dir\) => unseen\(dir\)\);\s*return out;/.test(fn(checks, "filesIn")), `${CHECKS}: a folder that was not looked into is named`);
+    const C = await load(CHECKS); need(C.decodeText(Buffer.from([0xff, 0xfe, 0x41, 0])) === "A" && C.decodeText(Buffer.from([0xfe, 0xff, 0, 0x41])) === "A" && C.decodeText(Buffer.from([1, 0, 2])) === null, `${CHECKS}: decodeText() self-test failed`);
+  });
+  // MTH-11 (v1.1.7)
+  await check("methods:left-check-survives", async (need) => {
+    need(/status, reason: reason \|\| null, spent: \{ \.\.\.owesLeftCheck\(ctx, status\)/.test(studio) && /status: "stopped", reason, spent: \{[^\n]*owesLeftCheck\(ctx, "stopped"\)/.test(fn(studio, "endPaused")) && /status: view\.status, reason, spent: owesLeftCheck\(ctx, view\.status\)/.test(studio), `${STUDIO}: the mark is written together with the final status`);
+    need(/retryLeftChecks\(p\.id\)/.test(studio) && /retryLeftChecks\(project\.id\);/.test(studio) && (studio.match(/pendingLeftDebt: false/g) || []).length === 1, `${STUDIO}: the start of the app and the next job look again, and one place takes the mark away`);
+    need(/"left_unchecked"/.test(fn(gate, "admit")), `${GATE}: nothing that writes starts before the look`);
+  });
+  // MTH-12 (v1.1.7)
+  await check("methods:expired-resume-waits", async (need) => {
+    need(/const pending = endPaused\([^\n;]*\)\.catch\(\(\) => \{\}\);[^\n]*\n\s*throw httpError\(409, [^\n]*\{ pending \}\);/.test(fn(studio, "resumeJob")) && (studio.match(/await err\?\.pending; throw err;/g) || []).length === 3, `${STUDIO}: an expired Resume hands its look over, and every caller waits for it; a look that fails is caught here, never left without a handler`);
+    need(/studio\.resumeJob\([^\n]*catch \(e\) \{ await e\?\.pending; throw e; \}/.test(routes), `${ROUTES}: the answer comes after the findings are saved`);
+  });
+  // MTH-13 (v1.1.7)
+  await check("methods:asset-debt-ends-by-budget", async (need) => {
+    need(/const isGone = \(abs\) => \{ try \{ fs\.statSync\(abs\); return false; \} catch \(e\) \{ return e\?\.code === "ENOENT" \|\| e\?\.code === "ENOTDIR"; \} \};/.test(gate) && /filter\(\(f\) => f && !isGone\(path\.join\(root, f\)\)\)/.test(fn(gate, "settleAssets")) && !/existsSync/.test(fn(gate, "settleAssets")), `${GATE}: only a file the system does not know is a deleted one`);
+    need(/\(isAssetDebt\(d\) \|\| !clean\.has\(low\(d\.file\)\)\)/.test(fn(gate, "noteDebt")) && /files: added\.filter\(isAssetFile\)/.test(fn(studio, "checkMethods")), `${GATE}, ${STUDIO}: a clean file never ends a debt about the number of files, and the row lists them`);
+    need(before(fn(gate, "amendProofBudget"), /saveDetails\(/, /settleAssets\(projectId, rev\)/) && /settleAssets\(projectId, rev\)/.test(fn(gate, "refreshDebt")), `${GATE}: it is counted again after a new budget and on every refresh`);
+  });
+  // MTH-14 (v1.1.7)
+  await check("methods:limit-has-no-measure", async (need) => {
+    need(/TEXT_DETECTORS\.includes\(/.test(fn(gate, "allowedOf")) && /restOf\(d\)/.test(fn(gate, "allowedOf")) && /if \(!out\.has\(key\)\) out\.set\(key, null\);/.test(fn(gate, "allowedOf")), `${GATE}: every finding in a file nobody looked at counts`);
   });
   return out;
 }

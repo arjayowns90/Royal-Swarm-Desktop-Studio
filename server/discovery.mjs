@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execHidden } from "./subprocess.mjs";
-import { execHiddenAsync } from "./subprocess.mjs";
+import { execHiddenAsync, wasCut } from "./subprocess.mjs";
 import { PROVIDER_SHORT, PROVIDER_NAMES } from "./providers_meta.mjs"; // v2.2.2 SET-05 single provider label source
 import { getExtraCliSpec } from "./extra_clis.mjs"; // v2.4 Wave C2: Cursor CLI / Grok Build adapters
 
@@ -364,7 +364,8 @@ export const KNOWN_CLIS = ["claude", "codex", "agy", "qwen", "copilot", "aider",
 // Kept out of PROVIDER_CATALOG / KNOWN_CLIS (the installer preset + first-run ranking stay unchanged). discoverAll()
 // probes them for real (PATH + standard install folders, then a hidden `--version` via execHiddenAsync — BG-01..BG-03)
 // and buildProviders() adds them as routable seats ONLY when installed; they default to SAVE, so nothing routes to them
-// until the user lifts them in Model Controls or picks them as a Direct model. Not installed = honest "Not installed".
+// until the user lifts them in Model Controls or names the seat for one task. They are no Direct models: neither reports the
+// models it has, so buildModelCatalog() lists nothing for them. Grok Build has no read-only mode (noReadOnly). Not installed = honest "Not installed".
 export const EXTRA_CLI_IDS = Object.freeze(["cursor", "grok"]);
 export const EXTRA_CLI_CATALOG = Object.freeze({
   cursor: Object.freeze({
@@ -416,7 +417,7 @@ export async function probeExtraCli(entry, { execImpl = execHiddenAsync, timeout
   const r = await execImpl(entry.path, [...spec.subcommandFor(entry.path), "--version"], { timeout: timeoutMs, windowsHide: true });
   const text = `${r?.stdout || ""}\n${r?.stderr || ""}`.trim();
   const version = (text.match(/\d+\.\d+(?:\.\d+)?[^\s]*/) || [null])[0];
-  if (!r?.ok && !version) return { ...entry, available: false, status: "version_check_failed", version: null, note: String(r?.error || "").slice(0, 160) };
+  if (!r?.ok && (!version || r?.cut === true)) return { ...entry, available: false, status: "version_check_failed", version: null, note: String(r?.error || "").slice(0, 160) };
   return { ...entry, available: true, status: "ok", version };
 }
 
@@ -494,7 +495,7 @@ export function verifyCli(entry, { timeoutMs = 6000, execImpl = execHidden } = {
         return resolve({ ...entry, verified: false, available: false, status: "shim_cli_not_installed", version: null, note: text.split(/\r?\n/)[0].slice(0, 160) });
       }
       const version = (text.match(/\d+\.\d+(?:\.\d+)?[^\s]*/) || [null])[0];
-      if (err && !version) {
+      if (err && (!version || wasCut(err))) {
         return resolve({ ...entry, verified: false, available: false, status: "version_check_failed", version: null, note: String(err.message || "").slice(0, 160) });
       }
       resolve({ ...entry, verified: true, available: true, status: "ok", version });
@@ -929,10 +930,10 @@ function copilotLoginSelected(file, reader) {
       else shape += input.slice(start, tokens.lastIndex);
     }
     const data = JSON.parse(shape.replace(/([}\]"0el])\s*,(?=\s*[}\]])/g, "$1"));
-    const record = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+    const record = (v) => v !== null && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length > 0; // an empty {} is no login
     if (!record(data)) return false;
     return (Array.isArray(data.logged_in_users) && data.logged_in_users.some(record))
-      || (record(data.last_logged_in_user) && Object.keys(data.last_logged_in_user).length > 0);
+      || record(data.last_logged_in_user);
   } catch { return false; }
 }
 

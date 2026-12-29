@@ -414,10 +414,10 @@ describe("3. Direct model chat: exact CLI + model + effort, zero Queen calls, fu
     await o.send(tid, "two");
     assert.equal(o.calls[1].resume, "sess-claude-1", "same CLI -> --resume");
     assert.equal(o.calls[1].prompt.trim(), "two", "resumed: only the new message");
-    // switching model on the same CLI keeps the session (Opus <-> Sonnet both live in Claude Code)
+    // v1.1.7: another model on the same CLI starts fresh with the history (a session never moves from Sonnet to Opus)
     o.store.patchThread(tid, { directModel: { ...SONNET, model: "claude-opus-5-5", label: "Opus 5.5" } });
     await o.send(tid, "three");
-    assert.equal(o.calls[2].resume, "sess-claude-1"); assert.equal(o.calls[2].model, "claude-opus-5-5");
+    assert.equal(o.calls[2].resume, null); assert.equal(o.calls[2].model, "claude-opus-5-5"); assert.match(o.calls[2].prompt, /Recent thread history \(handoff\)[\s\S]*claude reply/);
     // switch CLI: Codex never gets the Claude session id; it starts fresh with the pasted history
     o.store.patchThread(tid, { directModel: ASTRA });
     await o.send(tid, "four");

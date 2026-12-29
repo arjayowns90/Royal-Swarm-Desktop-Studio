@@ -1,8 +1,7 @@
 // v2.0.0 Phase 5 (Pillar #16) - exact cantitruncated cubic honeycomb math, mold validation, WebGL2 head fallbacks, baker guard.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, existsSync, mkdtempSync } from "node:fs";
-import os from "node:os";
+import { readFileSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,6 +23,7 @@ import {
 } from "../server/state_store.mjs";
 import { PROVIDER_COLORS as CANON_PROVIDER_COLORS } from "../server/providers_meta.mjs";
 import { findBrowser } from "../scripts/boot_probe.mjs";
+import { tempDir } from "./temp_dirs.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -827,7 +827,7 @@ try {
 } catch (e) { out.push("ERR " + e.message); }
 document.body.setAttribute("data-r", encodeURIComponent(out.join(" | ")));
 <\/script></body>`;
-  const profile = mkdtempSync(path.join(os.tmpdir(), "hmd-gl-"));
+  const profile = tempDir("hmd-gl-");
   const r = spawnSync(browser, ["--headless=new", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check", "--disable-extensions",
     "--enable-unsafe-swiftshader", "--use-angle=swiftshader", "--dump-dom", `data:text/html;base64,${Buffer.from(html).toString("base64")}`], { encoding: "utf8", timeout: 60000, windowsHide: true });
   const m = /data-r="([^"]*)"/.exec(r.stdout || "");

@@ -568,6 +568,8 @@ export function createStudioStore(db, { dataDir = null, now = Date.now, exists =
     addDirective, getDirective: (id) => get("studio_directives", id),
     listDirectives: (projectId) => all("studio_directives", "project_id = ? ORDER BY created_at, rowid", String(projectId)),
     createJob, getJob: (id) => get("studio_jobs", id), updateJob: patchRow("studio_jobs", "job"),
+    /** v1.1.7 (MTH-11): the jobs whose leftover files were not checked yet. Asked before every start, so it never reads the other jobs. */
+    jobsWithUncheckedFiles: (projectId) => all("studio_jobs", "project_id = ? AND spent_json LIKE '%\"pendingLeftDebt\":true%'", String(projectId)).filter((j) => j.spent?.pendingLeftDebt === true),
     listJobs: (projectId) => all("studio_jobs", "project_id = ? ORDER BY updated_at DESC, rowid DESC", String(projectId)),
     savePlanTick, listPlanTicks: (jobId) => all("studio_plan_ticks", "job_id = ? ORDER BY rowid", String(jobId)),
     // Pollen Queue

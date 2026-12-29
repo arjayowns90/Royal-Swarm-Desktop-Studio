@@ -2,7 +2,7 @@
 // self-reported BLOCKED detection, control-marker neutralization, and post-batch diff audit.
 // Zero model calls, zero network, zero disk side effects.
 import { formatFixGuardGateLines } from "./design_rules.mjs"; // v2.1.7 fix-bee regression-guard gate lines
-import { coveredByGrant, effectiveAuditChanges } from "./studio_ownership.mjs"; // v2.6.0 Studio: effective department owner of a file
+import { coveredByGrant, effectiveAuditChanges, toProjectRel } from "./studio_ownership.mjs"; // v2.6.0 Studio: effective department owner of a file
 
 export const CONTRACT_MAX_CHARS = 1500;
 export const REVIEW_FLAGS_MAX_CHARS = 1500;
@@ -461,7 +461,7 @@ export function auditBatchChanges(results, { caseInsensitive = true, studio = nu
   const ownerViolations = [];
 
   for (const r of list) {
-    const files = Array.isArray(r?.diffStat?.files) ? r.diffStat.files : [];
+    const files = (Array.isArray(r?.diffStat?.files) ? r.diffStat.files : []).map((f) => toProjectRel(r.worktree, f)); // v1.1.7: a project may lie in a subfolder of its repository
     if (!files.length) continue;
     if (studio && r?.item?.deptId) {
       const { violations } = effectiveAuditChanges(files, r.item.deptId, studio, { caseInsensitive });

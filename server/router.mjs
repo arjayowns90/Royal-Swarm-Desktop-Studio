@@ -763,6 +763,9 @@ function pickFrom(state, list, role, why, opts = {}) {
   return null;
 }
 
+/** The seats that cannot be kept from changing files (Grok Build): never picked for work that must only read. Pass them as `exclude`. */
+export const seatsWithoutReadOnly = (state) => Object.values(state?.providers || {}).filter((p) => p?.noReadOnly === true).map((p) => p.id);
+
 /**
  * Pick a provider for a task.
  * state: { protocol, order: [ids], activeCount, providers: { id: { id, tier, capabilities, prio, available, enabled,

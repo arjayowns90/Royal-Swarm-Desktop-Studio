@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { backupFile } from "./data_layout.mjs";
 import { writeFileAtomic } from "./state_store.mjs";
 import { DEFAULT_HOMEPAGE } from "../web/address_bar.js";
 
@@ -270,33 +271,70 @@ function defaultData() {
 /**
  * Create the persistent browser store backed by `<dataDir>/browser_data.json`.
  */
-export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE_MS } = {}) {
+export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE_MS, readImpl = fs.readFileSync } = {}) {
   const dir = path.resolve(String(dataDir || "."));
   const dataPath = path.join(dir, "browser_data.json");
 
+  /** The saved text as data, or null when it is damaged. */
+  function parse(text) {
+    let raw;
+    try { raw = JSON.parse(text); } catch { return null; }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const out = defaultData();
+    out.history = Array.isArray(raw.history) ? raw.history.filter((h) => h && cleanHttpUrl(h.url)).slice(0, HISTORY_MAX) : [];
+    out.bookmarks = Array.isArray(raw.bookmarks) ? raw.bookmarks.filter((b) => b && cleanHttpUrl(b.url)).slice(0, BOOKMARKS_MAX) : [];
+    out.downloads = Array.isArray(raw.downloads) ? raw.downloads.filter((d) => d && typeof d.name === "string").slice(0, DOWNLOADS_MAX) : [];
+    out.siteZoom = normalizeSiteZoom(raw.siteZoom, {});
+    out.sitePermissions = normalizeSitePermissions(raw.sitePermissions, {});
+    try { out.settings = normalizeBrowserSettings(raw.settings, DEFAULT_BROWSER_SETTINGS); } catch { out.settings = { ...DEFAULT_BROWSER_SETTINGS }; }
+    out.googleProfile = normalizeGoogleProfile(raw.googleProfile);
+    return out;
+  }
+  /** "" = there is nothing yet. Throws when the file exists and cannot be read. */
+  function readSaved() {
+    try { return String(readImpl(dataPath, "utf8")); } catch (e) { if (e?.code === "ENOENT") return ""; throw e; }
+  }
+
+  // A file that cannot be read right now (a virus scan, a sync tool) is not a damaged one: it is tried again before the first save, and
+  // nothing is written over it until then. A damaged file is copied to the backups first, and only then replaced.
   let data = defaultData();
+  let unread = false;
+  const later = []; // while the file could not be read: each single change of the user, as a function that makes it in what the file held
+  /** A change that must reach the saved data too. What was only added is found by comparing (joined()). */
+  const change = (make) => { if (unread) later.push(make); make(data); };
+  let damaged = false;
   try {
-    if (fs.existsSync(dataPath)) {
-      const raw = JSON.parse(fs.readFileSync(dataPath, "utf8"));
-      if (raw && typeof raw === "object") {
-        data.history = Array.isArray(raw.history)
-          ? raw.history.filter((h) => h && cleanHttpUrl(h.url)).slice(0, HISTORY_MAX)
-          : [];
-        data.bookmarks = Array.isArray(raw.bookmarks)
-          ? raw.bookmarks.filter((b) => b && cleanHttpUrl(b.url)).slice(0, BOOKMARKS_MAX)
-          : [];
-        data.downloads = Array.isArray(raw.downloads)
-          ? raw.downloads.filter((d) => d && typeof d.name === "string").slice(0, DOWNLOADS_MAX)
-          : [];
-        data.siteZoom = normalizeSiteZoom(raw.siteZoom, {});
-        data.sitePermissions = normalizeSitePermissions(raw.sitePermissions, {});
-        try { data.settings = normalizeBrowserSettings(raw.settings, DEFAULT_BROWSER_SETTINGS); }
-        catch { data.settings = { ...DEFAULT_BROWSER_SETTINGS }; }
-        data.googleProfile = normalizeGoogleProfile(raw.googleProfile);
-      }
+    let text = "";
+    for (let left = 3; ; left--) {
+      try { text = readSaved(); break; } catch (e) { if (left <= 1) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40); }
     }
-  } catch {
-    data = defaultData();
+    const saved = text.trim() ? parse(text) : data;
+    if (saved) data = saved; else { damaged = true; try { keepDamaged(); } catch { /* tried again before the first save */ } }
+  } catch { unread = true; }
+  function keepDamaged() {
+    fs.copyFileSync(dataPath, backupFile(dir, `browser_data.json.corrupt.${Date.now()}`));
+    damaged = false;
+  }
+  /** Before anything is written: what could not be read or copied at the start. Throws while it still cannot. */
+  function settleSaved() {
+    if (unread) {
+      const text = readSaved();
+      const saved = text.trim() ? parse(text) : defaultData();
+      if (saved) { for (const make of later) make(saved); data = joined(data, saved); } else damaged = true;
+      later.length = 0;
+      unread = false;
+    }
+    if (damaged) keepDamaged();
+  }
+  /** An entry is looked up by its id: when the file can be read by now, the saved ones count already. */
+  function catchUp() { if (unread) { try { settleSaved(); } catch { /* still not readable: the save says so */ } } }
+  /** What the user added since the start, on top of what the file held. Settings, the profile and what was deleted are in `saved` already (later). */
+  function joined(mine, saved) {
+    const plus = (key, id, max) => [...mine[key], ...saved[key].filter((x) => !mine[key].some((y) => id(y) === id(x)))].slice(0, max);
+    return {
+      ...saved,
+      history: plus("history", (h) => h.url, HISTORY_MAX), bookmarks: plus("bookmarks", (b) => b.url, BOOKMARKS_MAX), downloads: plus("downloads", (d) => d.id ?? d.name, DOWNLOADS_MAX),
+    };
   }
 
   // v2.4.2 (DAT-07): compact JSON (no pretty-print), explicit user actions write at once, routine updates are debounced
@@ -310,6 +348,7 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
     dirty = false;
     try {
       fs.mkdirSync(dir, { recursive: true });
+      settleSaved();
       writeFileAtomic(dataPath, JSON.stringify(data));
       writes++;
     } catch (e) { dirty = true; throw e; } // kept pending: the next save / flush() retries it
@@ -373,17 +412,9 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
 
     deleteHistory({ id = null, sinceMs = null, all = false } = {}) {
       const before = data.history.length;
-      if (id) {
-        data.history = data.history.filter((h) => h.id !== id);
-      } else if (all || sinceMs === 0) {
-        data.history = [];
-      } else if (Number.isFinite(Number(sinceMs)) && Number(sinceMs) > 0) {
-        const cut = Number(sinceMs);
-        data.history = data.history.filter((h) => (h.visitedAt || 0) < cut);
-      } else {
-        data.history = [];
-      }
-      if (data.history.length !== before) save();
+      const cut = !id && !all && Number(sinceMs) > 0 && Number.isFinite(Number(sinceMs)) ? Number(sinceMs) : null;
+      change((d) => { d.history = d.history.filter((h) => (id ? h.id !== id : cut !== null && (h.visitedAt || 0) < cut)); });
+      if (data.history.length !== before || unread) save();
       return { removed: before - data.history.length, remaining: data.history.length };
     },
 
@@ -415,6 +446,7 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
     },
 
     updateBookmark(id, patch = {}) {
+      catchUp();
       const item = data.bookmarks.find((b) => b.id === id);
       if (!item) throw httpErr("bookmark not found", 404);
       if ("url" in patch) {
@@ -430,8 +462,9 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
     },
 
     deleteBookmark(id) {
+      catchUp();
       const before = data.bookmarks.length;
-      data.bookmarks = data.bookmarks.filter((b) => b.id !== id);
+      change((d) => { d.bookmarks = d.bookmarks.filter((b) => b.id !== id); });
       if (data.bookmarks.length === before) throw httpErr("bookmark not found", 404);
       save();
       return { ok: true, id };
@@ -573,8 +606,8 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
         || prev.name !== next.name
         || prev.email !== next.email
         || prev.avatarUrl !== next.avatarUrl;
-      data.googleProfile = next;
-      if (changed) save(); // rare (sign-in / sign-out), so it stays an immediate write
+      change((d) => { d.googleProfile = { ...next }; });
+      if (changed || unread) save(); // rare (sign-in / sign-out), so it stays an immediate write
       return { ...data.googleProfile };
     },
 
@@ -627,11 +660,9 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
 
     deleteDownloads({ id = null, sinceMs = null, all = false } = {}) {
       const before = data.downloads.length;
-      if (id) data.downloads = data.downloads.filter((d) => d.id !== id);
-      else if (all || sinceMs === 0) data.downloads = [];
-      else if (Number.isFinite(Number(sinceMs)) && Number(sinceMs) > 0) data.downloads = data.downloads.filter((d) => (d.startedAt || 0) < Number(sinceMs));
-      else data.downloads = [];
-      if (data.downloads.length !== before) save();
+      const cut = !id && !all && Number(sinceMs) > 0 && Number.isFinite(Number(sinceMs)) ? Number(sinceMs) : null;
+      change((x) => { x.downloads = x.downloads.filter((d) => (id ? d.id !== id : cut !== null && (d.startedAt || 0) < cut)); });
+      if (data.downloads.length !== before || unread) save();
       return { removed: before - data.downloads.length, remaining: data.downloads.length };
     },
 
@@ -647,9 +678,14 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
     updateSettings(patch = {}) {
       if (!patch || typeof patch !== "object") throw httpErr("settings patch must be an object");
       const rawSettings = patch.settings && typeof patch.settings === "object" ? patch.settings : patch;
-      data.settings = normalizeBrowserSettings(rawSettings, data.settings);
-      if ("siteZoom" in patch) data.siteZoom = normalizeSiteZoom(patch.siteZoom, data.siteZoom);
-      if ("sitePermissions" in patch) data.sitePermissions = normalizeSitePermissions(patch.sitePermissions, data.sitePermissions);
+      normalizeBrowserSettings(rawSettings, data.settings); // a bad value throws here, before anything is changed
+      const mine = structuredClone(patch); // each of the three only touches the names that are in the patch
+      const raw = mine.settings && typeof mine.settings === "object" ? mine.settings : mine;
+      change((d) => {
+        d.settings = normalizeBrowserSettings(raw, d.settings);
+        if ("siteZoom" in mine) d.siteZoom = normalizeSiteZoom(mine.siteZoom, d.siteZoom);
+        if ("sitePermissions" in mine) d.sitePermissions = normalizeSitePermissions(mine.sitePermissions, d.sitePermissions);
+      });
       save();
       return this.getSettings();
     },

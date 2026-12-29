@@ -2,7 +2,7 @@
 // Runs ONLY on explicit user action (button or keybind), on the cheapest eligible signed-in seat,
 // respecting every protocol / SAVE / quota / hardware guard and never logging user text or replies.
 import crypto from "node:crypto";
-import { pickForTask } from "./router.mjs";
+import { pickForTask, seatsWithoutReadOnly } from "./router.mjs";
 import { NO_EFFORT } from "./runners.mjs";
 
 export const GRAMMAR_MAX_CHARS = 20_000;
@@ -129,7 +129,9 @@ export async function fixGrammar({
   }
 
   // Pick the first eligible signed-in summarize-capable seat in Model Controls drag order; never SAVE, never exhausted, never queenOnly.
-  let pick = pickForTask("summarize", { ...routerState, activeCount: 0 });
+  // It runs read-only, so a seat without a read-only mode is skipped here instead of failing at its start.
+  const writesOnly = seatsWithoutReadOnly(routerState);
+  let pick = pickForTask("summarize", { ...routerState, activeCount: 0 }, { exclude: writesOnly });
   if (!pick.ok || !pick.provider) {
     const isProto = pick.blocked === "protocol";
     return {
@@ -153,7 +155,7 @@ export async function fixGrammar({
     if (!guard.ok) {
       if (pick.provider.tier === "local" && (guard.guard === "maxGpuPct" || guard.guard === "maxVramPct")) {
         const localIds = Object.values(routerState?.providers || {}).filter((p) => p?.tier === "local").map((p) => p.id);
-        const cloudPick = pickForTask("summarize", { ...routerState, activeCount: 0 }, { exclude: localIds });
+        const cloudPick = pickForTask("summarize", { ...routerState, activeCount: 0 }, { exclude: [...localIds, ...writesOnly] });
         if (cloudPick.ok && cloudPick.provider) {
           const cloudGuard = await hardware.check(safety, { isLocal: false, isHeavy: false, heavyActive });
           if (!cloudGuard.ok) {

@@ -168,6 +168,17 @@ export function departmentsOverlap(a, b, opts = {}) {
 }
 
 /** Every path one changed-file record touches (a rename touches both its old and new path). */
+/**
+ * v1.1.7: Git names a file from the top of its repository, departments and contracts from the project folder. wt = a worktree { path, cwd }: cwd
+ * is the project folder in it. change = a path, or one entry of a list of changes with its old names. What lies outside the project keeps its
+ * "../", so nobody owns it.
+ */
+export function toProjectRel(wt, change) {
+  const rel = (p) => path.relative(wt.cwd, path.join(wt.path, p)).replace(/\\/g, "/");
+  if (!wt?.path || !wt.cwd || path.resolve(wt.path) === path.resolve(wt.cwd)) return change;
+  if (typeof change === "string") return rel(change);
+  return { ...change, ...Object.fromEntries(["relPath", "path", "file", "oldPath", "from", "to"].filter((k) => typeof change?.[k] === "string" && change[k]).map((k) => [k, rel(change[k])])) };
+}
 function pathsOfChange(c) {
   if (typeof c === "string") return [c];
   return [...new Set([c?.relPath, c?.path, c?.file, c?.oldPath, c?.from, c?.to].filter((x) => typeof x === "string" && x))];

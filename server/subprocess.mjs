@@ -137,12 +137,15 @@ export function execHidden(file, args = [], opts = {}, cb) {
   return impl(r.file, r.args, hiddenOptions(opts, r), cb);
 }
 
-/** Promise form of execHidden: resolves { ok, code, stdout, stderr, error } and never rejects. */
+/** Did a time limit, a cancel or a kill end the command (execFile's error)? Then what it had already printed proves nothing. */
+export const wasCut = (err) => Boolean(err) && (err.killed === true || Boolean(err.signal) || err.timedOut === true || ["ETIMEDOUT", "ABORT_ERR"].includes(err.code) || err.name === "AbortError");
+
+/** Promise form of execHidden: resolves { ok, code, stdout, stderr, error, cut? } and never rejects. cut: see wasCut(). */
 export function execHiddenAsync(file, args = [], opts = {}) {
   return new Promise((resolve) => {
     try {
       execHidden(file, args, { encoding: "utf8", ...opts }, (err, stdout, stderr) => {
-        resolve({ ok: !err, code: err ? (err.code ?? 1) : 0, stdout: String(stdout || ""), stderr: String(stderr || ""), error: err ? String(err.message || err) : null });
+        resolve({ ok: !err, code: err ? (err.code ?? 1) : 0, stdout: String(stdout || ""), stderr: String(stderr || ""), error: err ? String(err.message || err) : null, ...(wasCut(err) ? { cut: true } : {}) });
       });
     } catch (e) { resolve({ ok: false, code: null, stdout: "", stderr: "", error: String(e?.message || e) }); }
   });

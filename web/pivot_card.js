@@ -75,6 +75,27 @@ function exceptionsHtml(view, busy) {
   return `<div class="pv-exs"><b>Active exceptions:</b> ${list.length ? list.map(one).join(" · ") : `<span class="muted">none</span>`}</div>`;
 }
 
+/** v1.1.7: one click for a whole HUD folder. The server names the folders; a click only ever sends one of them back. */
+function hudFoldersHtml(view, busy) {
+  return arr(view.hudFolders).map((f) => `<div class="pv-line"><span>${esc(f.files)} files in this HUD folder were refused for shapes or labels drawn in code.</span><button type="button" class="btn sm" data-pv-hud="${esc(f.path)}" title="Allows shapes and labels drawn in code in this folder. The contract stays as it is, and you can take it back."${busy ? " disabled" : ""}>${busy === "hud" ? "Allowing…" : `Allow HUD Folder ${esc(f.path)}`}</button></div>`).join("");
+}
+
+/**
+ * v1.1.7: while the gate is open there is no proof card, so what the user allowed is listed here, with a way back. A slim row in the chat,
+ * also while the chat works. Exceptions of the contract itself are not listed: nobody can take those back one by one.
+ */
+export function exceptionStripHtml({ view = null, busy = null, error = "" } = {}) {
+  if (view?.contract?.approved !== true || view.gate?.open !== true) return "";
+  const list = arr(view.exceptions).filter((x) => x.revocable);
+  const hud = hudFoldersHtml(view, busy);
+  if (!list.length && !hud) return "";
+  const line = (x) => {
+    const name = EXCEPTION[x.predicateId] || x.predicateId;
+    return `<div class="pv-line"><span title="${esc(x.about)}">${esc(name)} <span class="muted">${esc(scopeText(x, view))}</span></span><button type="button" class="btn sm" data-pv-revoke="${esc(x.id)}" aria-label="Revoke: ${esc(name)}"${busy ? " disabled" : ""}>Revoke</button></div>`;
+  };
+  return `<div class="msg hs-card-row"><section class="hs-card pv-card pv-strip" role="group" aria-label="Exceptions you allowed">${list.length ? `<b>Exceptions You Allowed</b><div class="pv-lines">${list.map(line).join("")}</div>` : ""}${hud}${error ? `<div class="hs-err" role="alert">${esc(error)}</div>` : ""}</section></div>`;
+}
+
 function framesHtml(p, urlOf) {
   const e = p.evidence; const frames = arr(e?.frames).slice(0, 3); if (!frames.length) return "";
   const said = [e.grade === "user_supplied" ? "Your own screenshot, so it proves nothing by itself" : "Captured from real render", e.hashVerified ? "Hash verified" : "Changed after the capture", p.reviewer === "independent" ? "Independent critic" : p.reviewer === "same_maker" ? "Reviewed by the same maker" : "", e.current ? "" : "From an older contract version"].filter(Boolean);
@@ -133,7 +154,7 @@ export function pivotCardHtml({ view = null, threadId = null, job = null, thread
   const goOn = p.awaitingApproval || view.gate.stale || view.contract.resolved !== true ? "" : `<button type="button" class="btn sm" data-pv-continue${dis}>${busy === "continue" ? "Going on…" : "Continue Without Proof"}</button>`;
   return `<div class="msg hs-card-row"><section class="hs-card pv-card" role="group" aria-label="Wave 0 proof gate" data-pv-pillar="${esc(p.id)}">`
     + `<header><b>Wave 0 Proof Gate — ${esc(title(view, p))}</b><span class="pv-pills">${wax && wax.status !== "idle" ? `<span class="hs-chip ${waxCls}">Wax Seal: ${esc(waxSealText(wax))}</span>` : ""}<span class="hs-chip ${cls}">Proof Seal: ${esc(label)}</span>${budgetPillHtml(p)}${dismissBtn}</span></header>`
-    + `<div class="hs-card-b">${framesHtml(p, urlOf)}${runNotesHtml(p, urlOf)}<ul>${diagnosis(view, p).map((t) => `<li>${esc(t)}</li>`).join("")}</ul>${more > 0 ? `<p class="muted">${more} more ${more === 1 ? "part is" : "parts are"} not proven yet.</p>` : ""}${help ? `<div class="pv-help">${help}</div>` : ""}${exceptionsHtml(view, busy)}${error ? `<div class="hs-err" role="alert">${esc(error)}</div>` : ""}</div>`
+    + `<div class="hs-card-b">${framesHtml(p, urlOf)}${runNotesHtml(p, urlOf)}<ul>${diagnosis(view, p).map((t) => `<li>${esc(t)}</li>`).join("")}</ul>${more > 0 ? `<p class="muted">${more} more ${more === 1 ? "part is" : "parts are"} not proven yet.</p>` : ""}${help ? `<div class="pv-help">${help}</div>` : ""}${hudFoldersHtml(view, busy)}${exceptionsHtml(view, busy)}${error ? `<div class="hs-err" role="alert">${esc(error)}</div>` : ""}</div>`
     + `<footer>${review ? `<button type="button" class="btn sm" data-pv-keep${dis}>${branch ? "Keep Branch" : "Keep Changes"}</button>` : ""}${branch ? `<button type="button" class="btn sm" data-pv-merge${busy || !mergeable(view) ? " disabled" : ""}${mergeable(view) ? "" : ` title="The Wax Seal has not passed yet"`}>Merge Systems Code Only</button>` : ""}<span class="pv-gap"></span><button type="button" class="btn sm" data-pv-target${dis}>Change Target</button>${goOn}${primary}</footer></section></div>`;
 }
 
@@ -162,6 +183,13 @@ export function createPivotCard({ withFileCheck = (call) => call(null), api, toa
     take(r);
     if (JSON.stringify(ui.view) !== old) rerender();
   }
+  async function again(id) {
+    let r = null;
+    try { r = await api(base(id)); } catch { return; }
+    if (id !== ui.projectId) return;
+    asked++;
+    take(r);
+  }
   async function run(key, fn) {
     if (ui.busy) return null;
     ui.busy = key;
@@ -177,6 +205,7 @@ export function createPivotCard({ withFileCheck = (call) => call(null), api, toa
       }
     } catch (e) {
       if (id === ui.projectId) ui.error = e.message || "That did not work";
+      if ([404, 409].includes(e.status)) await again(id); // the card was out of date: its buttons stay off until it shows what is true now
     }
     ui.busy = null;
     rerender();
@@ -236,7 +265,8 @@ export function createPivotCard({ withFileCheck = (call) => call(null), api, toa
         return [];
       }
       const html = pivotCardHtml({ view: ui.view, threadId, job, threadBusy: Boolean(isBusy(threadId)), busy: ui.busy, error: ui.error, urlOf, dismissedKey: ui.dismissedKey });
-      return html ? [html] : [];
+      const strip = html ? "" : exceptionStripHtml({ view: ui.view, busy: ui.busy, error: ui.error });
+      return html || strip ? [html || strip] : [];
     },
     onChange(e) {
       const f = e.target.closest?.("[data-pv-file]");
@@ -248,6 +278,19 @@ export function createPivotCard({ withFileCheck = (call) => call(null), api, toa
     },
     onClick(e) {
       const at = (s) => e.target.closest(s);
+      // First what also works while the gate is open: then there is no part to look at.
+      const rev = ui.view && at("[data-pv-revoke]");
+      if (rev) {
+        run("revoke", () => post("revoke-exception", { grantId: rev.dataset.pvRevoke })).then((r) => { if (r?.result)
+          toast(r.gate?.open ? "Exception taken back" : "Exception taken back. The production gate is closed.", { ms: 2600 }); });
+        return true;
+      }
+      const hud = ui.view && at("[data-pv-hud]");
+      if (hud) {
+        run("hud", () => post("grant-exception", { predicateId: "registered_vector_or_hud", paths: [hud.dataset.pvHud], revision: ui.view.contract.revision })).then((r) => { if (r?.result)
+          toast(`Allowed for ${hud.dataset.pvHud}. You can take it back in the list of exceptions.`, { ms: 3200 }); });
+        return true;
+      }
       const p = ui.view && focusPillar(ui.view);
       if (!p) return false;
       const frame = at("[data-pv-frame]");
@@ -288,11 +331,6 @@ export function createPivotCard({ withFileCheck = (call) => call(null), api, toa
       }
       if (at("[data-pv-target]")) {
         prefill(`Change the target of "${p.title}": `);
-        return true;
-      }
-      const rev = at("[data-pv-revoke]");
-      if (rev) {
-        run("revoke", () => post("revoke-exception", { grantId: rev.dataset.pvRevoke }));
         return true;
       }
       const allow = at("[data-pv-allow]");
