@@ -447,7 +447,7 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
     const th = store?.getThread?.(threadId);
     const proj = th?.projectId ? store?.getProject?.(th.projectId) : null;
     return {
-      command: "hivemind-permission",
+      command: "royalswarm-permission",
       args: [shortText(String(perm?.kind ?? ""), 40) || "permission", shortText(perm?.label, 160) || "Permission request", `thread:${threadId}`, `card:${messageId}`],
       cwd: shortText(proj?.name, 80) || "chat", // a label, never a local path
     };

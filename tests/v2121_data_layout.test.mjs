@@ -257,7 +257,7 @@ describe("v2.12.1 recovery, hygiene and settings work with the new places", { ti
     const s = openStore(d);
     try {
       assert.deepEqual(s.state.threads.map((x) => x.title), ["Saved chat"]);
-      assert.match(s.recovery.quarantinedDb, /^backups\/hivemind\.db\.corrupt\.\d+\.bak$/);
+      assert.match(s.recovery.quarantinedDb, /^backups\/RoyalSwarm\.db\.corrupt\.\d+\.bak$/);
       assert.ok(has(d, s.recovery.quarantinedDb));
     } finally { s.close(); }
     assert.ok(!rootFiles(d).some((x) => x.includes(".bak")));
@@ -333,7 +333,7 @@ describe("v2.12.1 encrypted backups stay compatible both ways (DAT-03)", { timeo
     assert.ok(r.restoredStores.includes("cli_watcher_state.json"));
     assert.equal(JSON.parse(read(dst, "cache/cli_watcher_state.json")).autoUpdateEnabled, true);
     assert.equal(read(dst, "rules.md"), "# rules in the backup");
-    assert.deepEqual(r.preRestoreBackups, ["backups/hivemind.db.pre-restore-777.bak"]);
+    assert.deepEqual(r.preRestoreBackups, ["backups/RoyalSwarm.db.pre-restore-777.bak"]);
     assert.equal(read(dst, "backups/rules.md.pre-restore-777.bak"), "# before");
     assert.equal(read(dst, "backups/cli_watcher_state.json.pre-restore-777.bak"), "{\"before\":1}");
     assert.deepEqual(rootFiles(dst).filter((x) => /\.bak|cli_watcher/.test(x)), []);

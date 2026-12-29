@@ -33,23 +33,23 @@ describe("collapsible Royal-Swarm (N) thread group", () => {
     assert.ok(RENDER.length > 200, "renderSidebar found");
     assert.match(RENDER, /if \(model\.folders\.length \|\| model\.loose\.length\) \{/, "v1.2.18: shown when there is any project or native thread");
     // v1.2.18: chevron + label wrapped (.tg-chev / .tg-lbl) so narrow sidebars ellipsize inside the pill; full-name tooltip
-    assert.match(RENDER, /<li class="thread-group thread-group-hivemind"><button data-origin="hivemind" aria-expanded="\$\{!folded\}" data-tip="Royal-Swarm \(\$\{model\.nativeCount\}\)"><span class="tg-chev" aria-hidden="true">\$\{folded \? "▸" : "▾"\}<\/span><span class="cli-badge" data-cli="hivemind"/);
+    assert.match(RENDER, /<li class="thread-group thread-group-royalswarm"><button data-origin="royalswarm" aria-expanded="\$\{!folded\}" data-tip="Royal-Swarm \(\$\{model\.nativeCount\}\)"><span class="tg-chev" aria-hidden="true">\$\{folded \? "▸" : "▾"\}<\/span><span class="cli-badge" data-cli="royalswarm"/);
     // v1.2.18: a fixed gradient id keeps an unchanged sidebar byte-identical, so setHtml does not rebuild it
-    assert.match(RENDER, /\$\{cliIconSvg\("hivemind", \{ size: 14, id: "hmdcli-side-hivemind" \}\)\}<\/span><span class="tg-lbl">Royal-Swarm \(\$\{model\.nativeCount\}\)<\/span>(?:\$\{foldedUnreadHtml\([^\n]*?\)\})?<\/button><\/li>/); // v1.3.29: optional folded-unread dot
+    assert.match(RENDER, /\$\{cliIconSvg\("royalswarm", \{ size: 14, id: "hmdcli-side-royalswarm" \}\)\}<\/span><span class="tg-lbl">Royal-Swarm \(\$\{model\.nativeCount\}\)<\/span>(?:\$\{foldedUnreadHtml\([^\n]*?\)\})?<\/button><\/li>/); // v1.3.29: optional folded-unread dot
     assert.match(RENDER, /rows\.push\(\.\.\.model\.loose\.map\(\(t\) => threadRow\(t\)\)\);/, "v1.2.18: loose native threads inside the (unfolded) Royal-Swarm group");
-    assert.ok(RENDER.indexOf('data-origin="hivemind"') < RENDER.indexOf("for (const [origin, items] of model.groups)"), "Royal-Swarm group is first");
+    assert.ok(RENDER.indexOf('data-origin="royalswarm"') < RENDER.indexOf("for (const [origin, items] of model.groups)"), "Royal-Swarm group is first");
     assert.doesNotMatch(RENDER, /const rows = native\.map\(threadRow\);/, "native threads are no longer ungrouped");
     assert.match(APP, /^import \{ cliBadgeHtml, cliIconKey, cliIconSvg \} from "\.\/cli_icons\.js";$/m);
   });
 
   test("expanded by default; the click toggles + persists the fold state like the other groups", () => {
-    assert.match(RENDER, /const folded = lsGet\("hmd_fold_hivemind"\) === "1";/, "unset storage = expanded");
+    assert.match(RENDER, /const folded = lsGet\("hmd_fold_royalswarm"\) === "1";/, "unset storage = expanded");
     // the shared [data-origin] click handler flips aria-expanded into hmd_fold_<origin> and re-renders
     assert.match(APP, /lsSet\("hmd_fold_" \+ group\.dataset\.origin, group\.getAttribute\("aria-expanded"\) === "true" \? "1" : "0"\);\n\s+renderSidebar\(\); return;/);
     // a simulated toggle round-trip with the same rule
     const store = new Map();
-    const isFolded = () => store.get("hmd_fold_hivemind") === "1";
-    const click = () => store.set("hmd_fold_hivemind", !isFolded() ? "1" : "0");
+    const isFolded = () => store.get("hmd_fold_royalswarm") === "1";
+    const click = () => store.set("hmd_fold_royalswarm", !isFolded() ? "1" : "0");
     assert.equal(isFolded(), false); click(); assert.equal(isFolded(), true); click(); assert.equal(isFolded(), false);
   });
 
@@ -60,22 +60,22 @@ describe("collapsible Royal-Swarm (N) thread group", () => {
   });
 
   test("honey-gold hexagon badge: self-contained SVG, not a user-customizable CLI key", () => {
-    const svg = cliIconSvg("hivemind", { size: 14 });
+    const svg = cliIconSvg("royalswarm", { size: 14 });
     // fresh unique gradient ids by default; a passed id makes repeated renders byte-identical (sidebar memo)
-    assert.notEqual(cliIconSvg("hivemind", { size: 14 }), cliIconSvg("hivemind", { size: 14 }));
-    assert.equal(cliIconSvg("hivemind", { size: 14, id: "x1" }), cliIconSvg("hivemind", { size: 14, id: "x1" }));
-    assert.match(svg, /^<svg [^>]*data-cli="hivemind"[^>]*viewBox="0 0 24 24"/);
+    assert.notEqual(cliIconSvg("royalswarm", { size: 14 }), cliIconSvg("royalswarm", { size: 14 }));
+    assert.equal(cliIconSvg("royalswarm", { size: 14, id: "x1" }), cliIconSvg("royalswarm", { size: 14, id: "x1" }));
+    assert.match(svg, /^<svg [^>]*data-cli="royalswarm"[^>]*viewBox="0 0 24 24"/);
     assert.match(svg, /<polygon points="12,\.8 21\.7,6\.4 21\.7,17\.6 12,23\.2 2\.3,17\.6 2\.3,6\.4"/, "hexagon outline");
     for (const c of ["#fcd34d", "#d97706"]) assert.ok(svg.includes(c), `honey gold ${c}`);
     assert.doesNotMatch(svg, /href|<image|<img|<script|\son\w+=|https?:|data:|<foreignObject|<use\b/i);
-    assert.equal(CLI_ICON_COLORS.hivemind, "#f5b301");
-    assert.ok(!CLI_ICON_KEYS.includes("hivemind"), "server appearance keys unchanged");
-    assert.ok(cliBadgeHtml("hivemind", { hivemind: "data:image/png;base64,AAAA" }).startsWith("<svg"), "never swapped for a custom image");
+    assert.equal(CLI_ICON_COLORS.royalswarm, "#f5b301");
+    assert.ok(!CLI_ICON_KEYS.includes("royalswarm"), "server appearance keys unchanged");
+    assert.ok(cliBadgeHtml("royalswarm", { royalswarm: "data:image/png;base64,AAAA" }).startsWith("<svg"), "never swapped for a custom image");
   });
 
   test("the hexagon badge is not clipped to a circle", () => {
-    assert.match(CSS, /\.cli-badge\[data-cli="hivemind"\] \{ border-radius: 0; overflow: visible;/);
-    assert.match(CSS, /\.cli-badge\[data-cli="hivemind"\] svg \{ border-radius: 0; \}/);
+    assert.match(CSS, /\.cli-badge\[data-cli="royalswarm"\] \{ border-radius: 0; overflow: visible;/);
+    assert.match(CSS, /\.cli-badge\[data-cli="royalswarm"\] svg \{ border-radius: 0; \}/);
     assert.match(CSS, /\[data-orient="horizontal"\] \.thread-group button \{ border-radius: 99px; white-space: nowrap; \}/, "strip mode pills");
   });
 });

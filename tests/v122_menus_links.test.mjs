@@ -128,7 +128,7 @@ describe("2. smart-link endpoints (token-protected, argv-only launches)", () => 
   const TOKEN = "t".repeat(64);
   let app; let launches; let projDir; let projectId;
   const req = (method, url, body, { token = TOKEN } = {}) => fetch(app.url + url, {
-    method, headers: { ...(token ? { "x-hivemind-token": token } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+    method, headers: { ...(token ? { "x-royalswarm-token": token } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}) },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
   const post = (url, body, o) => req("POST", url, body, o);
@@ -250,15 +250,15 @@ describe("2. smart-link endpoints (token-protected, argv-only launches)", () => 
     assert.deepEqual([...GUI_LAUNCHERS], ["explorer.exe", "rundll32.exe", "open", "xdg-open"]);
     for (const bad of ["cmd.exe", "powershell.exe", "C:/x/explorer.exe", "sh", "node"]) assert.throws(() => launchDesktop(bad, []), /not a desktop launcher/, bad);
     const seen = [];
-    const prev = process.env.HIVEMIND_ACCESS_TOKEN;
-    process.env.HIVEMIND_ACCESS_TOKEN = "secret-token";
+    const prev = process.env.ROYALSWARM_ACCESS_TOKEN;
+    process.env.ROYALSWARM_ACCESS_TOKEN = "secret-token";
     try { launchDesktop("explorer.exe", ["/select,\"p\""], { verbatim: true, execFileImpl: (...a) => seen.push(a) }); }
-    finally { if (prev === undefined) delete process.env.HIVEMIND_ACCESS_TOKEN; else process.env.HIVEMIND_ACCESS_TOKEN = prev; }
+    finally { if (prev === undefined) delete process.env.ROYALSWARM_ACCESS_TOKEN; else process.env.ROYALSWARM_ACCESS_TOKEN = prev; }
     const [file, args, o] = seen[0];
     assert.equal(file, "explorer.exe"); assert.deepEqual(args, ['/select,"p"']);
     assert.equal(o.windowsHide, false, "SW_HIDE would make Explorer / the default app open invisibly");
     assert.equal(o.windowsVerbatimArguments, true); assert.equal(o.shell, undefined);
-    assert.ok(!Object.keys(o.env).some((k) => /^HIVEMIND_ACCESS_TOKEN$/i.test(k)) && !Object.values(o.env).includes("secret-token"), "token never reaches the child");
+    assert.ok(!Object.keys(o.env).some((k) => /^ROYALSWARM_ACCESS_TOKEN$/i.test(k)) && !Object.values(o.env).includes("secret-token"), "token never reaches the child");
     const idx = read("server", "index.mjs");
     assert.match(idx, /launchDesktop\(cmd\.file, cmd\.args, \{ verbatim: cmd\.verbatim \}/);
     assert.doesNotMatch(idx, /from "node:child_process"/);

@@ -17,8 +17,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BACKUPS_DIR, findBackupFile } from "./data_layout.mjs";
-import { DB_FILENAME } from "./db_store.mjs";
-import { LAST_GOOD_DB_NAME } from "./storage_hygiene.mjs";
+import { DB_FILENAME, LEGACY_DB_FILENAME } from "./db_store.mjs"; // the older app keeps the old name, this app's copy gets the new one
+import { LEGACY_LAST_GOOD_DB_NAME } from "./storage_hygiene.mjs";
 import { INSTALLER_PRESET_FILE, decodePresetText } from "./state_store.mjs";
 
 export const IMPORT_MARKER = "legacy_import.json";
@@ -29,7 +29,7 @@ const STATE_FILE = "state.json";
 const DB_SIDECARS = Object.freeze(["-wal", "-journal"]); // -shm is rebuilt by SQLite itself
 /** Top-level folders that stay behind. LocalImageGen (AI models, many GB) is found and used at its old place (installCandidates() in server/local_image.mjs). */
 export const SKIPPED_FOLDERS = Object.freeze(["worktrees", "updates", "hygiene-trash", "webview2-splash", "browser-profile", "LocalImageGen", BACKUPS_DIR]);
-const SKIPPED_FILES_RE = /\.log$|\.tmp$|\.tmp-[\w-]+$|\.lock$|-mixer\.ico$|^hivemind-mcp-none\.json$/i;
+const SKIPPED_FILES_RE = /\.log$|\.tmp$|\.tmp-[\w-]+$|\.lock$|-mixer\.ico$|^(?:hivemind|royalswarm)-mcp-none\.json$/i;
 /** Parts of the Browser profile that Chromium rebuilds. Cookies, sign-ins and site data are not among them. */
 const PROFILE_CACHES = new Set(["cache", "code cache", "gpucache", "dawncache", "dawngraphitecache", "dawnwebgpucache", "graphitedawncache", "grshadercache", "shadercache", "cachestorage", "scriptcache", "crashpad", "browsermetrics", "component_crx_cache", "extensions_crx_cache", "lockfile"]);
 const RETRY_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
@@ -47,7 +47,7 @@ const portable = (rel) => rel.split(path.sep).join("/");
 export function importDue(dataDir, legacyDir) {
   const has = (name) => fs.existsSync(path.join(dataDir, name));
   if (!legacyDir || path.resolve(legacyDir).toLowerCase() === path.resolve(dataDir).toLowerCase()) return false;
-  if (!statOf(legacyDir)?.isDirectory() || has(IMPORT_MARKER) || has(DB_FILENAME)) return false;
+  if (!statOf(legacyDir)?.isDirectory() || has(IMPORT_MARKER) || has(DB_FILENAME) || has(LEGACY_DB_FILENAME)) return false;
   return !has(STATE_FILE) || has(IMPORT_STAGE); // a state.json next to the work folder comes from an import that was cut off
 }
 
@@ -70,7 +70,7 @@ async function plan(legacyDir) {
   const add = async (rel, must) => {
     try { const st = await fs.promises.stat(path.join(legacyDir, rel)); files.push({ from: path.join(legacyDir, rel), rel, size: st.size, must }); } catch (e) { skipped.push({ name: rel, error: e?.code || "unreadable" }); }
   };
-  const databaseFiles = [DB_FILENAME, `${DB_FILENAME}-wal`, `${DB_FILENAME}-shm`, `${DB_FILENAME}-journal`];
+  const databaseFiles = [LEGACY_DB_FILENAME, `${LEGACY_DB_FILENAME}-wal`, `${LEGACY_DB_FILENAME}-shm`, `${LEGACY_DB_FILENAME}-journal`];
   for (const e of await fs.promises.readdir(legacyDir, { withFileTypes: true })) {
     if (e.isSymbolicLink()) skipped.push({ name: e.name, error: "link" });
     else if (e.isDirectory()) { if (!SKIPPED_FOLDERS.some((n) => n.toLowerCase() === e.name.toLowerCase())) await walk(e.name); }
@@ -90,7 +90,7 @@ async function plan(legacyDir) {
 
 /** What the old database looks like from outside. It changes as soon as the older app writes to it again. */
 export function databaseSignature(legacyDir) {
-  return ["", ...DB_SIDECARS].map((s) => { const st = statOf(path.join(legacyDir, DB_FILENAME + s)); return st?.size ? `${st.size}:${st.mtimeMs}` : "-"; }).join("|");
+  return ["", ...DB_SIDECARS].map((s) => { const st = statOf(path.join(legacyDir, LEGACY_DB_FILENAME + s)); return st?.size ? `${st.size}:${st.mtimeMs}` : "-"; }).join("|");
 }
 
 const sha256 = (file) => new Promise((resolve, reject) => {
@@ -148,7 +148,7 @@ function settleDatabase(file) {
  */
 async function stageDatabase(legacyDir, stage) {
   const parts = ["", ...DB_SIDECARS];
-  const source = path.join(legacyDir, DB_FILENAME);
+  const source = path.join(legacyDir, LEGACY_DB_FILENAME);
   if (!fs.existsSync(source)) return null;
   const target = path.join(stage, DB_FILENAME);
   const clear = () => { for (const s of ["", "-wal", "-shm", "-journal"]) fs.rmSync(target + s, { force: true }); };
@@ -163,7 +163,7 @@ async function stageDatabase(legacyDir, stage) {
       return { file: target, from: "database", source: before };
     } catch (e) { problem = e; await wait(250 * attempt); }
   }
-  const good = findBackupFile(legacyDir, LAST_GOOD_DB_NAME);
+  const good = findBackupFile(legacyDir, LEGACY_LAST_GOOD_DB_NAME);
   if (good) {
     try {
       clear();
@@ -283,7 +283,7 @@ export async function importLegacyData({ dataDir, legacyDir, log = null, now = D
   try {
     fs.mkdirSync(stage, { recursive: true });
     const { files, skipped } = await plan(legacyDir);
-    const dbBytes = ["", ...DB_SIDECARS].reduce((n, s) => n + (statOf(path.join(legacyDir, DB_FILENAME + s))?.size ?? 0), 0);
+    const dbBytes = ["", ...DB_SIDECARS].reduce((n, s) => n + (statOf(path.join(legacyDir, LEGACY_DB_FILENAME + s))?.size ?? 0), 0);
     const need = files.reduce((n, f) => n + f.size, dbBytes) + SPACE_RESERVE;
     const free = freeBytes(dataDir);
     if (free < need) throw new Error(`the drive needs ${Math.ceil(need / 1024 ** 2)} MB of free space, and ${Math.floor(free / 1024 ** 2)} MB are free`);

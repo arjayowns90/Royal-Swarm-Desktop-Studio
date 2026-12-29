@@ -424,7 +424,7 @@ export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = 
 
   /**
    * v2.4 / v2.5.0: update one allowlisted CLI through the hidden executor (execHiddenAsync: windowsHide,
-   * HIVEMIND_ACCESS_TOKEN stripped, argv only — never a shell string). A confirmed NATIVE install of claude / agy / codex
+   * ROYALSWARM_ACCESS_TOKEN stripped, argv only — never a shell string). A confirmed NATIVE install of claude / agy / codex
    * runs its own official `<resolved exe> update`; a confirmed npm install runs `npm install -g <npmPackage>@latest`; any
    * other channel is refused with a manual-update instruction (status "manual").
    * Blocked while pinned, while a bee uses the CLI, while auto-update is off (unless the user clicked Update Now:

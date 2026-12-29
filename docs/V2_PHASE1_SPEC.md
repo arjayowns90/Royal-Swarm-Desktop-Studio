@@ -11,7 +11,7 @@ third-party runtime dependencies.
 
 ---
 
-## 1. SQLite schema (v1) — `hivemind.db`
+## 1. SQLite schema (v1) — `RoyalSwarm.db`
 
 | Table | Purpose | Key / indexes |
 |---|---|---|
@@ -40,25 +40,25 @@ Versioning: opening a file whose `schema_version` is newer than the build throws
 
 `migrateStateJsonToSqlite(dataDir)`:
 
-1. `hivemind.db` + `v2_migrated.marker` exist → `PRAGMA quick_check` → `already_migrated`.
-2. `hivemind.db` exists, marker missing (crash right after the rename) → `quick_check`, copy `state.json` to
+1. `RoyalSwarm.db` + `v2_migrated.marker` exist → `PRAGMA quick_check` → `already_migrated`.
+2. `RoyalSwarm.db` exists, marker missing (crash right after the rename) → `quick_check`, copy `state.json` to
    `state.json.pre-v2-backup.bak` if missing, write the marker → `already_migrated`.
-3. No `state.json` → create a fresh `hivemind.db` and the marker → `fresh`.
+3. No `state.json` → create a fresh `RoyalSwarm.db` and the marker → `fresh`.
 4. Otherwise:
    1. Parse `state.json`. Corrupt JSON or a non-object throws; nothing is written.
-   2. Delete leftover `hivemind.db.tmp` / `-wal` / `-shm` / `-journal`.
-   3. Write into `hivemind.db.tmp`, read it back, `quick_check`, `wal_checkpoint(TRUNCATE)` (single file), close.
+   2. Delete leftover `RoyalSwarm.db.tmp` / `-wal` / `-shm` / `-journal`.
+   3. Write into `RoyalSwarm.db.tmp`, read it back, `quick_check`, `wal_checkpoint(TRUNCATE)` (single file), close.
    4. Compare `canonicalJson(original)` with `canonicalJson(roundTrip)` (sorted keys, array order kept) plus their
       SHA-256. Any difference deletes the temp DB and throws; `state.json` and the marker are untouched.
    5. Copy `state.json` → `state.json.pre-v2-backup.bak` (never overwritten; `state.json` is never deleted).
-   6. Atomic rename `hivemind.db.tmp` → `hivemind.db` (retry on `EBUSY` / `EPERM` / `EACCES`).
+   6. Atomic rename `RoyalSwarm.db.tmp` → `RoyalSwarm.db` (retry on `EBUSY` / `EPERM` / `EACCES`).
    7. Atomically write `v2_migrated.marker` (`2.0.0\n`) → `migrated` with the SHA-256.
 
 Every step is idempotent, so a crash at any point is resumed by the next start.
 
 Downgrade guard: v1.3.35+ refuses to start when `v2_migrated.marker` exists (it would otherwise load the stale
 `state.json` and drop post-migration chats). `StateStore` keeps `storage: "json"` as the default during v1.3.x; the
-`"sqlite"` mode (option or `HIVEMIND_STORAGE=sqlite`) migrates on startup, loads with `readFullState`, saves with
+`"sqlite"` mode (option or `ROYALSWARM_STORAGE=sqlite`) migrates on startup, loads with `readFullState`, saves with
 `writeFullState` (failed saves stay dirty and are retried, same contract as JSON), records usage events from
 `addMessage`, and `close()` checkpoints and closes the DB. The default flips to `"sqlite"` at `v2.0.0-beta.1`.
 
@@ -89,7 +89,7 @@ Downgrade guard: v1.3.35+ refuses to start when `v2_migrated.marker` exists (it 
 - Vault: OS-bound secrets (DPAPI / keychain) are decrypted and re-wrapped under the backup key so they restore on
   another machine; an **"exclude vault"** option omits them entirely.
 - Folder sync (OneDrive / Google Drive / Dropbox folder chosen by the user): publishes immutable snapshots named
-  `hmd-sync-<deviceId>-r<rev>-<ts>.hmdbackup`; a file is never rewritten after publishing. The live `hivemind.db`
+  `hmd-sync-<deviceId>-r<rev>-<ts>.hmdbackup`; a file is never rewritten after publishing. The live `RoyalSwarm.db`
   (and its WAL) is never placed inside a synced folder.
 - Applied snapshots are recorded in `sync_revisions` (`device_id`, `revision`, `sha256`, `applied_at`, `filename`).
 - Conflict rule: a remote snapshot is a fast-forward only if it was based on the latest revision this device has

@@ -150,7 +150,7 @@ test("Compact now on a chat with nothing to fold starts a new Queen session inst
   });
   t.after(() => app.close());
   const th = app.store.addThread({ title: "short" }); app.store.addMessage(th.id, { role: "user", text: "hi" }); app.store.setCliSession(th.id, "claude", "sess-aaaa-1111");
-  const compact = async () => { const r = await fetch(`${app.url}/api/threads/${th.id}/compact`, { method: "POST", headers: { "x-hivemind-token": TOKEN, "content-type": "application/json" }, body: "{}" }); assert.equal(r.status, 200); return r.json(); };
+  const compact = async () => { const r = await fetch(`${app.url}/api/threads/${th.id}/compact`, { method: "POST", headers: { "x-royalswarm-token": TOKEN, "content-type": "application/json" }, body: "{}" }); assert.equal(r.status, 200); return r.json(); };
   const first = await compact(); assert.deepEqual([first.compacted, first.sessionReset], [false, true]); assert.equal(app.store.cliSessionFor(th.id, "claude"), null); assert.equal(app.store.getMessages(th.id).length, 1);
   const again = await compact(); assert.deepEqual([again.compacted, again.sessionReset], [false, undefined]);
 

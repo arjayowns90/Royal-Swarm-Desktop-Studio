@@ -218,7 +218,7 @@ const BROWSER = findBrowser();
 describe("v2.3 real server: no hidden browser routes, honest agent-browsing errors, plain-tab notice", { skip: BROWSER ? false : "no Chrome / Edge on this machine" }, () => {
   let demo; let base; let token; let page;
   const call = async (method, p, body) => {
-    const res = await fetch(`${base}${p}`, { method, headers: { "x-hivemind-token": token, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+    const res = await fetch(`${base}${p}`, { method, headers: { "x-royalswarm-token": token, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
     let data = null; try { data = await res.json(); } catch { data = null; }
     return { status: res.status, data };
   };

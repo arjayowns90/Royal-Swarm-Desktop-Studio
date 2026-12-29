@@ -540,7 +540,7 @@ describe("server: appearance + layout settings and the custom background endpoin
   test("background upload: token-protected, size / MIME checked, same-origin GET, clear", async () => {
     const dataDir = tmp("bgsrv");
     const app = await bootServer({ requireAuth: true, dataDir });
-    const H = { "x-hivemind-token": app.accessToken };
+    const H = { "x-royalswarm-token": app.accessToken };
     try {
       assert.equal((await postJson(app.url, "/api/appearance/background", { dataUrl: dataUrl("image/png", PNG_1PX) })).status, 401, "no token -> 401");
       assert.equal((await fetch(`${app.url}/api/appearance/background`, { headers: H })).status, 404, "nothing uploaded yet");

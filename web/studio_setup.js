@@ -568,7 +568,7 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
         tryClose();
         return;
       }
-      if (at("[data-methods-upgrade]")) { window.HivemindMethodsUpgrade?.openAuditUpgradeModal?.({ projectId: pid, projectName: c.projectName || "", modal, api, onUpgraded: () => onSaved(pid) }); return; }
+      if (at("[data-methods-upgrade]")) { window.RoyalSwarmMethodsUpgrade?.openAuditUpgradeModal?.({ projectId: pid, projectName: c.projectName || "", modal, api, onUpgraded: () => onSaved(pid) }); return; }
       if (at("[data-setup-save]")) {
         save();
         return;

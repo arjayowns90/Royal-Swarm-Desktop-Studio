@@ -378,7 +378,7 @@ async function makeServer({ startRun, stopRun, providers = PROVIDERS() }) {
     hardwareOptions: { probe: async () => ({}), freemem: () => 32 * 1024 ** 3, gpuLiveProbe: async () => null },
     runners: { startRun, stopRun, killAll: async () => [] },
   });
-  const req = (url, body) => fetch(app.url + url, { method: body === undefined ? "GET" : "POST", headers: { "x-hivemind-token": TOKEN, ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const req = (url, body) => fetch(app.url + url, { method: body === undefined ? "GET" : "POST", headers: { "x-royalswarm-token": TOKEN, ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const json = async (url, body) => { const r = await req(url, body); return { status: r.status, body: await r.json() }; };
   const events = [];
   const emit = app.orchestrator.emit;

@@ -2160,4 +2160,4 @@ function boot() {
 }
 if (hiveImg.complete && hiveImg.naturalWidth) boot(); else hiveImg.addEventListener("load", boot, { once: true });
 hiveImg.addEventListener("error", () => { if (!W) boot(); }, { once: true });
-window.hivemindSplash = { fadeOut, setStatus, showError, burst: (i) => fireBurst(i) };
+window.royalSwarmSplash = { fadeOut, setStatus, showError, burst: (i) => fireBurst(i) };

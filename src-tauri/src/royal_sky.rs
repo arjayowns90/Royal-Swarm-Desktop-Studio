@@ -842,7 +842,7 @@ fn post_stop(port: u16, token: &str, reason: &str) -> bool {
     let _ = s.set_read_timeout(Some(Duration::from_millis(1000)));
     let body = format!("{{\"reason\":\"{reason}\"}}");
     let req = format!(
-        "POST /api/royal-sky/stop HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nx-hivemind-token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST /api/royal-sky/stop HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nx-royalswarm-token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     let mut head = [0u8; 12];

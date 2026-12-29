@@ -22,8 +22,9 @@ import path from "node:path";
 import crypto from "node:crypto";
 import zlib from "node:zlib";
 import { DatabaseSync, backup as sqliteBackup } from "node:sqlite";
-import { DB_FILENAME, DB_SCHEMA_VERSION, canonicalJson, openDatabase, readMeta, readFullState, writeFullState, quickCheck, checkpoint, foldCompactedArchivesIntoState } from "./db_store.mjs";
+import { DB_FILENAME, LEGACY_DB_FILENAME, DB_SCHEMA_VERSION, canonicalJson, openDatabase, readMeta, readFullState, writeFullState, quickCheck, checkpoint, foldCompactedArchivesIntoState } from "./db_store.mjs";
 import { V2_MARKER_NAME } from "./db_migrate.mjs";
+import { adoptLegacyDbName } from "./db_rename.mjs"; // v1.1.9 (DAT-18)
 import { insideWithoutLinks, isUncPath } from "./local_open.mjs";
 import { createPasswordVault, isVaultUnreadable } from "./password_vault.mjs";
 import { hygieneLock, reconcileQuarantineForBackup, enforceBackupRetention, HYGIENE_STATE_FILE, HYGIENE_TRASH_DIR } from "./storage_hygiene.mjs"; // v2.4.3 DAT-03 / DAT-09 / DAT-10
@@ -211,7 +212,7 @@ function defaultVaultExport(dataDir) {
 export const BACKUP_STORES = Object.freeze([
   "browser_data.json", "scheduled_tasks.json", "workflows.json", "workflow_runs.json",
   "rules.md", "mcp_servers.json", "adblock.json", "cli_watcher_state.json", "plugins.json",
-  "media_store.json", // v2.11.0: Media Studio rows of a JSON-mode profile (SQLite profiles carry them in hivemind.db)
+  "media_store.json", // v2.11.0: Media Studio rows of a JSON-mode profile (SQLite profiles carry them in the database)
   "royal_sky.json", // v1.1.0: Royal-Sky workflows and switches (never the mode)
 ]);
 const TEXT_STORES = new Set(["rules.md"]);
@@ -640,7 +641,7 @@ async function writeEncryptedBackup({ dataDir, password, includeVault = true, de
 }
 
 /**
- * Create an encrypted `.hmdbackup` of the data folder (hivemind.db via the online backup API, else state.json), with
+ * Create an encrypted `.hmdbackup` of the data folder (RoyalSwarm.db via the online backup API, else state.json), with
  * the saved browser logins re-wrapped inside unless includeVault is false. Atomic, streamed write (0o600).
  */
 export async function createEncryptedBackup(opts = {}) {
@@ -795,6 +796,7 @@ function materializeBundleDb(bundle, tmpPath) {
 export async function applyRestorePayload({ dataDir, bundle, backupExisting = true, targetStorage = "auto", now = Date.now } = {}) {
   const dir = assertLocalPath(dataDir, "dataDir");
   fs.mkdirSync(dir, { recursive: true });
+  adoptLegacyDbName(dir, { now }); // DAT-18: before anything asks which storage this folder uses
   const target = targetStorage === "sqlite" || targetStorage === "json" ? targetStorage : detectTargetStorage(dir, bundle.sourceType);
   const ts = Number(now());
   const preRestoreBackups = [];
@@ -927,7 +929,7 @@ export function assertSyncDirSafe(dataDir, syncDir) {
   const d = canonicalDir(assertLocalPath(dataDir, "dataDir"));
   const sRaw = assertLocalPath(syncDir, "syncDir");
   const s = canonicalDir(sRaw);
-  const live = [DB_FILENAME, `${DB_FILENAME}-wal`, STATE_FILE, V2_MARKER_NAME].some((f) => fs.existsSync(path.join(sRaw, f)));
+  const live = [DB_FILENAME, `${DB_FILENAME}-wal`, LEGACY_DB_FILENAME, `${LEGACY_DB_FILENAME}-wal`, STATE_FILE, V2_MARKER_NAME].some((f) => fs.existsSync(path.join(sRaw, f)));
   if (isInside(d, s) || isInside(s, d) || live) throw backupErr(LIVE_DB_IN_SYNC_ERROR, 400, "ESYNCLIVE");
   return sRaw;
 }

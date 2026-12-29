@@ -52,7 +52,7 @@ export async function run(ctx) {
 
   // ---- ACT-03: one desktop click, claimed before any wait
   const route = blockAfter(idx, Math.max(0, idx.indexOf('p === "/api/app-actions/respond"')));
-  need(RULE.click, /if \(token && !tokenMatches\(String\(req\.headers\["x-hivemind-token"\] \|\| ""\), token\)\) return send\(res, 401/.test(route), `${IDX}: only the desktop token in the header may answer a card`);
+  need(RULE.click, /if \(token && !tokenMatches\(String\(windowToken\(req\) \?\? ""\), token\)\) return send\(res, 401/.test(route), `${IDX}: only the desktop token in the header may answer a card`);
   need(RULE.click, (idx.match(/appActions\.respond\(/g) || []).length === 1, `${IDX}: exactly one route answers cards`);
   for (const rel of ["server/remote_gateway.mjs", "server/v2_routes.mjs"]) need(RULE.click, !/app-actions|appActions/.test(src(rel)), `${rel}: a phone or peer must never reach an action card`);
   const respond = body(act, "  function respond(body)");

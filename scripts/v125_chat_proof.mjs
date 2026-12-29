@@ -34,7 +34,7 @@ const check = (ok, what) => { if (ok) notes.push(`ok   ${what}`); else errors.pu
 let demo = null; let browser = null; let ws = null; let profile = null;
 
 // ---- privacy guard (same rules as v12_docs_screenshots)
-const GENERIC = new Set(["user", "users", "admin", "administrator", "root", "runner", "test", "dev", "node", "build", "owner", "default", "guest", "public", "home", "desktop", "app", "hivemind", "your", "name", "demo"]);
+const GENERIC = new Set(["user", "users", "admin", "administrator", "root", "runner", "test", "dev", "node", "build", "owner", "default", "guest", "public", "home", "desktop", "app", "royalswarm", "your", "name", "demo"]);
 const reEsc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const PRIVACY = (() => {
   const terms = new Set(); const add = (v) => { const t = String(v || "").trim().toLowerCase(); if (t.length >= 3 && !GENERIC.has(t) && !/\s/.test(t)) terms.add(t); };

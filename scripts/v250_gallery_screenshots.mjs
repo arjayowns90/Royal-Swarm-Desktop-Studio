@@ -37,7 +37,7 @@ fs.mkdirSync(outDir, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const write = (f, t) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, t, "utf8"); };
 
-const GENERIC_ACCOUNTS = new Set(["user", "users", "admin", "administrator", "root", "runner", "runneradmin", "test", "tester", "dev", "developer", "node", "build", "builder", "owner", "default", "guest", "public", "home", "desktop", "vagrant", "ubuntu", "docker", "app", "hivemind", "your", "name", "demo"]);
+const GENERIC_ACCOUNTS = new Set(["user", "users", "admin", "administrator", "root", "runner", "runneradmin", "test", "tester", "dev", "developer", "node", "build", "builder", "owner", "default", "guest", "public", "home", "desktop", "vagrant", "ubuntu", "docker", "app", "royalswarm", "your", "name", "demo"]);
 const reEsc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function privacyRules() {
   const terms = new Set();
@@ -197,7 +197,7 @@ try {
   demoBaseDir = path.dirname(demo.dataDir);
   seedSyntheticStore(demo.homeDir, demo.dataDir, demo.projectDir);
   const token = demo.app.accessToken;
-  const hdr = { "content-type": "application/json", "x-hivemind-token": token };
+  const hdr = { "content-type": "application/json", "x-royalswarm-token": token };
   const apiCall = async (p, body) => {
     const r = await fetch(`${demo.url}${p}`, { method: body ? "POST" : "GET", headers: hdr, body: body ? JSON.stringify(body) : undefined });
     return r.json().catch(() => ({}));

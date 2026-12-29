@@ -321,16 +321,16 @@ describe("v1.2.3 Wave 2: export chat to Markdown + zero-flash bootstrap", () => 
       app.store.addMessage(t.id, { role: "user", text: "ship it" });
       app.store.addMessage(t.id, { role: "assistant", text: "Shipped." });
       assert.equal((await fetch(`${app.url}/api/threads/${t.id}/markdown`)).status, 401);
-      const r = await fetch(`${app.url}/api/threads/${t.id}/markdown`, { headers: { "x-hivemind-token": TOKEN } });
+      const r = await fetch(`${app.url}/api/threads/${t.id}/markdown`, { headers: { "x-royalswarm-token": TOKEN } });
       assert.equal(r.status, 200);
       assert.match(r.headers.get("content-type"), /text\/markdown/);
       assert.match(r.headers.get("content-disposition"), /attachment; filename="Release notes v1.2.3.md"; filename\*=UTF-8''Release%20notes%20v1\.2\.3\.md/);
       const md = await r.text();
       assert.match(md, /^# Release notes: v1\.2\.3\?/); assert.match(md, /### You — .*\n\nship it/); assert.match(md, /### Queen Bee — .*\n\nShipped\./);
-      assert.equal((await fetch(`${app.url}/api/threads/nope/markdown`, { headers: { "x-hivemind-token": TOKEN } })).status, 404);
+      assert.equal((await fetch(`${app.url}/api/threads/nope/markdown`, { headers: { "x-royalswarm-token": TOKEN } })).status, 404);
     });
     test("settings API accepts keybinds + window switches and refuses bad ones", async () => {
-      const post = (body) => fetch(`${app.url}/api/settings`, { method: "POST", headers: { "content-type": "application/json", "x-hivemind-token": TOKEN }, body: JSON.stringify(body) });
+      const post = (body) => fetch(`${app.url}/api/settings`, { method: "POST", headers: { "content-type": "application/json", "x-royalswarm-token": TOKEN }, body: JSON.stringify(body) });
       const ok = await post({ keybinds: K.defaultKeybinds(), closeToTray: false, trayNotifications: true, startWithWindows: false });
       assert.equal(ok.status, 200);
       assert.equal((await ok.json()).closeToTray, false);

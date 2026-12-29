@@ -215,7 +215,7 @@ async function boot(root, { queen = () => NO_DISPATCH, extra = {} } = {}) {
     } },
     ...extra,
   });
-  const H = { "content-type": "application/json", "x-hivemind-token": TOKEN };
+  const H = { "content-type": "application/json", "x-royalswarm-token": TOKEN };
   const call = async (method, url, body, headers = H) => {
     const res = await fetch(app.url + url, { method, headers, body: body === undefined ? undefined : (typeof body === "string" ? body : JSON.stringify(body)) });
     let data = null; try { data = await res.json(); } catch { data = null; }
@@ -484,16 +484,16 @@ describe("work timers on the REAL clock (real server, real processes)", () => {
       assert.equal({}.polluted, undefined, "Object.prototype untouched");
       assert.equal((await s.call("POST", "/api/work-timers", "{not json")).status, 400);
       assert.equal((await s.call("GET", "/api/work-timers", undefined, {})).status, 401, "missing token");
-      assert.equal((await s.call("POST", "/api/work-timers", { stop: { time: "10:45" } }, { "content-type": "application/json", "x-hivemind-token": "wrong" })).status, 401, "wrong token");
-      assert.equal((await s.call("POST", "/api/work-timers", JSON.stringify({ stop: { time: "10:45" } }), { "content-type": "text/plain", "x-hivemind-token": TOKEN })).status, 415, "JSON content-type required");
-      assert.equal((await s.call("DELETE", "/api/work-timers", undefined, { "x-hivemind-token": TOKEN })).status, 404);
-      assert.equal((await s.call("DELETE", "/api/work-timers/everything", undefined, { "x-hivemind-token": TOKEN })).status, 404);
+      assert.equal((await s.call("POST", "/api/work-timers", { stop: { time: "10:45" } }, { "content-type": "application/json", "x-royalswarm-token": "wrong" })).status, 401, "wrong token");
+      assert.equal((await s.call("POST", "/api/work-timers", JSON.stringify({ stop: { time: "10:45" } }), { "content-type": "text/plain", "x-royalswarm-token": TOKEN })).status, 415, "JSON content-type required");
+      assert.equal((await s.call("DELETE", "/api/work-timers", undefined, { "x-royalswarm-token": TOKEN })).status, 404);
+      assert.equal((await s.call("DELETE", "/api/work-timers/everything", undefined, { "x-royalswarm-token": TOKEN })).status, 404);
       assert.equal(readTimers(), before, "rejected requests never touched persisted state");
       // DELETE cancels cleanly
       assert.equal((await s.call("POST", "/api/work-timers", { start: { time: "06:00" } })).status, 200);
-      r = await s.call("DELETE", "/api/work-timers/stop", undefined, { "x-hivemind-token": TOKEN });
+      r = await s.call("DELETE", "/api/work-timers/stop", undefined, { "x-royalswarm-token": TOKEN });
       assert.deepEqual([r.status, r.data.stop.enabled, r.data.start.enabled], [200, false, true]);
-      r = await s.call("DELETE", "/api/work-timers/all", undefined, { "x-hivemind-token": TOKEN });
+      r = await s.call("DELETE", "/api/work-timers/all", undefined, { "x-royalswarm-token": TOKEN });
       assert.deepEqual([r.data.stop.enabled, r.data.start.enabled, r.data.startRemainingMs], [false, false, null]);
       assert.ok(s.app.workTimers.running);
     } finally { await s.close(); await rmDirRetry(root); }
@@ -556,7 +556,7 @@ describe("work timers UI (real headless Chrome)", { skip: findBrowser() ? false 
       assert.deepEqual(await page.evaluate(overflow), [], "no overflow after resizing the pane");
       // arm a stop timer 4 s out (exact target, like the +30m / +1h presets) and watch it fire live over SSE
       const target = Date.now() + 4000;
-      const r = await fetch(`${demo.url}/api/work-timers`, { method: "POST", headers: { "content-type": "application/json", "x-hivemind-token": demo.app.accessToken }, body: JSON.stringify({ stop: { targetAt: target, mode: "end_now" } }) });
+      const r = await fetch(`${demo.url}/api/work-timers`, { method: "POST", headers: { "content-type": "application/json", "x-royalswarm-token": demo.app.accessToken }, body: JSON.stringify({ stop: { targetAt: target, mode: "end_now" } }) });
       assert.equal(r.status, 200);
       await page.waitFor(`/^stop in [1-4]s$/.test(document.getElementById("wtCountdown").textContent)`, 3000);
       await page.waitFor(`document.getElementById("wtStopTime").value === ${JSON.stringify(hm(target))}`, 3000); // open rows follow an external change
@@ -681,7 +681,7 @@ describe("v1.2.29 UX polish (real headless Chrome 1440x900): compact ⏱ timer i
       await at(`document.getElementById("chatScroll")`);
       await page.waitFor(`document.getElementById("wtPanel").hidden`, 2000);
       // arm a stop timer: the closed ⏱ shows a red dot (no extra row) and the tooltip carries the summary
-      const r = await fetch(`${demo.url}/api/work-timers`, { method: "POST", headers: { "content-type": "application/json", "x-hivemind-token": demo.app.accessToken }, body: JSON.stringify({ stop: { targetAt: Date.now() + 2 * HOUR, mode: "wind_down" } }) });
+      const r = await fetch(`${demo.url}/api/work-timers`, { method: "POST", headers: { "content-type": "application/json", "x-royalswarm-token": demo.app.accessToken }, body: JSON.stringify({ stop: { targetAt: Date.now() + 2 * HOUR, mode: "wind_down" } }) });
       assert.equal(r.status, 200);
       await page.waitFor(`!document.getElementById("wtDot").hidden && document.getElementById("wtDot").dataset.kind === "stop"`, 4000);
       const armed = await page.evaluate(geo);

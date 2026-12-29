@@ -21,7 +21,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { DB_FILENAME, quickCheck } from "./db_store.mjs";
+import { DB_FILENAME, LEGACY_DB_FILENAME, quickCheck } from "./db_store.mjs";
 import { pruneClosedSnapshots } from "./scoped_snapshots.mjs"; // v2.6.0 Studio file copies
 import { isObj } from "./shared_utils.mjs";
 import { BACKUPS_DIR, CACHE_DIR, LEGACY_BACKUPS_DIR, backupBaseName, backupFile, cacheDir, cacheFile, readableCacheFile } from "./data_layout.mjs"; // v2.12.1 (DAT-12)
@@ -31,6 +31,8 @@ export const HYGIENE_TRASH_DIR = "hygiene-trash";
 export const LEGACY_BROWSER_PROFILE_DIR = "browser-profile";
 export const NATIVE_BROWSER_PROFILE_DIR = "browser-profile-native";
 export const LAST_GOOD_DB_NAME = `${DB_FILENAME}.last-good.bak`;
+/** The rolling copy from before v1.1.9: never renamed or replaced, still read (db_migrate.mjs takes the newest valid one). */
+export const LEGACY_LAST_GOOD_DB_NAME = `${LEGACY_DB_FILENAME}.last-good.bak`;
 const DAY = 24 * 60 * 60 * 1000;
 export const BACKUP_KEEP_YOUNGER_MS = 14 * DAY;
 export const BACKUP_KEEP_MIN_VALID = 3;
@@ -53,17 +55,20 @@ export const CLEAN_ACTIONS = Object.freeze(["clean", "purge_quarantine", "restor
 /** Exact names that are never touched by backup hygiene (checked BEFORE any grammar). */
 export const BACKUP_DENY_EXACT = Object.freeze([
   DB_FILENAME, `${DB_FILENAME}-wal`, `${DB_FILENAME}-shm`, `${DB_FILENAME}-journal`, LAST_GOOD_DB_NAME,
+  LEGACY_DB_FILENAME, `${LEGACY_DB_FILENAME}-wal`, `${LEGACY_DB_FILENAME}-shm`, `${LEGACY_DB_FILENAME}-journal`, LEGACY_LAST_GOOD_DB_NAME,
   "state.json", "v2_migrated.marker",
 ]);
-/** Name patterns that are never touched by backup hygiene (pre-v2 / corrupt / repair copies, last-good, staged restores, .hmdbackup). */
-export const BACKUP_DENY_PATTERNS = Object.freeze([/pre-v2-backup/i, /\.corrupt/i, /\.repair/i, /\.last-good\./i, /^restore-staged/i, /\.hmdbackup$/i]);
+/** Name patterns that are never touched by backup hygiene (pre-v2 / corrupt / repair copies, last-good, a second database set aside with chats in it, staged restores, .hmdbackup). */
+export const BACKUP_DENY_PATTERNS = Object.freeze([/pre-v2-backup/i, /\.corrupt/i, /\.repair/i, /\.last-good\./i, /\.superseded\./i, /^restore-staged/i, /\.hmdbackup$/i]);
 /** DB pool grammar (anchored, <dataDir> only). */
-export const DB_POOL_GRAMMAR = Object.freeze([/^hivemind\.db\.[\w.-]+\.bak$/, /^hivemind\.db\.bak-[\w.-]+$/]);
+export const DB_POOL_GRAMMAR = Object.freeze([/^(?:RoyalSwarm|hivemind)\.db\.[\w.-]+\.bak$/, /^(?:RoyalSwarm|hivemind)\.db\.bak-[\w.-]+$/]);
 /** State pool grammar (anchored, <dataDir> only). */
 export const STATE_POOL_GRAMMAR = Object.freeze([/^state\.backup\.[\w.-]+\.json$/, /^state\.json\.bak[\w.-]*$/]);
+/** A database without a chat that server/db_rename.mjs set aside: prunable, but never one of the 3 valid copies that are kept. */
+const EMPTY_DB_RE = /\.db\.empty\./;
 const SIDECARS = Object.freeze(["-wal", "-shm"]);
 /** Deny-listed names at the top level that are live data, not backup copies. */
-const LIVE_FILES = Object.freeze([DB_FILENAME, `${DB_FILENAME}-wal`, `${DB_FILENAME}-shm`, `${DB_FILENAME}-journal`, "state.json", "v2_migrated.marker"]);
+const LIVE_FILES = Object.freeze([...[DB_FILENAME, LEGACY_DB_FILENAME].flatMap((n) => [n, `${n}-wal`, `${n}-shm`, `${n}-journal`]), "state.json", "v2_migrated.marker"]);
 /** Where backups are looked for: the old top-level place first, then the two backup folders (v2.12.1, DAT-12). */
 const BACKUP_SCAN_DIRS = Object.freeze(["", BACKUPS_DIR, LEGACY_BACKUPS_DIR]);
 
@@ -90,7 +95,7 @@ export const ATTACHMENT_URL_RE = /\/api\/attachments\/([\w-]{1,80}\.(?:png|jpg|g
 /** Bare owned file names (paths in bee output / prompts) also count as references: a superset is always safer. */
 const OWNED_NAME_SCAN_RE = /(?<![\w-])((?:img|imp|gen|brw|wiz)_[\w-]{1,80}\.(?:png|jpg|gif|webp))/g;
 /** Temp files our own atomic writers leave behind (state_store, backup_sync, chat import). */
-export const OWNED_TMP_RES = Object.freeze([/\.tmp-\d+-[0-9a-f]{8}$/, /\.\d+\.[0-9a-f]{12}\.tmp$/, /^hivemind\.db\.(?:backup|restore)-[0-9a-f]{12}\.tmp(?:-wal|-shm|-journal)?$/]);
+export const OWNED_TMP_RES = Object.freeze([/\.tmp-\d+-[0-9a-f]{8}$/, /\.\d+\.[0-9a-f]{12}\.tmp$/, /^(?:RoyalSwarm|hivemind)\.db\.(?:backup|restore)-[0-9a-f]{12}\.tmp(?:-wal|-shm|-journal)?$/]);
 /** Working folders of the Guided Project Creator's AI runs and (v2.8.4) of the local image generator; a normal run removes its own, a crash leaves it behind. */
 const WIZARD_STAGE_RE = /^wiz_stage_[\w-]{1,80}$|^limg_stage_[\w-]{1,80}$/;
 const UPDATE_DIR_RE = /^upd-(\d+)\.(\d+)\.(\d+)(?:[-+][\w.]+)?-[\w]{6}$/;
@@ -173,14 +178,18 @@ export function readHygieneState(dataDir) {
   s.recovery = isObj(s.recovery) ? s.recovery : null;
   return s;
 }
+/** The notice of server/db_rename.mjs about a second or damaged chat database. It is said once, so no routine notice may replace it before the user has dismissed it (notice: null). */
+const DB_NOTICE_KIND = "database-name";
 export function writeHygieneState(dataDir, patch) {
-  const next = { ...readHygieneState(dataDir), ...patch };
+  const was = readHygieneState(dataDir);
+  const next = { ...was, ...patch };
+  if (was.notice?.kind === DB_NOTICE_KIND && patch.notice && patch.notice.kind !== DB_NOTICE_KIND) next.notice = was.notice;
   writeJsonAtomicSync(cacheFile(dataDir, HYGIENE_STATE_FILE), next);
   return next;
 }
 
 /**
- * v2.5.1: after hivemind.db was restored from its last-good copy, every older backup may hold newer chats than the live
+ * v2.5.1: after the database was restored from its last-good copy, every older backup may hold newer chats than the live
  * database. Until the user acknowledges the restore (POST /api/storage/config { acknowledgeRecovery: true }), no backup
  * is pruned and the last-good copy is not replaced. Persisted, so a restart does not silently resume rotation.
  */
@@ -269,7 +278,7 @@ export async function analyzeBackups(dataDir, { now = Date.now(), validateDb = v
     const keep = new Set();
     let validCount = 0;
     for (const u of list) {
-      if (validCount < keepMinValid) {
+      if (validCount < keepMinValid && !EMPTY_DB_RE.test(u.name)) {
         u.valid = pool === "db" ? Boolean(validateDb(path.join(dataDir, u.name))) : Boolean(await validateState(path.join(dataDir, u.name)));
         if (u.valid) { validCount++; keep.add(u.name); u.keptBy = "newest-valid"; await tick(); continue; }
       }
@@ -324,7 +333,7 @@ export async function enforceBackupRetention(dataDir, { now = Date.now, force = 
 }
 
 /**
- * Weekly `backups/hivemind.db.last-good.bak` refresh through a SQLite online snapshot: quick_check the live DB, VACUUM INTO an
+ * Weekly `backups/RoyalSwarm.db.last-good.bak` refresh through a SQLite online snapshot: quick_check the live DB, VACUUM INTO an
  * owned temp file, quick_check that copy, then one atomic rename. A failed step leaves the previous copy untouched.
  */
 export async function refreshLastGoodDb({ dataDir, db }) {

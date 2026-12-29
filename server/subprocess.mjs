@@ -4,11 +4,12 @@
 //  - npm-style `.cmd` / `.bat` shims that only launch a Node script are resolved to `node <script.js>` directly, so
 //    cmd.exe is never spawned for them. cmd.exe /d /s /c is only a fallback for non-Node batch files.
 //  - PowerShell always gets -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden.
-//  - The server's per-launch HIVEMIND_ACCESS_TOKEN is stripped from every child environment.
+//  - The server's per-launch ROYALSWARM_ACCESS_TOKEN is stripped from every child environment.
 //  - Single exception: launchDesktop() (v1.2.2 chat links) starts GUI launchers only (see GUI_LAUNCHERS).
 import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { brandEnv, brandEnvNames, dropBrandEnv } from "./brand_names.mjs"; // v1.1.9 (DAT-19)
 
 /**
  * v1.2.4 zero-flash environment for every background child. `AGY_CLI_DISABLE_AUTO_UPDATE=true` (agy honours only "true", never "1") is Antigravity's official
@@ -22,7 +23,7 @@ export function withZeroFlashEnv(env) {
   return out;
 }
 
-const OWN_SECRETS = Object.freeze(["HIVEMIND_ACCESS_TOKEN", "HIVEMIND_SKY_KEY"]);
+const OWN_SECRETS = Object.freeze(["ACCESS_TOKEN", "SKY_KEY"].flatMap(brandEnvNames));
 /** Copy of env without the server's per-launch API access token and Royal-Sky key (any letter case): child processes never see them. */
 export function stripAccessToken(env = process.env) {
   const out = { ...env };
@@ -88,7 +89,7 @@ export function resolveDirectCommand(file, args = [], { platform = process.platf
 function hiddenOptions(opts = {}, resolved) {
   const { resolveOptions, execFileImpl, spawnImpl, noHelper, execHelper, reapTree, ...rest } = opts; // eslint-disable-line no-unused-vars
   const env = withZeroFlashEnv(stripAccessToken(rest.env || process.env));
-  delete env.HIVEMIND_EXEC_HELPER;
+  dropBrandEnv(env, "EXEC_HELPER");
   const out = { ...rest, env, windowsHide: true };
   if (resolved.viaCmd) out.windowsVerbatimArguments = true;
   return out;
@@ -108,7 +109,7 @@ export function wrapWithExecHelper(resolved, opts = {}) {
   // Never rewrite calls when a unit test supplies a mock execFileImpl / spawnImpl without explicitly passing execHelper.
   const helper = opts.execHelper !== undefined
     ? opts.execHelper
-    : ((opts.execFileImpl || opts.spawnImpl) ? null : (process.env.HIVEMIND_EXEC_HELPER || null));
+    : ((opts.execFileImpl || opts.spawnImpl) ? null : (brandEnv(process.env, "EXEC_HELPER") ?? null));
   if (!helper || resolved.file === helper) return resolved;
   const exists = opts.resolveOptions?.exists || fs.existsSync;
   if (!exists(helper)) return resolved;

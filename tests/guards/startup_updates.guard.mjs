@@ -38,7 +38,7 @@ export async function run(ctx) {
     if (!/\.creation_flags\(\s*CREATE_NO_WINDOW\s*\)/.test(run)) inst.push(`${LIB}: the update installer must run with CREATE_NO_WINDOW`);
     if (!/INSTALL_TIMEOUT/.test(run)) inst.push(`${LIB}: the update installer wait must be bounded by INSTALL_TIMEOUT`);
   }
-  if (!/\.env\(\s*handoff::HANDOFF_ARGS_ENV\s*,\s*webview_args\(\)\s*\)/.test(fnBody(lib, "handoff_to_new_version"))) inst.push(`${LIB}: handoff_to_new_version must pass webview_args() through HANDOFF_ARGS_ENV`);
+  if (!/\.envs\(\s*handoff::HANDOFF_ARGS_ENV\.map\(\|name\| \(name, webview_args\(\)\)\)\s*\)/.test(fnBody(lib, "handoff_to_new_version"))) inst.push(`${LIB}: handoff_to_new_version must pass webview_args() through HANDOFF_ARGS_ENV`);
   out.push(verdict("startup_updates:installer-silent", inst));
 
   const nsis = ctx.list({ under: "src-tauri/nsis", ext: [".nsh", ".nsi"] });

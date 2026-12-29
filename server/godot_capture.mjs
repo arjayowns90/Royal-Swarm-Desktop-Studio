@@ -6,11 +6,13 @@
 //    compiled script or a call made by name at run time stays out of its sight.
 import fs from "node:fs";
 import path from "node:path";
+import { bothBrandEnv } from "./brand_names.mjs"; // v1.1.9 (DAT-19)
 
 /** Set by the server for every capture launch, so a game can keep its window settings to itself. A contract cannot set it. */
-export const CAPTURE_ENV = Object.freeze({ HIVEMIND_CAPTURE: "1" });
-export const CAPTURE_GUARD_LINE = 'if OS.has_environment("HIVEMIND_CAPTURE"): return';
-const CAPTURE_GUARD_LINE_CS = 'if (OS.HasEnvironment("HIVEMIND_CAPTURE")) return;';
+/** Both names: a game made before v1.1.9 looks for the old one. */
+export const CAPTURE_ENV = Object.freeze(bothBrandEnv({ CAPTURE: "1" }));
+export const CAPTURE_GUARD_LINE = 'if OS.has_environment("ROYALSWARM_CAPTURE"): return';
+const CAPTURE_GUARD_LINE_CS = 'if (OS.HasEnvironment("ROYALSWARM_CAPTURE")) return;';
 
 const MAX_ENTRIES = 200_000;
 const MAX_SCRIPT_BYTES = 4 * 1024 * 1024;
@@ -95,8 +97,8 @@ function windowNames(code, lang) {
 }
 
 const ATOM = {
-  gd: /^OS\s*\.\s*(?:has_environment\(\s*["']HIVEMIND_CAPTURE["']\s*\)|get_environment\(\s*["']HIVEMIND_CAPTURE["']\s*\)(?:\s*(?:!=\s*(?:""|'')|==\s*["']1["']))?|has_feature\(\s*["']movie["']\s*\))$/,
-  cs: /^(?:OS\s*\.\s*(?:HasEnvironment\(\s*"HIVEMIND_CAPTURE"\s*\)|GetEnvironment\(\s*"HIVEMIND_CAPTURE"\s*\)\s*(?:!=\s*""|==\s*"1")|HasFeature\(\s*"movie"\s*\))|(?:System\s*\.\s*)?Environment\s*\.\s*GetEnvironmentVariable\(\s*"HIVEMIND_CAPTURE"\s*\)\s*(?:!=\s*null|==\s*"1"))$/,
+  gd: /^OS\s*\.\s*(?:has_environment\(\s*["'](?:ROYALSWARM|HIVEMIND)_CAPTURE["']\s*\)|get_environment\(\s*["'](?:ROYALSWARM|HIVEMIND)_CAPTURE["']\s*\)(?:\s*(?:!=\s*(?:""|'')|==\s*["']1["']))?|has_feature\(\s*["']movie["']\s*\))$/,
+  cs: /^(?:OS\s*\.\s*(?:HasEnvironment\(\s*"(?:ROYALSWARM|HIVEMIND)_CAPTURE"\s*\)|GetEnvironment\(\s*"(?:ROYALSWARM|HIVEMIND)_CAPTURE"\s*\)\s*(?:!=\s*""|==\s*"1")|HasFeature\(\s*"movie"\s*\))|(?:System\s*\.\s*)?Environment\s*\.\s*GetEnvironmentVariable\(\s*"(?:ROYALSWARM|HIVEMIND)_CAPTURE"\s*\)\s*(?:!=\s*null|==\s*"1"))$/,
 };
 /** Is this condition surely true during a capture? Only plain "or" lists count; anything cleverer is a no. */
 function capturing(condition, lang) {
@@ -192,7 +194,7 @@ export function scanWindowCalls(projectDir) {
   const scriptHit = hits.find((h) => /\.(?:gd|cs)$/i.test(h.file));
   const fixHint = scriptHit
     ? `Put this line at the start of that function: ${/\.cs$/i.test(scriptHit.file) ? CAPTURE_GUARD_LINE_CS : CAPTURE_GUARD_LINE}`
-    : "Set [display] window/size/mode=0 in project.godot (Godot ignores --windowed when mode is fullscreen/maximized) and apply fullscreen only at runtime after checking HIVEMIND_CAPTURE.";
+    : "Set [display] window/size/mode=0 in project.godot (Godot ignores --windowed when mode is fullscreen/maximized) and apply fullscreen only at runtime after checking ROYALSWARM_CAPTURE.";
   return { ok: false, reason: "fullscreen_risk", detail: `${hits.slice(0, 3).map((h) => `${h.file}:${h.line}`).join(", ")}${hits.length > 3 ? ` and ${hits.length - 3} more` : ""} can show the game window on your screen, so nothing was started. ${fixHint}`, hits: hits.slice(0, MAX_HITS) };
 }
 

@@ -547,7 +547,7 @@ describe("v1.2.8 API: /api/sync/status, /api/sync/now, /api/sync/config, /api/sy
     liveSyncOptions: { startDelayMs: 60_000, pollMs: 0, watch: false },
   });
   const call = async (app, method, p, body, token = TOKEN) => {
-    const res = await fetch(`${app.url}${p}`, { method, headers: { ...(token ? { "x-hivemind-token": token } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined });
+    const res = await fetch(`${app.url}${p}`, { method, headers: { ...(token ? { "x-royalswarm-token": token } : {}), ...(body !== undefined ? { "content-type": "application/json" } : {}) }, body: body !== undefined ? JSON.stringify(body) : undefined });
     let data = null; try { data = await res.json(); } catch { data = null; }
     return { status: res.status, data };
   };
@@ -754,7 +754,7 @@ describe("v1.2.8 Antigravity Catch-Up Handoff (server/handoff.mjs)", () => {
       hardwareOptions: { probe: async () => ({ cpuModel: "Test CPU", cpuCores: 8, totalRamGb: 32, gpuModel: "Test GPU", vramTotalGb: 16, platform: "test", detectedAt: 1 }), freemem: () => 24 * GB, totalmem: () => 32 * GB, gpuLiveProbe: async () => ({ gpuPct: null, vramUsed: null }), gpuCacheMs: 0 },
       guardOptions: { launchStaggerMs: 0 }, keystoreOptions: { protector: "aes" }, startScheduler: false, liveSyncOptions: false,
     });
-    const get = async (p, token = TOKEN) => { const res = await fetch(`${app.url}${p}`, { headers: token ? { "x-hivemind-token": token } : {} }); let d = null; try { d = await res.json(); } catch { d = null; } return { status: res.status, data: d }; };
+    const get = async (p, token = TOKEN) => { const res = await fetch(`${app.url}${p}`, { headers: token ? { "x-royalswarm-token": token } : {} }); let d = null; try { d = await res.json(); } catch { d = null; } return { status: res.status, data: d }; };
     try {
       assert.equal((await get(`/api/threads/${agyId}/handoff`, null)).status, 401);
       assert.equal((await get(`/api/threads/${agyId}/handoff`, "0".repeat(64))).status, 401);

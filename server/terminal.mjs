@@ -9,6 +9,7 @@ import crypto from "node:crypto";
 import { CliBusyError, isCliUpdating, registerActivity, unregisterActivity } from "./cli_lock.mjs";
 import { whichOnPath } from "./discovery.mjs";
 import { killProcessTree, stripAccessToken } from "./runners.mjs";
+import { dropBrandEnv } from "./brand_names.mjs"; // v1.1.9 (DAT-19)
 import { psHiddenArgs, resolveDirectCommand, spawnHidden, withZeroFlashEnv, wrapWithExecHelper } from "./subprocess.mjs";
 
 export const TERMINAL_KINDS = Object.freeze({
@@ -83,7 +84,7 @@ export function buildSignInLaunch(cli, binPath, { platform = process.platform, e
   const targetExe = resolved.viaCmd ? bin : resolved.file;
   const targetArgs = resolved.viaCmd ? [...spec.args] : [...resolved.args];
   const cleanEnv = withZeroFlashEnv(stripAccessToken(env || process.env));
-  delete cleanEnv.HIVEMIND_EXEC_HELPER;
+  dropBrandEnv(cleanEnv, "EXEC_HELPER");
   delete cleanEnv.NO_COLOR;
   delete cleanEnv.FORCE_COLOR;
   delete cleanEnv.TERM;
@@ -255,7 +256,7 @@ export class TerminalManager {
     const r = wrapWithExecHelper(resolveDirectCommand(cmd.file, cmd.args || []), { spawnImpl: this.spawnImpl === spawn ? null : this.spawnImpl, reapTree: false });
     const file = r.file; const args = r.args; const extra = r.viaCmd ? { windowsVerbatimArguments: true } : {};
     const env = withZeroFlashEnv(stripAccessToken({ ...process.env, FORCE_COLOR: "0", NO_COLOR: "1", TERM: "dumb", ...(cmd.env || {}) }));
-    delete env.HIVEMIND_EXEC_HELPER;
+    dropBrandEnv(env, "EXEC_HELPER");
     const id = `term_${crypto.randomBytes(5).toString("hex")}`;
     // v2.5.1 (#13): final check + registration + spawn in ONE synchronous tick (an update may have started meanwhile)
     if (cli && !registerActivity(cli, id)) throw updatingError(cli);

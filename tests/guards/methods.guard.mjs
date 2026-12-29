@@ -141,7 +141,7 @@ export async function run(ctx) {
     need(/"--windowed", "--single-window", \.\.\.extraArgs/.test(proof) && /--windowed --single-window/.test(words) && ["--fullscreen", "-f", "--maximized", "-m", "--always-on-top", "-t"].every((a) => !P.buildGodotCaptureCommand({ godotPath: "C:/tools/godot.exe", projectDir: "C:/game", outDir: "C:/out", extraArgs: [a] }).ok), `${PROOF}: the Godot capture stays windowed, and no switch may show it`);
     const godot = fn(proof, "captureGodot"); const custom = fn(proof, "captureCommand");
     need(before(godot, /scanWindowCalls\(projectDir\)/, /runCheckCommand\(/) && before(godot, /pickProofScene\(projectDir/, /runCheckCommand\(/) && before(custom, /godotCommandRisk\(v\.command, cwd\)/, /runCmd\(/), `${PROOF}: the fullscreen scan and the scene choice come before every launch, the import included`);
-    need((godot.match(/env: CAPTURE_ENV/g) || []).length === 2 && /env: CAPTURE_ENV/.test(custom), `${PROOF}: every capture launch must carry HIVEMIND_CAPTURE`);
+    need((godot.match(/env: CAPTURE_ENV/g) || []).length === 2 && /env: CAPTURE_ENV/.test(custom), `${PROOF}: every capture launch must carry ROYALSWARM_CAPTURE`);
     const S = await load(SCENE);
     need(S.windowCallsIn("func a(m):\n\tDisplayServer.window_set_mode(m)\n").length === 1 && S.windowCallsIn(`func a(m):\n\t${S.CAPTURE_GUARD_LINE}\n\tDisplayServer.window_set_mode(m)\n`).length === 0 && S.isMenuLike("ui/title_screen.tscn") && !S.isMenuLike("fight.tscn"), `${SCENE}: an unguarded window call is found, the advised line settles it, and a title scene is no proof`);
     need(!/child_process|\bspawn|writeFile/.test(src(SCENE)), `${SCENE}: it only reads`);

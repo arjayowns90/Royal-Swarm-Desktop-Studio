@@ -355,7 +355,7 @@ describe("the finished job stays in sight (HST-13)", () => {
     after(async () => { await page?.close(); try { await demo?.close(); } catch { /* closed */ } await rmDirRetry(demo?.dataDir); });
 
     test("compaction and Fresh Start archive the message, the card with all four buttons stays, also after a reload", async () => {
-      const r = await (await fetch(`${demo.url}/api/threads/${tid}/compact`, { method: "POST", headers: { "content-type": "application/json", "x-hivemind-token": demo.app.accessToken }, body: "{}" })).json();
+      const r = await (await fetch(`${demo.url}/api/threads/${tid}/compact`, { method: "POST", headers: { "content-type": "application/json", "x-royalswarm-token": demo.app.accessToken }, body: "{}" })).json();
       assert.equal(r.compacted, true); await sleep(500); assert.equal(await ev(card), true, "after compaction");
       store.setMessages(tid, [{ id: "fresh1", role: "system", text: "Fresh start", at: Date.now(), meta: { compacted: true, compactedCount: 5, freshNote: "## Goal\nx" } }], { requireArchive: true });
       assert.equal(store.getMessages(tid).some((m) => m.meta?.studioJobId), false, "the old message is archived");

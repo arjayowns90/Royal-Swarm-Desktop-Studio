@@ -12,7 +12,7 @@ import { StateStore } from "../server/state_store.mjs";
 import { runNotesHtml } from "../web/pivot_card.js";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v2120-motion-")); const closers = [];
-process.env.HIVEMIND_DESKTOP_DATA_DIR = path.join(root, "default"); process.env.CLI_SWARM_STATE = path.join(root, "board.json"); // never the real folder
+process.env.ROYALSWARM_DATA_DIR = path.join(root, "default"); process.env.CLI_SWARM_STATE = path.join(root, "board.json"); // never the real folder
 after(() => { for (const c of closers) c(); try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* a slow antivirus may still hold a file */ } });
 let n = 0; const tmp = (tag) => { const d = path.join(root, `${tag}-${++n}`); fs.mkdirSync(d, { recursive: true }); return d; };
 

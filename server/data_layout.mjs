@@ -4,7 +4,7 @@
 //   backups/         every safety copy Royal-Swarm writes (*.bak, *.pre-restore-*, rolling last-good copies, damaged files)
 //   backups/legacy/  copies that older versions left at the top level, moved here once
 //   cache/           internal, per-machine state that is rebuilt when missing (CACHE_FILES)
-// hivemind.db (+ -wal / -shm), rules.md, pc_specs.md, claude_rate_limits.json, fable_rate_limits.json,
+// RoyalSwarm.db (+ -wal / -shm; hivemind.db before v1.1.9), rules.md, pc_specs.md, claude_rate_limits.json, fable_rate_limits.json,
 // shell-settings.json, window_state.json, ui_memory.json, browser_data.json and v2_migrated.marker stay at the top level:
 // the Rust shell, external plugins or the user's own rules read them there.
 //
@@ -25,12 +25,15 @@ export const CACHE_FILES = Object.freeze([
 ]);
 /** Names the migration never moves, renames or removes, whatever a pattern says. */
 export const ROOT_FILES = Object.freeze([
+  "RoyalSwarm.db", "RoyalSwarm.db-wal", "RoyalSwarm.db-shm", "RoyalSwarm.db-journal",
   "hivemind.db", "hivemind.db-wal", "hivemind.db-shm", "hivemind.db-journal", "state.json", "v2_migrated.marker",
   "rules.md", "pc_specs.md", "claude_rate_limits.json", "fable_rate_limits.json",
   "shell-settings.json", "window_state.json", "ui_memory.json", "browser_data.json",
 ]);
+/** ROOT_FILES for a look-up that ignores upper and lower case. */
+const ROOT_FILES_LOWER = Object.freeze(ROOT_FILES.map((n) => n.toLowerCase()));
 /** Rolling recovery copies that are still in use: they move to backups/ itself, never to backups/legacy/. */
-export const ROLLING_BACKUPS = Object.freeze(["hivemind.db.last-good.bak", "state.json.last-good.bak"]);
+export const ROLLING_BACKUPS = Object.freeze(["RoyalSwarm.db.last-good.bak", "hivemind.db.last-good.bak", "state.json.last-good.bak"]);
 /** Every folder a backup can be in, newest home first ("" = the old place at the top level). */
 export const BACKUP_SEARCH_DIRS = Object.freeze([BACKUPS_DIR, LEGACY_BACKUPS_DIR, ""]);
 export const STALE_TMP_AGE_MS = 60 * 60 * 1000;
@@ -122,7 +125,7 @@ export function listBackupNames(dataDir, re) {
   return out;
 }
 
-const COPY_OF_LIVE_RE = /^(?:hivemind\.db|state\.json)(?:$|\.)/i;
+const COPY_OF_LIVE_RE = /^(?:royalswarm\.db|hivemind\.db|state\.json)(?:$|\.)/i;
 /** Is this bare name in a backup folder a copy of the database or of state.json? No sidecar and no half-written file. */
 export function isBackupCopyName(name) {
   const n = String(name ?? "");
@@ -264,7 +267,7 @@ export function migrateDataLayout(dataDir, { now = Date.now, log = null } = {}) 
   let names = [];
   try { names = fs.readdirSync(dataDir); } catch { return out; }
   for (const n of names) {
-    if (ROOT_FILES.includes(n.toLowerCase())) continue;
+    if (ROOT_FILES_LOWER.includes(n.toLowerCase())) continue;
     try { const st = fs.lstatSync(path.join(dataDir, n)); if (st.isFile()) files.add(n); } catch { /* gone meanwhile */ }
   }
   const attempt = (name, kind, fn) => {

@@ -1,6 +1,6 @@
 # Live Windows shell probe for the desktop app (Windows only, PowerShell 5.1+):
 #   powershell -ExecutionPolicy Bypass -File scripts/win_shell_probe.ps1 -Exe <royal-swarm-desktop-studio.exe> [-Seconds 10] [-AltTab]
-# Launches the exe on throw-away data dirs (HIVEMIND_DESKTOP_DATA_DIR + HIVEMIND_DATA_DIR, HIVEMIND_NO_TRAY=1), traces
+# Launches the exe on throw-away data dirs (ROYALSWARM_DATA_DIR, ROYALSWARM_NO_TRAY=1), traces
 # every top-level window of the process every 15 ms (visible / DWMWA_CLOAKED), then reports:
 #   - FLASHES: 15 ms samples after the splash appeared where NO app window was on screen (desktop showing through),
 #   - the real taskbar buttons (Shell_TrayWnd, UIAutomation TreeScope.Descendants, Name contains "Royal-Swarm Desktop Studio"),
@@ -184,8 +184,8 @@ public static class HmdShellProbe {
 "@
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("hmd-shell-probe-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
-New-Item -ItemType Directory -Force -Path "$tmp\desktop", "$tmp\data" | Out-Null
-$env:HIVEMIND_DESKTOP_DATA_DIR = "$tmp\desktop"; $env:HIVEMIND_DATA_DIR = "$tmp\data"; $env:HIVEMIND_NO_TRAY = "1"
+New-Item -ItemType Directory -Force -Path "$tmp\data" | Out-Null
+$env:ROYALSWARM_DATA_DIR = "$tmp\data"; $env:ROYALSWARM_NO_TRAY = "1"
 $before = [HmdShellProbe]::TaskbarButtons("Royal-Swarm Desktop Studio")
 "taskbar before launch: " + ($(if ($before.Count) { $before -join " | " } else { "(no Royal-Swarm Desktop Studio button)" }))
 $p = Start-Process -FilePath $Exe -PassThru

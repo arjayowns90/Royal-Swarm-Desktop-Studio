@@ -423,7 +423,7 @@ describe("Studio with a proof gate", () => {
 function request(app, method, url, body, { token = app.accessToken, raw = false } = {}) {
   return new Promise((resolve, reject) => {
     const data = body === undefined ? null : JSON.stringify(body);
-    const r = http.request({ host: "127.0.0.1", port: app.port, method, path: url, headers: { ...(token ? { "x-hivemind-token": token } : {}), ...(data ? { "content-type": "application/json", "content-length": Buffer.byteLength(data) } : {}) } }, (res) => {
+    const r = http.request({ host: "127.0.0.1", port: app.port, method, path: url, headers: { ...(token ? { "x-royalswarm-token": token } : {}), ...(data ? { "content-type": "application/json", "content-length": Buffer.byteLength(data) } : {}) } }, (res) => {
       const parts = []; res.on("data", (c) => parts.push(c)); res.on("end", () => { const buf = Buffer.concat(parts); let j = null; if (!raw) { try { j = JSON.parse(buf.toString("utf8")); } catch { /* not JSON */ } } resolve({ status: res.statusCode, type: res.headers["content-type"], body: raw ? buf : j }); });
     }); r.on("error", reject); r.end(data);
   });
@@ -589,7 +589,7 @@ describe("post-build audit: the upgrade dialog", () => {
   const hit = (sel) => ({ closest: (s) => (s === sel ? {} : null) });
   async function withDom(fn) {
     await import("../web/methods_upgrade.js"); const old = globalThis.document; const body = node("body"); globalThis.document = { body, activeElement: null, createElement: node, getElementById: (id) => { throw new Error(`touched #${id}`); }, querySelector: (q) => { throw new Error(`touched ${q}`); } };
-    try { await fn(globalThis.HivemindMethodsUpgrade, body); } finally { if (old === undefined) delete globalThis.document; else globalThis.document = old; }
+    try { await fn(globalThis.RoyalSwarmMethodsUpgrade, body); } finally { if (old === undefined) delete globalThis.document; else globalThis.document = old; }
   }
   test("with modal(): an overlay of its own, one stable root, the injected api, and onUpgraded even when it was closed meanwhile", () => withDom(async (ui, body) => {
     const calls = []; let opened = null; let root = null; let shut = 0; const done = []; let release; const wait = new Promise((r) => { release = r; });

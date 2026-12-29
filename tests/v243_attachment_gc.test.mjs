@@ -132,7 +132,7 @@ describe("v2.4.3 DAT-10 attachment GC", () => {
     healthyStore(d, ["img_live.png"]).store.close();
     const app = await startServer({ dataDir: d, swarmStatePath: path.join(d, "swarm.json"), homeDir: tmp("home"), port: 0, requireAuth: true, updatePollMs: 0, startScheduler: false, storageHygiene: false });
     t.after(() => app.close());
-    const H = { "x-hivemind-token": app.accessToken, "content-type": "application/json" };
+    const H = { "x-royalswarm-token": app.accessToken, "content-type": "application/json" };
     const get = (p) => fetch(`${app.url}${p}`, { headers: H });
     const post = (p, b) => fetch(`${app.url}${p}`, { method: "POST", headers: H, body: JSON.stringify(b) });
     for (const n of ["img_live.png", "img_heal.png", "img_back.png", "img_gone.png", "img_young.png"]) att(d, n, n === "img_young.png" ? 1 : 10);

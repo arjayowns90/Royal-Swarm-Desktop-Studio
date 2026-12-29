@@ -62,7 +62,7 @@ describe("v1.2.23 unit: interactive native sign-in launch specs (Windows / macOS
     const shimBody = '@ECHO off\r\n"%_prog%"  "%dp0%\\node_modules\\@qwen-code\\qwen-code\\cli-entry.js" %*\r\n';
     const spec = buildSignInLaunch("qwen", fakeShim, {
       platform: "win32",
-      env: { PATH: "C:\\Windows", HIVEMIND_ACCESS_TOKEN: "secret-tok", HIVEMIND_EXEC_HELPER: "C:\\helper.exe", NO_COLOR: "1", FORCE_COLOR: "0", TERM: "dumb" },
+      env: { PATH: "C:\\Windows", ROYALSWARM_ACCESS_TOKEN: "secret-tok", ROYALSWARM_EXEC_HELPER: "C:\\helper.exe", NO_COLOR: "1", FORCE_COLOR: "0", TERM: "dumb" },
       resolveOptions: {
         nodePath: "C:\\Program Files\\nodejs\\node.exe",
         readFile: () => shimBody,
@@ -78,8 +78,8 @@ describe("v1.2.23 unit: interactive native sign-in launch specs (Windows / macOS
     assert.equal(spec.env.HMD_SIGNIN_EXE, "C:\\Program Files\\nodejs\\node.exe");
     assert.deepEqual(JSON.parse(spec.env.HMD_SIGNIN_ARGS), [fakeScript]);
     assert.equal(spec.env.HMD_SIGNIN_TITLE, "Royal-Swarm — Sign in to Qwen Code");
-    assert.equal(spec.env.HIVEMIND_ACCESS_TOKEN, undefined);
-    assert.equal(spec.env.HIVEMIND_EXEC_HELPER, undefined);
+    assert.equal(spec.env.ROYALSWARM_ACCESS_TOKEN, undefined);
+    assert.equal(spec.env.ROYALSWARM_EXEC_HELPER, undefined);
     assert.equal(spec.env.NO_COLOR, undefined);
     assert.equal(spec.env.FORCE_COLOR, undefined);
     assert.equal(spec.env.TERM, undefined);
@@ -122,13 +122,13 @@ describe("v1.2.23 unit: interactive native sign-in launch specs (Windows / macOS
     child.unref = () => {};
     let exited = 0;
     const r = launchSignInTerminal("qwen", "C:\\demo\\qwen.exe", {
-      platform: "win32", env: { HIVEMIND_ACCESS_TOKEN: "tok" },
+      platform: "win32", env: { ROYALSWARM_ACCESS_TOKEN: "tok" },
       spawnImpl: (file, args, opts) => { seen = { file, args, opts }; return child; },
       onExit: (ev) => { exited++; assert.equal(ev.cli, "qwen"); assert.equal(ev.exitCode, 0); },
     });
     assert.equal(r.ok, true); assert.equal(r.mode, "external"); assert.equal(r.pid, 7788);
     assert.equal(seen.opts.windowsHide, true);
-    assert.equal(seen.opts.env.HIVEMIND_ACCESS_TOKEN, undefined);
+    assert.equal(seen.opts.env.ROYALSWARM_ACCESS_TOKEN, undefined);
     child.emit("close", 0);
     child.emit("error", new Error("late"));
     assert.equal(exited, 1, "onExit fires at most once");
@@ -141,10 +141,10 @@ describe("v1.2.23 server: POST /api/setup/signin route & auto-recheck on window 
   const launched = [];
   const call = (p, body, { token = demo.app.accessToken } = {}) => fetch(demo.url + p, {
     method: "POST",
-    headers: { "content-type": "application/json", ...(token ? { "x-hivemind-token": token } : {}) },
+    headers: { "content-type": "application/json", ...(token ? { "x-royalswarm-token": token } : {}) },
     body: JSON.stringify(body ?? {}),
   });
-  const qwenOf = async () => (await (await fetch(`${demo.url}/api/providers`, { headers: { "x-hivemind-token": demo.app.accessToken } })).json()).providers.find((p) => p.id === "qwen");
+  const qwenOf = async () => (await (await fetch(`${demo.url}/api/providers`, { headers: { "x-royalswarm-token": demo.app.accessToken } })).json()).providers.find((p) => p.id === "qwen");
 
   before(async () => {
     const discover = async (_settings, { telemetry = null, authFailedClis = null } = {}) => {

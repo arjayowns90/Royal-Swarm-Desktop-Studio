@@ -128,7 +128,7 @@ describe("A. project folders: extraFolders / project path / plannedPath can't re
     const main = wsDir();
     const srv = await startServer({ dataDir: path.join(dir, "data"), swarmStatePath: path.join(dir, "swarm.json"), port: 0, accessToken: "tok", liveSyncOptions: false, startScheduler: false, homeDir: dir, runners: makeFakeRunners() });
     try {
-      const call = (p, body, method = "POST") => fetch(`${srv.url}${p}`, { method, headers: { "content-type": "application/json", "x-hivemind-token": "tok" }, ...(body ? { body: JSON.stringify(body) } : {}) });
+      const call = (p, body, method = "POST") => fetch(`${srv.url}${p}`, { method, headers: { "content-type": "application/json", "x-royalswarm-token": "tok" }, ...(body ? { body: JSON.stringify(body) } : {}) });
       assert.equal((await call("/api/projects", { name: "Evil", path: main, plannedPath: path.join(srv.store.dataDir, "state.json") })).status, 400);
       const created = await call("/api/projects", { name: "Main", path: main });
       assert.equal(created.status, 201);

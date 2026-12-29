@@ -176,7 +176,7 @@ describe("v2.4.2 H1 / M11: complete, verifiable, non-truncating backup & restore
     const app = await startServer({ dataDir: d, swarmStatePath: path.join(d, "swarm.json"), homeDir: tmp("home"), port: 0, requireAuth: true, updatePollMs: 0 });
     t.after(() => app.close());
     for (let i = 0; i < 3; i++) w(path.join(d, "attachments", `a${i}.bin`), crypto.randomBytes(64 * 1024));
-    const post = (p, body) => fetch(`${app.url}${p}`, { method: "POST", headers: { "x-hivemind-token": app.accessToken, "content-type": "application/json" }, body: JSON.stringify(body) });
+    const post = (p, body) => fetch(`${app.url}${p}`, { method: "POST", headers: { "x-royalswarm-token": app.accessToken, "content-type": "application/json" }, body: JSON.stringify(body) });
     const full = await (await post("/api/backup/export", { outPath: path.join(tmp("x"), "a.hmdbackup"), password: PW })).json();
     assert.equal(full.includedAttachments, 3);
     assert.deepEqual(full.skippedAttachments, []);

@@ -170,7 +170,7 @@ test("scheduled HTTP API: token, CRUD, Run Now, SSE, protocol obedience", async 
   });
   let ac = null;
   t.after(async () => { try { ac?.abort(); } catch {} await app.close(); fs.rmSync(root, { recursive: true, force: true }); });
-  const H = { "content-type": "application/json", "x-hivemind-token": "sched-test-token" };
+  const H = { "content-type": "application/json", "x-royalswarm-token": "sched-test-token" };
   const call = async (method, url, body) => {
     const res = await fetch(app.url + url, { method, headers: H, body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: res.status, data: await res.json() };

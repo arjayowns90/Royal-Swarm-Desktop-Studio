@@ -212,7 +212,7 @@ describe("M3 / DAT-08: slim GET /api/state?compact=1 + stale-response sequence g
       }
       s.state.workers.push(...Array.from({ length: 60 }, (_, i) => ({ id: `w_old${i}`, status: "done", endedAt: i, output: "o".repeat(30_000) })));
       s.save();
-      const get = async (u) => { const r = await fetch(`${app.url}${u}`, { headers: { "x-hivemind-token": T } }); assert.equal(r.status, 200, u); return { text: await r.text() }; };
+      const get = async (u) => { const r = await fetch(`${app.url}${u}`, { headers: { "x-royalswarm-token": T } }); assert.equal(r.status, 200, u); return { text: await r.text() }; };
       const bare = await get("/api/state");
       const full = JSON.parse(bare.text);
       assert.equal(full.compact, undefined, "bare /api/state is the unchanged full payload");

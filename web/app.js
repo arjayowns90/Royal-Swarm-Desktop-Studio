@@ -556,7 +556,7 @@ addEventListener("pagehide", () => {
   if (!layoutSaveT) return;
   clearTimeout(layoutSaveT);
   layoutSaveT = 0;
-  try { fetch("/api/settings", { method: "POST", keepalive: true, headers: { "content-type": "application/json", "x-hivemind-token": authToken() || "" }, body: JSON.stringify({ layout: S.layout }) }).catch(() => {}); } catch { /* window is gone */ }
+  try { fetch("/api/settings", { method: "POST", keepalive: true, headers: { "content-type": "application/json", "x-royalswarm-token": authToken() || "" }, body: JSON.stringify({ layout: S.layout }) }).catch(() => {}); } catch { /* window is gone */ }
 });
 let autoHide = null; // v1.2.34: set up at boot (afterDockRender may run before that)
 let quickLaunch = null;
@@ -1448,6 +1448,8 @@ const currentProject = () => { const pid = currentProjectId(); return pid ? (S.s
 let showArchived = localStorage.getItem("hmd_show_archived") === "1";
 const lsGet = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* storage blocked */ } };
+// v1.1.9: the fold state of the Royal-Swarm group, saved under its old name before; taken over once
+if (lsGet("hmd_fold_royalswarm") === null && lsGet("hmd_fold_hivemind") !== null) lsSet("hmd_fold_royalswarm", lsGet("hmd_fold_hivemind"));
 function renderSidebar() {
   const st = S.st;
   if (!st) return;
@@ -1469,10 +1471,10 @@ function renderSidebar() {
   // v1.2.18: the group-header badges use a fixed gradient id, so an unchanged list renders byte-identical and setHtml
   // keeps the DOM (a fresh per-call id made every state push rebuild the whole sidebar).
   // v1.2.17: native Royal-Swarm chats get the same collapsible pill group as the imported CLI chats (expanded by default,
-  // folded state persisted under hmd_fold_hivemind). v1.2.18: shown whenever there is any project or native chat.
+  // folded state persisted under hmd_fold_royalswarm). v1.2.18: shown whenever there is any project or native chat.
   if (model.folders.length || model.loose.length) {
-    const folded = lsGet("hmd_fold_hivemind") === "1";
-    rows.push(`<li class="thread-group thread-group-hivemind"><button data-origin="hivemind" aria-expanded="${!folded}" data-tip="Royal-Swarm (${model.nativeCount})"><span class="tg-chev" aria-hidden="true">${folded ? "▸" : "▾"}</span><span class="cli-badge" data-cli="hivemind" style="--cc:#f5b301">${cliIconSvg("hivemind", { size: 14, id: "hmdcli-side-hivemind" })}</span><span class="tg-lbl">Royal-Swarm (${model.nativeCount})</span>${foldedUnreadHtml([...model.loose, ...model.folders.flatMap((f) => f.threads)], { open: !folded, cls: "tg-unread" })}</button></li>`);
+    const folded = lsGet("hmd_fold_royalswarm") === "1";
+    rows.push(`<li class="thread-group thread-group-royalswarm"><button data-origin="royalswarm" aria-expanded="${!folded}" data-tip="Royal-Swarm (${model.nativeCount})"><span class="tg-chev" aria-hidden="true">${folded ? "▸" : "▾"}</span><span class="cli-badge" data-cli="royalswarm" style="--cc:#f5b301">${cliIconSvg("royalswarm", { size: 14, id: "hmdcli-side-royalswarm" })}</span><span class="tg-lbl">Royal-Swarm (${model.nativeCount})</span>${foldedUnreadHtml([...model.loose, ...model.folders.flatMap((f) => f.threads)], { open: !folded, cls: "tg-unread" })}</button></li>`);
     if (!folded) {
       for (const { project: p, threads } of model.folders) {
         const open = lsGet(projFoldKey(p.id)) !== "1";
@@ -1640,7 +1642,7 @@ function toggleProjFold(id, open) {
 async function newChatInProject(pid) {
   try {
     await setActiveProjectQuiet(pid);
-    lsSet("hmd_fold_hivemind", "0");
+    lsSet("hmd_fold_royalswarm", "0");
     toggleProjFold(pid, true);
     const t = await api("/api/threads", { projectId: pid, title: "New chat" });
     enterThreadDraft(t.id); // v2.4.5 (CTX-01): the box follows its owner thread (a send in flight keeps its own text)
@@ -1692,7 +1694,7 @@ async function assignThreadToFolder(id) {
   if (typeof dir !== "string" || !dir.trim()) return; // cancelled
   try {
     const r = await api(`/api/threads/${encodeURIComponent(id)}/assign-project`, { path: dir.trim() });
-    lsSet("hmd_fold_hivemind", "0");
+    lsSet("hmd_fold_royalswarm", "0");
     toggleProjFold(r.project.id, true);
     await refreshState();
     if (S.st) S.st.activeProjectId = r.project.id;
@@ -2302,7 +2304,7 @@ $("#importThreads").onclick = () => openChatImport({
 $("#addThread").onclick = async () => {
   // v1.3.17 / v2.1.5: top "New chat" always creates a clean standalone chat (projectId: null); per-project right-click / `+` creates inside a project.
   try {
-    lsSet("hmd_fold_hivemind", "0");
+    lsSet("hmd_fold_royalswarm", "0");
     const t = await api("/api/threads", { projectId: null, title: "New chat" });
     enterThreadDraft(t.id); // v2.4.5 (CTX-01)
     S.threadId = t.id; S.newChatReady = false; localStorage.setItem("hmd_thread", t.id);
@@ -8456,7 +8458,7 @@ const quickSearch = createQuickSearch({
 // ---- thread menu "Export as Markdown": GET /api/threads/<id>/markdown -> <thread-title>.md
 async function exportThreadMarkdown(t) {
   try {
-    const r = await fetch(withToken(`/api/threads/${encodeURIComponent(t.id)}/markdown`), { headers: { "x-hivemind-token": authToken() || "" } });
+    const r = await fetch(withToken(`/api/threads/${encodeURIComponent(t.id)}/markdown`), { headers: { "x-royalswarm-token": authToken() || "" } });
     if (!r.ok) { let msg = `HTTP ${r.status}`; try { msg = (await r.json()).error || msg; } catch { /* not json */ } throw new Error(msg); }
     const cd = r.headers.get("content-disposition") || "";
     const name = (() => { const m = /filename\*=UTF-8''([^;]+)/i.exec(cd); try { return m ? decodeURIComponent(m[1]) : "chat.md"; } catch { return "chat.md"; } })();

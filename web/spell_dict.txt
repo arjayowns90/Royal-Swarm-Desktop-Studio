@@ -1,4 +1,4 @@
-# Hivemind Desktop offline English dictionary (US + UK + AU + CA) — SCOWL v2 (rel-2026.02.25) + SymSpell/Google Ngram freq. See THIRD_PARTY_LICENSES.md.
+# Royal-Swarm Desktop Studio offline English dictionary (US + UK + AU + CA) — SCOWL v2 (rel-2026.02.25) + SymSpell/Google Ngram freq. See THIRD_PARTY_LICENSES.md.
 15:the of and to
 14:a in for is on that by this with
 13:i you it not or be are from at as your all have new more an was we will home can us about if page my has search free

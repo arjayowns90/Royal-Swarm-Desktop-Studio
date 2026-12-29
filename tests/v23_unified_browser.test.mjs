@@ -2,7 +2,7 @@
 // browser actions (BRW-04).
 //  - server/browser_engine.mjs is Chrome-free; every page an AI model or a bee opens goes over the SSE bridge
 //    ("agent_browser_request" -> POST /api/browser/agent-result) to the native WebView2 Browser of the main window.
-//  - Bees get a per-run 32-byte HIVEMIND_BROWSER_TOKEN accepted ONLY by /api/agent-browser/action + /snapshot, revoked
+//  - Bees get a per-run 32-byte ROYALSWARM_BROWSER_TOKEN accepted ONLY by /api/agent-browser/action + /snapshot, revoked
 //    when the run ends; new origins and sensitive actions (password / download / purchase) wait for the user.
 // A fake "native host" (an SSE client marked host=native-browser) stands in for the desktop window here.
 import { describe, test, after } from "node:test";
@@ -50,8 +50,8 @@ async function boot(browserOptions = {}) {
     let data = null; try { data = await res.json(); } catch { data = null; }
     return { status: res.status, data };
   };
-  const api = (method, p, body) => req(method, p, body, { "x-hivemind-token": tok });
-  const bee = (token) => (p, body) => req("POST", p, body, { "x-hivemind-browser-token": token });
+  const api = (method, p, body) => req(method, p, body, { "x-royalswarm-token": tok });
+  const bee = (token) => (p, body) => req("POST", p, body, { "x-royalswarm-browser-token": token });
   return { app, tok, req, api, bee };
 }
 
@@ -74,7 +74,7 @@ async function fakeHost(app, tok, handler, { native = true } = {}) {
           const d = JSON.parse(data).data; events.push({ ev, d });
           if (ev === "agent_browser_request") {
             requests.push(d);
-            Promise.resolve().then(() => handler(d)).then((body) => body !== null && fetch(`${app.url}/api/browser/agent-result`, { method: "POST", headers: { "content-type": "application/json", "x-hivemind-token": tok }, body: JSON.stringify({ requestId: d.requestId, ...body }) })).catch(() => {});
+            Promise.resolve().then(() => handler(d)).then((body) => body !== null && fetch(`${app.url}/api/browser/agent-result`, { method: "POST", headers: { "content-type": "application/json", "x-royalswarm-token": tok }, body: JSON.stringify({ requestId: d.requestId, ...body }) })).catch(() => {});
           }
         }
       }
@@ -157,13 +157,13 @@ describe("v2.3 scoped browser tokens on the real server", () => {
     const host = await fakeHost(app, tok, nativeLike());
     try {
       const minted = runners.mintRunBrowserEnv({ scope: "thread:tA", label: "Test bee" });
-      assert.deepEqual(Object.keys(minted.env).sort(), ["HIVEMIND_BROWSER_CLI", "HIVEMIND_BROWSER_NODE", "HIVEMIND_BROWSER_TOKEN", "HIVEMIND_BROWSER_URL"]);
-      assert.equal(minted.env.HIVEMIND_ACCESS_TOKEN, undefined, "BG-02: never the access token");
-      assert.notEqual(minted.env.HIVEMIND_BROWSER_TOKEN, tok);
-      assert.equal(minted.env.HIVEMIND_BROWSER_URL, `http://127.0.0.1:${app.port}/api/agent-browser`);
-      const btok = minted.env.HIVEMIND_BROWSER_TOKEN; const h = { "x-hivemind-browser-token": btok };
+      assert.deepEqual(Object.keys(minted.env).sort(), ["HIVEMIND_", "ROYALSWARM_"].flatMap((p) => ["CLI", "NODE", "TOKEN", "URL"].map((n) => `${p}BROWSER_${n}`)));
+      assert.equal(minted.env.ROYALSWARM_ACCESS_TOKEN ?? minted.env.HIVEMIND_ACCESS_TOKEN, undefined, "BG-02: never the access token");
+      assert.notEqual(minted.env.ROYALSWARM_BROWSER_TOKEN, tok);
+      assert.equal(minted.env.ROYALSWARM_BROWSER_URL, `http://127.0.0.1:${app.port}/api/agent-browser`);
+      const btok = minted.env.ROYALSWARM_BROWSER_TOKEN; const h = { "x-royalswarm-browser-token": btok };
       assert.equal((await req("GET", "/api/state", undefined, h)).status, 401);
-      assert.equal((await req("GET", "/api/state", undefined, { ...h, "x-hivemind-token": tok })).status, 401, "a browser token never rides along on other routes");
+      assert.equal((await req("GET", "/api/state", undefined, { ...h, "x-royalswarm-token": tok })).status, 401, "a browser token never rides along on other routes");
       assert.equal((await req("POST", "/api/settings", { theme: "dark" }, h)).status, 401);
       assert.equal((await req("POST", "/api/shutdown", {}, h)).status, 401);
       assert.equal((await req("POST", "/api/agent-browser/approve", { approvalId: "x" }, h)).status, 401, "a bee can never approve itself");
@@ -184,7 +184,7 @@ describe("v2.3 scoped browser tokens on the real server", () => {
     const { app, tok } = await boot();
     const host = await fakeHost(app, tok, nativeLike());
     try {
-      const prompt = `console.log("BEE",String(process.env.HIVEMIND_BROWSER_TOKEN),process.env.HIVEMIND_ACCESS_TOKEN?"LEAK":"clean")`;
+      const prompt = `console.log("BEE",String(process.env.ROYALSWARM_BROWSER_TOKEN),process.env.ROYALSWARM_ACCESS_TOKEN?"LEAK":"clean")`;
       assert.equal(app.agentBrowser.tokenCount, 0);
       const run = runners.startRun({ provider: { id: "qwen", runner: "qwen", binPath: process.execPath, label: "Fake bee" }, prompt, readOnly: true, browserScope: "thread:bee1" });
       assert.equal(app.agentBrowser.tokenCount, 0, "no browser token minted for readOnly run");
@@ -201,7 +201,7 @@ describe("v2.3 approval gates (per-origin once per chat, sensitive actions alway
     const host = await fakeHost(app, tok, nativeLike());
     try {
       const { env, revoke } = runners.mintRunBrowserEnv({ scope: "thread:tB", label: "Claude bee" });
-      const b = bee(env.HIVEMIND_BROWSER_TOKEN);
+      const b = bee(env.ROYALSWARM_BROWSER_TOKEN);
       assert.equal((await b("/api/agent-browser/snapshot", {})).status, 409, "navigate first");
       const nav = b("/api/agent-browser/action", { action: "navigate", url: "https://example.com/" });
       const card = await waitFor(() => host.approvals()[0], { what: "origin approval card" });
@@ -243,7 +243,7 @@ describe("v2.3 approval gates (per-origin once per chat, sensitive actions alway
     };
     try {
       const { env, revoke } = runners.mintRunBrowserEnv({ scope: "thread:tC", label: "Codex bee" });
-      const b = bee(env.HIVEMIND_BROWSER_TOKEN);
+      const b = bee(env.ROYALSWARM_BROWSER_TOKEN);
       const nav = b("/api/agent-browser/action", { action: "navigate", url: "https://shop.example.com/" });
       await approveNext(0, "origin"); assert.equal((await nav).status, 200);
       // password field: server pre-check -> card -> the host gets approvedSensitive
@@ -274,7 +274,7 @@ describe("v2.3 approval gates (per-origin once per chat, sensitive actions alway
     const host = await fakeHost(app, tok, () => null); // never answers
     try {
       const { env, revoke } = runners.mintRunBrowserEnv({ scope: "thread:tD", label: "Bee" });
-      const b = bee(env.HIVEMIND_BROWSER_TOKEN);
+      const b = bee(env.ROYALSWARM_BROWSER_TOKEN);
       assert.equal((await b("/api/agent-browser/action", { action: "navigate", url: "https://example.com/" })).status, 403, "expired approval");
       app.agentBrowser.approveOrigin("thread:tD", "https://example.com");
       assert.equal((await b("/api/agent-browser/action", { action: "navigate", url: "https://example.com/" })).status, 504);
@@ -288,7 +288,7 @@ describe("v2.3 approval gates (per-origin once per chat, sensitive actions alway
     try {
       const { env, revoke } = runners.mintRunBrowserEnv({ scope: "thread:tE", label: "Bee" });
       app.agentBrowser.approveOrigin("thread:tE", "https://example.com");
-      const r = await bee(env.HIVEMIND_BROWSER_TOKEN)("/api/agent-browser/action", { action: "navigate", url: "https://example.com/" });
+      const r = await bee(env.ROYALSWARM_BROWSER_TOKEN)("/api/agent-browser/action", { action: "navigate", url: "https://example.com/" });
       assert.equal(r.status, 409); assert.match(r.data.error, /main window/);
       assert.equal(popout.requests.length, 0, "a window without the native Browser never gets a request");
       revoke();
@@ -339,9 +339,9 @@ describe("v2.3 zero-dep CLI bridge for every bee", () => {
     assert.deepEqual(parseCliArgs(["--json", "-"], '{"action":"wait","ms":1}'), { action: "wait", ms: 1 });
     for (const bad of [[], ["--help"], ["explode"], ["navigate"], ["click"], ["--json", "[1]"]]) assert.throws(() => parseCliArgs(bad), bad.join(" "));
   });
-  test("runCli talks only to a loopback HIVEMIND_BROWSER_URL with the scoped token, end to end", async () => {
-    await assert.rejects(runCli({ action: "wait" }, { env: {} }), /HIVEMIND_BROWSER_URL/);
-    await assert.rejects(runCli({ action: "wait" }, { env: { HIVEMIND_BROWSER_URL: "https://evil.example/api/agent-browser", HIVEMIND_BROWSER_TOKEN: "x" } }), /HIVEMIND_BROWSER_URL/);
+  test("runCli talks only to a loopback ROYALSWARM_BROWSER_URL with the scoped token, end to end", async () => {
+    await assert.rejects(runCli({ action: "wait" }, { env: {} }), /ROYALSWARM_BROWSER_URL/);
+    await assert.rejects(runCli({ action: "wait" }, { env: { ROYALSWARM_BROWSER_URL: "https://evil.example/api/agent-browser", ROYALSWARM_BROWSER_TOKEN: "x" } }), /ROYALSWARM_BROWSER_URL/);
     const { app, tok } = await boot();
     const host = await fakeHost(app, tok, nativeLike());
     try {
@@ -354,13 +354,13 @@ describe("v2.3 zero-dep CLI bridge for every bee", () => {
 });
 
 describe("v2.3 wiring: one engine, BG-02 intact, native commands, suite registration", () => {
-  test("the server has no hidden Chrome; runners hand bees only HIVEMIND_BROWSER_* and still strip the access token", () => {
+  test("the server has no hidden Chrome; runners hand bees only ROYALSWARM_BROWSER_* and still strip the access token", () => {
     for (const gone of ["createBrowserEngine", "findSystemBrowser", "killTreeAsync", "inputToCdp"]) assert.equal(engine[gone], undefined, gone);
     const server = read("server", "index.mjs");
     assert.doesNotMatch(server, /browserEngine|--headless|Page\.startScreencast/);
     const run = read("server", "runners.mjs");
     assert.match(run, /const childEnv = withZeroFlashEnv\(stripAccessToken\(env\)\);/, "BG-02 unchanged");
-    assert.match(run, /\/\^HIVEMIND_BROWSER_\[A-Z_\]\+\$\/\.test\(k\)/);
+    assert.match(run, /\/\^\(\?:ROYALSWARM\|HIVEMIND\)_BROWSER_\[A-Z_\]\+\$\/\.test\(k\)/);
     assert.match(read("server", "orchestrator.mjs"), /browserScope: `thread:\$\{threadId\}`/);
   });
   test("native commands are host-only, registered, permitted, and unit-tested in Rust", () => {

@@ -46,6 +46,8 @@ import { planTextProblem } from "./plan_templates.mjs"; // v2.16.0: four-block p
 import { signInSecretsOf, TOKEN_BLOB } from "./mcp_oauth.mjs"; // v2.11.0 (MED-04)
 import { KLING_KEY } from "./provider_kling.mjs"; // v2.17.0 (MED-11)
 import { createModelManager, readMachineLocal, writeMachineLocal, modelsDirStatus, validateModelsDirPath, switchModelsDir } from "./voice_models.mjs";
+import { bothBrandEnv, brandEnv, dropBrandEnv, windowToken } from "./brand_names.mjs"; // v1.1.9 (DAT-19) old and new names of this product
+import { adoptLegacyDbName } from "./db_rename.mjs"; // v1.1.9 (DAT-18) hivemind.db -> RoyalSwarm.db
 import { importLegacyData } from "./legacy_import.mjs"; // v1.0.0 (DAT-13) one copy of the older app's data
 import { cleanUpLegacyData } from "./legacy_cleanup.mjs"; // v1.0.0 (DAT-14) then its old folder goes, once the copy is proven
 import { migrateDataLayout, cacheFile, readableCacheFile } from "./data_layout.mjs"; // v2.12.1 (DAT-12) tidy data folder
@@ -284,12 +286,12 @@ function tokenMatches(given, expected) {
 }
 
 /**
- * Per-launch access token. HIVEMIND_ACCESS_TOKEN (set by the desktop shell) or an explicit accessToken turns auth on;
+ * Per-launch access token. ROYALSWARM_ACCESS_TOKEN (set by the desktop shell) or an explicit accessToken turns auth on;
  * requireAuth: true with no token generates a random 32-byte one; requireAuth: false disables it entirely.
  */
 export function resolveAccessToken({ requireAuth, accessToken, env = process.env } = {}) {
   if (requireAuth === false) return null;
-  const t = typeof accessToken === "string" && accessToken ? accessToken : (typeof env.HIVEMIND_ACCESS_TOKEN === "string" && env.HIVEMIND_ACCESS_TOKEN.trim() ? env.HIVEMIND_ACCESS_TOKEN.trim() : null);
+  const t = typeof accessToken === "string" && accessToken ? accessToken : brandEnv(env, "ACCESS_TOKEN")?.trim();
   if (t) return t;
   return requireAuth === true ? crypto.randomBytes(32).toString("hex") : null;
 }
@@ -437,16 +439,16 @@ export async function startServer({
   launchSignIn = null, // v1.2.23: injectable interactive sign-in terminal launcher (cli, binPath, { cwd, onExit }) (tests)
   workTimerOptions = {}, // v1.2.29 Start / Stop Work timers: { clock, heartbeatMs, horizonMs }; false = engine off (tests)
   grammarOptions = {}, // one-shot Fix grammar options: { timeoutMs } (tests)
-  storage = undefined, // v2.0.0: defaults to "sqlite" (auto-migrates state.json with backup); HIVEMIND_STORAGE=json overrides
+  storage = undefined, // v2.0.0: defaults to "sqlite" (auto-migrates state.json with backup); ROYALSWARM_STORAGE=json overrides
   localImageOptions = {}, // v2.8.4: { spawnImpl, killTree, checkHardware, timeoutMs, ... } for createLocalImageService (tests inject fakes)
   royalSkyOptions = {}, // v1.1.0 Royal-Sky: { signKey, planTask, openUrl, lookup } (tests)
   storageHygiene = {}, // v2.4.3: weekly hygiene schedule { firstDelayMs, intervalMs, busyRetryMs }; false = off (tests)
 } = {}) {
   const token = resolveAccessToken({ requireAuth, accessToken });
   // Keep the token in memory only: workers and the CLI terminal must never inherit it via process.env.
-  delete process.env.HIVEMIND_ACCESS_TOKEN;
+  dropBrandEnv(process.env, "ACCESS_TOKEN");
   // v1.1.0 (SKY-03): the key that signs Royal-Sky steps, shared with the desktop shell only. Also kept in memory only.
-  const skyKey = royalSkyOptions.signKey ?? process.env.HIVEMIND_SKY_KEY ?? null; delete process.env.HIVEMIND_SKY_KEY;
+  const skyKey = royalSkyOptions.signKey ?? brandEnv(process.env, "SKY_KEY") ?? null; dropBrandEnv(process.env, "SKY_KEY");
   const clients = new Set();
   const nativeHosts = new Set(); // v2.3: SSE clients that host the native signed-in Browser (the main desktop window)
   const sseFrame = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, at: Date.now(), data })}\n\n`;
@@ -459,6 +461,8 @@ export async function startServer({
     for (const c of nativeHosts) { try { c.write(payload); } catch { /* client gone */ } }
   };
 
+  // v1.1.9 (DAT-18): the database gets its new name before anything here looks for one, moves files or restores a backup
+  adoptLegacyDbName(dataDir, { log: (line) => console.log(line) });
   // v1.0.0 (DAT-13): the first start copies the older app's data, before anything is opened here
   await importLegacyData({ dataDir, legacyDir: legacyDataDir, log: (line) => console.log(line) });
   // v2.12.1 (DAT-12): tidy the data folder first, while nothing in it is open
@@ -1766,7 +1770,7 @@ export async function startServer({
   runners.configureAgentBrowser?.({
     mint: ({ scope, label, tabKey = null }) => {
       const t = agentBrowser.mintToken({ scope, threadId: /^thread:/.test(String(scope || "")) ? String(scope).slice(7) : null, label, tabKey });
-      return { env: { HIVEMIND_BROWSER_TOKEN: t.token, HIVEMIND_BROWSER_URL: `http://127.0.0.1:${boundPort}/api/agent-browser`, HIVEMIND_BROWSER_CLI: agentBrowserCli, HIVEMIND_BROWSER_NODE: process.execPath }, revoke: t.revoke };
+      return { env: bothBrandEnv({ BROWSER_TOKEN: t.token, BROWSER_URL: `http://127.0.0.1:${boundPort}/api/agent-browser`, BROWSER_CLI: agentBrowserCli, BROWSER_NODE: process.execPath }), revoke: t.revoke };
     },
   });
   // v2.8.4 (WRK-25): the same for the generator on this PC, only while it is ready; the CLI's port is known at this point
@@ -1775,7 +1779,7 @@ export async function startServer({
     mint: ({ workerId }) => {
       if (!localImage.status().ready) return null;
       const t = localImage.mintToken({ workerId });
-      return { env: { HIVEMIND_IMAGE_TOKEN: t.token, HIVEMIND_IMAGE_URL: `http://127.0.0.1:${boundPort}${LOCAL_IMAGE_ROUTE}`, HIVEMIND_IMAGE_CLI: localImageCli, HIVEMIND_IMAGE_NODE: process.execPath }, revoke: t.revoke };
+      return { env: bothBrandEnv({ IMAGE_TOKEN: t.token, IMAGE_URL: `http://127.0.0.1:${boundPort}${LOCAL_IMAGE_ROUTE}`, IMAGE_CLI: localImageCli, IMAGE_NODE: process.execPath }), revoke: t.revoke };
     },
   });
   /**
@@ -2059,13 +2063,13 @@ export async function startServer({
         // Always reachable (splash / shell readiness probe); reveals nothing beyond liveness.
         return send(res, 200, { ok: true, name: PKG.name, version: PKG.version, pid: process.pid, uptimeSec: Math.round(process.uptime()), protocol: store.getProtocol(), storage: store.syncOn ? "antigravity-sync" : "standalone", auth: Boolean(token) });
       }
-      // Per-launch access token: every other /api/* call needs X-Hivemind-Token (or ?token= for EventSource / <img>).
+      // Per-launch access token: every other /api/* call needs X-RoyalSwarm-Token (or ?token= for EventSource / <img>).
       // v1.2.7: GET /api/file/viz also takes a per-file token (HMAC of the access token + path) so the sandboxed iframe
       // never sees the real access token in its URL.
       const vizScoped = token && m === "GET" && p === "/api/file/viz" && tokenMatches(String(url.searchParams.get("token") || ""), vizToken(url.searchParams.get("path")));
       // v2.4 Wave C2: GET /api/plugins/frame takes ONLY its per-plugin token (the sandboxed plugin never sees the access token)
       const pluginScoped = token && m === "GET" && p === "/api/plugins/frame" && tokenMatches(String(url.searchParams.get("token") || ""), pluginFrameToken(url.searchParams.get("id")));
-      // v2.3 (BRW-04): a bee's scoped HIVEMIND_BROWSER_TOKEN opens ONLY POST /api/agent-browser/action + /snapshot (401
+      // v2.3 (BRW-04): a bee's scoped ROYALSWARM_BROWSER_TOKEN opens ONLY POST /api/agent-browser/action + /snapshot (401
       // everywhere else), and those two routes accept NOTHING but a live scoped token (never the full access token).
       const browserTok = req.headers[BROWSER_TOKEN_HEADER];
       const agentRec = browserTok !== undefined && m === "POST" && isScopedBrowserPath(p) ? agentBrowser.authenticate(String(browserTok)) : null;
@@ -2091,8 +2095,8 @@ export async function startServer({
         return ok ? send(res, 200, { ok, mime, base64, width, height, seed, durationMs, ...requestId })
           : send(res, retryAfterSec ? 429 : code || r.cancelled ? 409 : 502, { ok: false, error, ...(retryAfterSec ? { retryAfterSec } : {}), ...requestId });
       }
-      if (token && p.startsWith("/api/") && !vizScoped && !pluginScoped && !agentRec && !tokenMatches(String(req.headers["x-hivemind-token"] || url.searchParams.get("token") || ""), token)) {
-        res.setHeader("www-authenticate", "X-Hivemind-Token");
+      if (token && p.startsWith("/api/") && !vizScoped && !pluginScoped && !agentRec && !tokenMatches(String(windowToken(req) ?? url.searchParams.get("token") ?? ""), token)) {
+        res.setHeader("www-authenticate", "X-RoyalSwarm-Token");
         return send(res, 401, { error: "unauthorized: missing or invalid access token" });
       }
       if (m === "GET" && p === "/api/plugins/frame") { // v2.4 Wave C2: an ENABLED v2 plugin's entry, CSP-sandboxed (no token, no network, no parent DOM)
@@ -2105,7 +2109,7 @@ export async function startServer({
       if ((p.startsWith("/api/v2/") || PRODUCTION_GATE_PATH.test(p) || METHODS_UPGRADE_PATH.test(p)) && await v2.handle(req, res, url))
         return; // v2.0: strictly after Host/Origin/Sec-Fetch-Site/token checks
       if (m === "GET" && p === "/api/about") { // v1.2.34 Settings › About: live package.json version + local runtime (no paths)
-        return send(res, 200, aboutInfo({ pkg: PKG, proc: process, osMod: os, storage: store.syncOn ? "antigravity-sync" : "standalone", shell: Number(process.env.HIVEMIND_PARENT_PID) > 0 ? "desktop" : "browser" }));
+        return send(res, 200, aboutInfo({ pkg: PKG, proc: process, osMod: os, storage: store.syncOn ? "antigravity-sync" : "standalone", shell: Number(brandEnv(process.env, "PARENT_PID")) > 0 ? "desktop" : "browser" }));
       }
       if (m === "GET" && p === "/api/state") {
         let slashProviders = null;
@@ -3196,7 +3200,7 @@ export async function startServer({
       }
       // ---- v2.10.0 app action cards (ACT-03): the desktop window's own token in the header, and nothing but the click itself
       if (m === "POST" && p === "/api/app-actions/respond") {
-        if (token && !tokenMatches(String(req.headers["x-hivemind-token"] || ""), token)) return send(res, 401, { error: "unauthorized: only the desktop window can answer an action card" });
+        if (token && !tokenMatches(String(windowToken(req) ?? ""), token)) return send(res, 401, { error: "unauthorized: only the desktop window can answer an action card" });
         const r = await appActions.respond(await readBody(req, 4 * 1024));
         return send(res, r.status, r.body);
       }
@@ -3849,9 +3853,13 @@ export async function startServer({
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (isMain) {
   let shutdown = null;
-  const app = await startServer({ requireAuth: true, legacyDataDir: legacyDataDirOf(), requestExit: () => shutdown?.("update") });
+  const app = await startServer({ requireAuth: true, legacyDataDir: legacyDataDirOf(), requestExit: () => shutdown?.("update") }).catch((e) => {
+    if (!e?.exitCode) throw e;
+    fs.writeSync(2, `${e.message}\n`); // DAT-18: into the server log; the shell shows its own words for this exit code
+    process.exit(e.exitCode);
+  });
   console.log(`Royal-Swarm Desktop Studio server listening on ${app.url}${app.requireAuth ? " (access token required)" : ""}`);
-  if (!process.env.HIVEMIND_PARENT_PID && app.accessToken) {
+  if (!brandEnv(process.env, "PARENT_PID") && app.accessToken) {
     console.log(`Open in browser: ${app.url}/#token=${app.accessToken}`);
   }
   let stopping = false;
@@ -3872,7 +3880,7 @@ if (isMain) {
     try { process.on(sig, () => shutdown(sig)); } catch { /* signal not supported on this platform */ }
   }
   // Desktop shell: exit by ourselves if the parent (Tauri) process disappears without killing us.
-  const parentPid = Number(process.env.HIVEMIND_PARENT_PID);
+  const parentPid = Number(brandEnv(process.env, "PARENT_PID"));
   if (Number.isInteger(parentPid) && parentPid > 0) {
     const watch = setInterval(() => {
       try {

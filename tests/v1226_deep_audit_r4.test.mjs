@@ -338,7 +338,7 @@ describe("R4-1. live: SSE drop mid-turn re-syncs busy / thinking / messages (hea
 
   test("/api/state exposes queenBusy", async () => {
     demo.app.orchestrator.markBusy(tid, 1);
-    const st = await (await fetch(`${demo.url}/api/state`, { headers: { "x-hivemind-token": demo.app.accessToken } })).json();
+    const st = await (await fetch(`${demo.url}/api/state`, { headers: { "x-royalswarm-token": demo.app.accessToken } })).json();
     assert.ok(Array.isArray(st.queenBusy) && st.queenBusy.includes(tid));
     demo.app.orchestrator.markBusy(tid, -1);
   });
@@ -599,7 +599,7 @@ describe("R4-7. live: UI chaos — modals, tour, settings, lightbox, annotate la
 
   test("BURN / NORMAL / SAVE + protocol toggles and rapid project / thread switching: no page errors, state persists", async () => {
     const tok = demo.app.accessToken;
-    const post = (p, body) => fetch(demo.url + p, { method: "POST", headers: { "content-type": "application/json", "x-hivemind-token": tok }, body: JSON.stringify(body) });
+    const post = (p, body) => fetch(demo.url + p, { method: "POST", headers: { "content-type": "application/json", "x-royalswarm-token": tok }, body: JSON.stringify(body) });
     for (const prio of ["burn", "save", "normal", "burn"]) await post("/api/priority", { id: "claude", prio });
     const threads = demo.app.store.state.threads.filter((t) => t.projectId === demo.projectId).map((t) => t.id);
     for (let i = 0; i < 10; i++) {

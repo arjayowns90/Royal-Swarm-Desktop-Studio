@@ -813,7 +813,7 @@ describe("pre-ship fixes: Studio jobs", { concurrency: 2 }, () => {
 function request(app, method, url, body) {
   return new Promise((resolve, reject) => {
     const data = body === undefined ? null : JSON.stringify(body);
-    const r = http.request({ host: "127.0.0.1", port: app.port, method, path: url, headers: { "x-hivemind-token": app.accessToken, ...(data ? { "content-type": "application/json", "content-length": Buffer.byteLength(data) } : {}) } }, (res) => {
+    const r = http.request({ host: "127.0.0.1", port: app.port, method, path: url, headers: { "x-royalswarm-token": app.accessToken, ...(data ? { "content-type": "application/json", "content-length": Buffer.byteLength(data) } : {}) } }, (res) => {
       let s = ""; res.on("data", (c) => { s += c; }); res.on("end", () => { let j = null; try { j = JSON.parse(s); } catch { /* not JSON */ } resolve({ status: res.statusCode, body: j }); });
     });
     r.on("error", reject); r.end(data);

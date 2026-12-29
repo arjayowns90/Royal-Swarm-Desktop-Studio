@@ -87,7 +87,7 @@ async function makeServer({ startRun = () => ({ runId: "r", promise: Promise.res
   const req = async (url, body, { method, token = TOKEN } = {}) => {
     const r = await fetch(app.url + url, {
       method: method || (body === undefined ? "GET" : "POST"),
-      headers: { ...(token ? { "x-hivemind-token": token } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      headers: { ...(token ? { "x-royalswarm-token": token } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
     let data = null; try { data = await r.json(); } catch { data = null; }

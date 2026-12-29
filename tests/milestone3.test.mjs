@@ -21,6 +21,7 @@ import { createKeyStore, redactSecrets } from "../server/keystore.mjs";
 import { VOICE_TOOLS, VOICE_TOOL_NAMES, plainSpeech, normalizeProtocol, OPENAI_REALTIME_SESSIONS_URL } from "../server/voice.mjs";
 import * as runners from "../server/runners.mjs";
 import { startServer } from "../server/index.mjs";
+import { DB_FILENAME } from "../server/db_store.mjs";
 import { tint, diffLineHtml, inlineImageUrls } from "../web/render_utils.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -557,7 +558,8 @@ describe("encrypted key store", () => {
       const bad = await post("/api/voice/key", { provider: "openai", apiKey: "sk short" });
       assert.equal(bad.status, 400); assert.ok(!(await bad.text()).includes("sk short"));
       assert.equal((await post("/api/voice/key", { provider: "github", apiKey: FAKE_KEY })).status, 400);
-      for (const fname of ["state.json", "hivemind.db", "hivemind.db-wal"]) {
+      assert.ok(fs.existsSync(path.join(app.store.dataDir, DB_FILENAME)), "the database this test must read is there");
+      for (const fname of ["state.json", DB_FILENAME, `${DB_FILENAME}-wal`]) {
         const fp = path.join(app.store.dataDir, fname);
         if (fs.existsSync(fp)) {
           const raw = fs.readFileSync(fp, "latin1");

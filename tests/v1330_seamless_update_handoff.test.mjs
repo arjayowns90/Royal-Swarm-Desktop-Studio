@@ -155,7 +155,7 @@ describe("v1.3.30 seamless mode stops at a verified 'staged' installer (server)"
       updateFetch: async () => new Response(JSON.stringify(release), { status: 200, headers: { "content-type": "application/json" } }),
       updateInstallOptions: { allowAutoInstallInTest: true, platform: "win32", fetchImpl: fakeFetch, publicKey: KP.publicKey, spawnImpl: (...a) => { spawned.push(a); return { on() {}, unref() {} }; } },
     });
-    const get = async (q = "?seamless=1") => (await fetch(`http://127.0.0.1:${srv.port}/api/updates/boot-status${q}`, { headers: { "x-hivemind-token": "tok1330" } })).json();
+    const get = async (q = "?seamless=1") => (await fetch(`http://127.0.0.1:${srv.port}/api/updates/boot-status${q}`, { headers: { "x-royalswarm-token": "tok1330" } })).json();
     try {
       const first = await get();
       assert.equal(first.state, "updating");
@@ -208,7 +208,7 @@ describe("v1.3.30 handoff protocol guards (lib.rs / handoff.rs / installer.nsi)"
   test("handoff: lock released before the new exe starts; condition-based bounded wait; every outcome ends the splash", () => {
     const body = fnBody(lib, "fn handoff_to_new_version(app: &AppHandle, exe: &Path, tag: &str) -> Gate {");
     assert.ok(body.indexOf("release_single_instance()") < body.indexOf("cmd.spawn()"), "single-instance lock released first");
-    assert.match(body, /handoff::HANDOFF_ARGS_ENV, webview_args\(\)/, "the new process learns our exact WebView2 args");
+    assert.match(body, /\.envs\(handoff::HANDOFF_ARGS_ENV\.map\(\|name\| \(name, webview_args\(\)\)\)\)/, "the new process learns our exact WebView2 args");
     assert.match(body, /events\.wait\(&child, WAIT_SLICE\)/, "waits on the named events + child handle (no sleep guess)");
     assert.match(body, /HANDOFF_READY_TIMEOUT/, "bounded");
     assert.doesNotMatch(body, /thread::sleep/, "no arbitrary sleeps in the handoff wait");

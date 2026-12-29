@@ -50,7 +50,7 @@ async function makeServer({ startRun, stopRun, providers }) {
   });
   const req = (url, body, { token = TOKEN } = {}) => fetch(app.url + url, {
     method: body === undefined ? "GET" : "POST",
-    headers: { ...(token ? { "x-hivemind-token": token } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    headers: { ...(token ? { "x-royalswarm-token": token } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const post = async (url, body) => { const r = await req(url, body); const d = await r.json(); assert.ok(r.ok, `${url} -> ${r.status} ${JSON.stringify(d)}`); return d; };

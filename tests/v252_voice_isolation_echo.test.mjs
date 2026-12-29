@@ -5,7 +5,7 @@
 //            GPT Realtime switch teardown + null->id adoption, late A reply suppressed, derived echo guard & reconcileMic
 //            across toggle-off / teardown / stopSpeaking / error / pending tool / response.done, Auto-Read while dictating,
 //            audioConstraintsFor (no goog*, channelCount: 1, no NotAllowedError retry).
-//  - B1..B2: Built-in signed-in Browser URL-first intent ("<url> inspect this") and Queen/Worker HIVEMIND_BROWSER_CLI prompt awareness.
+//  - B1..B2: Built-in signed-in Browser URL-first intent ("<url> inspect this") and Queen/Worker ROYALSWARM_BROWSER_CLI prompt awareness.
 import { describe, test, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -203,8 +203,8 @@ describe("v2.5.2 Server Isolation (S1-S5)", () => {
       assert.notEqual(c.toLowerCase(), path.resolve(projDir).toLowerCase());
       assert.notEqual(c.toLowerCase(), path.resolve(process.cwd()).toLowerCase());
     }
-    // B2: writable worker prompt includes HIVEMIND_BROWSER_CLI hint
-    assert.match(calls[1].prompt, /HIVEMIND_BROWSER_CLI/, "shell-capable bees are told how to use the built-in signed-in Browser CLI");
+    // B2: writable worker prompt includes ROYALSWARM_BROWSER_CLI hint
+    assert.match(calls[1].prompt, /ROYALSWARM_BROWSER_CLI/, "shell-capable bees are told how to use the built-in signed-in Browser CLI");
 
     // S3: runProvider throws on empty cwd
     await assert.rejects(

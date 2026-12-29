@@ -45,10 +45,10 @@ const validState = () => JSON.stringify({ threads: [], settings: {}, projects: [
 /** 53 grammar-shaped files + protected + report-only names. Returns the expected keep / prune sets. */
 function seedInventory(d) {
   // live data (protected)
-  w(path.join(d, "hivemind.db"), validDbBytes()); w(path.join(d, "hivemind.db-wal"), "wal"); w(path.join(d, "hivemind.db-shm"), "shm");
+  w(path.join(d, "RoyalSwarm.db"), validDbBytes()); w(path.join(d, "RoyalSwarm.db-wal"), "wal"); w(path.join(d, "RoyalSwarm.db-shm"), "shm");
   w(path.join(d, "state.json"), validState());
   // protected copies (some even match a pool grammar: the deny-list must win)
-  const protectedNames = [LAST_GOOD_DB_NAME, "state.json.pre-v2-backup.bak", "hivemind.db.corrupt.bak", "hivemind.db.repair.bak", "state.json.bak.corrupt", "state.json.123.corrupt.bak", "v2_migrated.marker", "nightly.hmdbackup", "hivemind.db.pre-v2-backup.bak"];
+  const protectedNames = [LAST_GOOD_DB_NAME, "state.json.pre-v2-backup.bak", "RoyalSwarm.db.corrupt.bak", "RoyalSwarm.db.repair.bak", "state.json.bak.corrupt", "state.json.123.corrupt.bak", "v2_migrated.marker", "nightly.hmdbackup", "RoyalSwarm.db.pre-v2-backup.bak"];
   for (const n of protectedNames) { w(path.join(d, n), validDbBytes()); age(path.join(d, n), 300); }
   // report-only (no anchored grammar)
   w(path.join(d, "state.json.import-v2.bak"), validState()); age(path.join(d, "state.json.import-v2.bak"), 200);
@@ -56,15 +56,15 @@ function seedInventory(d) {
   // DB pool: 30 copies. days 1..30 old; the 2 newest are INVALID (garbage), days 3..5 valid, 6..30 mixed
   const db = [];
   for (let i = 1; i <= 30; i++) {
-    const name = i % 2 ? `hivemind.db.context-v2-${1000 + i}.bak` : `hivemind.db.bak-${1000 + i}`;
+    const name = i % 2 ? `RoyalSwarm.db.context-v2-${1000 + i}.bak` : `RoyalSwarm.db.bak-${1000 + i}`;
     const valid = i >= 3 && (i <= 5 || i % 3 === 0);
     w(path.join(d, name), valid ? validDbBytes() : Buffer.from(`not a database ${i}`));
     age(path.join(d, name), i * 2); // 2, 4, 6, ... 60 days
     db.push({ name, days: i * 2, valid });
   }
   // one unit with sidecars (old + invalid -> pruned together)
-  w(path.join(d, "hivemind.db.bak-sidecar"), "garbage"); w(path.join(d, "hivemind.db.bak-sidecar-wal"), "w"); w(path.join(d, "hivemind.db.bak-sidecar-shm"), "s");
-  for (const n of ["hivemind.db.bak-sidecar", "hivemind.db.bak-sidecar-wal", "hivemind.db.bak-sidecar-shm"]) age(path.join(d, n), 90);
+  w(path.join(d, "RoyalSwarm.db.bak-sidecar"), "garbage"); w(path.join(d, "RoyalSwarm.db.bak-sidecar-wal"), "w"); w(path.join(d, "RoyalSwarm.db.bak-sidecar-shm"), "s");
+  for (const n of ["RoyalSwarm.db.bak-sidecar", "RoyalSwarm.db.bak-sidecar-wal", "RoyalSwarm.db.bak-sidecar-shm"]) age(path.join(d, n), 90);
   // State pool: 20 copies, days 1..20 (x3), newest INVALID JSON
   const st = [];
   for (let i = 1; i <= 20; i++) {
@@ -88,16 +88,16 @@ function seedInventory(d) {
 
 describe("v2.4.3 DAT-09 backup retention", () => {
   test("grammar: the deny-list runs before the 3 anchored grammars; everything else is report-only", () => {
-    assert.equal(classifyBackupName("hivemind.db.context-v2-1.bak"), "db");
-    assert.equal(classifyBackupName("hivemind.db.bak-7"), "db");
+    assert.equal(classifyBackupName("RoyalSwarm.db.context-v2-1.bak"), "db");
+    assert.equal(classifyBackupName("RoyalSwarm.db.bak-7"), "db");
     assert.equal(classifyBackupName("state.backup.1.json"), "state");
     assert.equal(classifyBackupName("state.json.bak"), "state");
     assert.equal(classifyBackupName("state.json.bak-9"), "state");
-    for (const n of ["hivemind.db", "hivemind.db-wal", "hivemind.db-shm", LAST_GOOD_DB_NAME, "state.json", "v2_migrated.marker", "hivemind.db.corrupt.bak", "hivemind.db.repair.bak", "state.json.pre-v2-backup.bak", "state.json.bak.corrupt", "x.hmdbackup", "restore-staged"]) {
+    for (const n of ["RoyalSwarm.db", "RoyalSwarm.db-wal", "RoyalSwarm.db-shm", LAST_GOOD_DB_NAME, "state.json", "v2_migrated.marker", "RoyalSwarm.db.corrupt.bak", "RoyalSwarm.db.repair.bak", "state.json.pre-v2-backup.bak", "state.json.bak.corrupt", "x.hmdbackup", "restore-staged"]) {
       assert.equal(isDeniedBackupName(n), true, n);
       assert.equal(classifyBackupName(n), null, n);
     }
-    for (const n of ["state.json.import-v2.bak", "sub/hivemind.db.x.bak", "hivemind.db.x.bak.txt", "xhivemind.db.bak-1", "browser-profile"]) assert.equal(classifyBackupName(n), null, n);
+    for (const n of ["state.json.import-v2.bak", "sub/RoyalSwarm.db.x.bak", "RoyalSwarm.db.x.bak.txt", "xRoyalSwarm.db.bak-1", "browser-profile"]) assert.equal(classifyBackupName(n), null, n);
   });
 
   test("synthetic 53-backup inventory: two independent validated pools, deny-list protected, invalid copies skipped", async () => {
@@ -111,18 +111,18 @@ describe("v2.4.3 DAT-09 backup retention", () => {
     // the 2 newest DB copies are invalid: they are kept only because they are < 14 days old, never counted as "valid"
     for (const u of a.pools.db.units.filter((x) => x.name.endsWith("1001.bak") || x.name.endsWith("1002"))) assert.equal(u.valid, false);
     const prunable = new Set([...a.pools.db.prune, ...a.pools.state.prune].map((u) => u.name));
-    for (const n of [...exp.protectedNames, "hivemind.db", "hivemind.db-wal", "state.json"]) assert.equal(prunable.has(n), false, `${n} is protected`);
+    for (const n of [...exp.protectedNames, "RoyalSwarm.db", "RoyalSwarm.db-wal", "state.json"]) assert.equal(prunable.has(n), false, `${n} is protected`);
     assert.ok(a.unmatched.some((u) => u.name === "state.json.import-v2.bak"), "unmatched names are report-only");
-    assert.ok(prunable.has("hivemind.db.bak-sidecar"));
-    assert.deepEqual(a.pools.db.units.find((u) => u.name === "hivemind.db.bak-sidecar").sidecars.sort(), ["hivemind.db.bak-sidecar-shm", "hivemind.db.bak-sidecar-wal"]);
+    assert.ok(prunable.has("RoyalSwarm.db.bak-sidecar"));
+    assert.deepEqual(a.pools.db.units.find((u) => u.name === "RoyalSwarm.db.bak-sidecar").sidecars.sort(), ["RoyalSwarm.db.bak-sidecar-shm", "RoyalSwarm.db.bak-sidecar-wal"]);
 
     const r = await pruneBackups(d, { now: NOW });
     assert.equal(r.errors.length, 0);
     const left = new Set(fs.readdirSync(d));
     for (const n of exp.db.prune) assert.equal(left.has(n), false, `${n} pruned`);
     for (const n of exp.state.prune) assert.equal(left.has(n), false, `${n} pruned`);
-    for (const n of [...exp.db.keep, ...exp.state.keep, ...exp.protectedNames, "hivemind.db", "hivemind.db-wal", "hivemind.db-shm", "state.json", "state.json.import-v2.bak", "random.bak"]) assert.ok(left.has(n), `${n} kept`);
-    for (const n of ["hivemind.db.bak-sidecar-wal", "hivemind.db.bak-sidecar-shm"]) assert.equal(left.has(n), false, "sidecars go with their backup");
+    for (const n of [...exp.db.keep, ...exp.state.keep, ...exp.protectedNames, "RoyalSwarm.db", "RoyalSwarm.db-wal", "RoyalSwarm.db-shm", "state.json", "state.json.import-v2.bak", "random.bak"]) assert.ok(left.has(n), `${n} kept`);
+    for (const n of ["RoyalSwarm.db.bak-sidecar-wal", "RoyalSwarm.db.bak-sidecar-shm"]) assert.equal(left.has(n), false, "sidecars go with their backup");
     assert.ok(r.freedBytes > 0);
   });
 
@@ -202,7 +202,7 @@ describe("v2.4.3 DAT-09 backup retention", () => {
 
   test("weekly last-good refresh: online snapshot, quick_check, atomic rename", async () => {
     const d = tmp("lastgood");
-    const { db } = openDatabase(path.join(d, "hivemind.db"));
+    const { db } = openDatabase(path.join(d, "RoyalSwarm.db"));
     writeFullState(db, { threads: [{ id: "t1", title: "Keep" }], messages: { t1: [] }, projects: [], workers: [], settings: {} });
     const r = await refreshLastGoodDb({ dataDir: d, db });
     db.close();
@@ -218,17 +218,17 @@ describe("v2.4.3 DAT-09 backup retention", () => {
     // backups are ranked by max(birthtime, mtime) (a fresh file is young on the real clock), so use an owned stale temp file
     const stale = path.join(d, "state.json.tmp-123-abcdef12");
     w(stale, "partial write"); const old = new Date(Date.now() - 3 * DAY); fs.utimesSync(stale, old, old);
-    const H = { "x-hivemind-token": app.accessToken, "content-type": "application/json" };
+    const H = { "x-royalswarm-token": app.accessToken, "content-type": "application/json" };
     const sum = await (await fetch(`${app.url}/api/storage/summary`, { headers: H })).json();
     assert.ok(sum.planId);
     for (const k of ["reclaimableBytes", "quarantinedBytes", "protectedBytes", "freedBytes"]) assert.equal(typeof sum[k], "number", k);
     assert.ok(sum.categories.liveDb.bytes > 0, "live DB measured and protected");
-    const res = await fetch(`${app.url}/api/storage/clean`, { method: "POST", headers: H, body: JSON.stringify({ planId: sum.planId, categories: ["temp"], paths: ["hivemind.db", "state.json"], files: ["hivemind.db"] }) });
+    const res = await fetch(`${app.url}/api/storage/clean`, { method: "POST", headers: H, body: JSON.stringify({ planId: sum.planId, categories: ["temp"], paths: ["RoyalSwarm.db", "state.json"], files: ["RoyalSwarm.db"] }) });
     const r = await res.json();
     assert.equal(res.status, 200, JSON.stringify(r));
-    assert.ok(fs.existsSync(path.join(d, "hivemind.db")), "client-supplied paths are ignored");
+    assert.ok(fs.existsSync(path.join(d, "RoyalSwarm.db")), "client-supplied paths are ignored");
     assert.equal(fs.existsSync(stale), false, "only the server plan was cleaned");
-    assert.ok(fs.existsSync(path.join(d, "state.json")) || fs.existsSync(path.join(d, "hivemind.db")));
+    assert.ok(fs.existsSync(path.join(d, "state.json")) || fs.existsSync(path.join(d, "RoyalSwarm.db")));
     const bad = await fetch(`${app.url}/api/storage/clean`, { method: "POST", headers: H, body: JSON.stringify({ planId: "nope", categories: ["backups"] }) });
     assert.equal(bad.status, 409);
   });

@@ -59,7 +59,7 @@ function rig({ status = {}, fetchImpl, ready = true, sigObj = DEFAULT_SIG, ...ov
   const inst = createUpdateInstaller({
     getStatus: () => ({ ...STATUS, ...status }), emit: (p) => events.push(p), fetchImpl: wrappedFetch, tmpDir: dir, platform: "win32", pids: [111, 222],
     publicKey: TEST_KP.publicKey,
-    env: { HIVEMIND_APP_EXE: "C:\\Apps\\Royal-Swarm Desktop Studio\\royal-swarm-desktop-studio.exe", LOCALAPPDATA: "C:\\Local" },
+    env: { ROYALSWARM_APP_EXE: "C:\\Apps\\Royal-Swarm Desktop Studio\\royal-swarm-desktop-studio.exe", LOCALAPPDATA: "C:\\Local" },
     readyPollMs: 5, readyTimeoutMs: 400, exitFallbackMs: 20, requestExit: () => exits.push(1),
     spawnImpl: (file, args, opts) => {
       const ps1 = args[args.indexOf("-File") + 1];
@@ -310,8 +310,8 @@ describe("hidden install + relaunch helper", () => {
   test("quoting + relaunch targets", () => {
     assert.equal(psQuote("C:\\O'Neil\\a"), "'C:\\O''Neil\\a'");
     assert.deepEqual(relaunchCandidates({ LOCALAPPDATA: "C:\\L" }), ["C:\\L\\Royal-Swarm Desktop Studio\\royal-swarm-desktop-studio.exe"]);
-    assert.deepEqual(relaunchCandidates({ HIVEMIND_APP_EXE: "x.bat" }), []);
-    assert.match(read("src-tauri", "src", "lib.rs"), /HIVEMIND_APP_EXE/);
+    assert.deepEqual(relaunchCandidates({ ROYALSWARM_APP_EXE: "x.bat" }), []);
+    assert.match(read("src-tauri", "src", "lib.rs"), /ROYALSWARM_APP_EXE/);
   });
 
   test("the script parses in Windows PowerShell", { skip: process.platform === "win32" ? false : "Windows only" }, () => {
@@ -362,7 +362,7 @@ describe("real server + headless Chrome", { skip: BROWSER ? false : "no Chrome /
   let spawned = 0;
   const dir = freshDir();
   const body = exe(400_000);
-  const call = (p, b) => fetch(demo.url + p, { headers: { "x-hivemind-token": demo.app.accessToken, "content-type": "application/json" }, ...(b ? { method: "POST", body: JSON.stringify(b) } : {}) });
+  const call = (p, b) => fetch(demo.url + p, { headers: { "x-royalswarm-token": demo.app.accessToken, "content-type": "application/json" }, ...(b ? { method: "POST", body: JSON.stringify(b) } : {}) });
   const halfThenWait = () => new Response(new ReadableStream({
     async start(c) {
       c.enqueue(new Uint8Array(body.subarray(0, 200_000)));

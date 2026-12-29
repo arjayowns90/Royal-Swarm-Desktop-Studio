@@ -4,7 +4,9 @@ import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import crypto from "node:crypto";
 
-export const DB_FILENAME = "hivemind.db";
+export const DB_FILENAME = "RoyalSwarm.db";
+/** The name before v1.1.9. Only server/db_rename.mjs, the backup readers and the import from the older app use it. */
+export const LEGACY_DB_FILENAME = "hivemind.db";
 export const DB_SCHEMA_VERSION = 1;
 export const PRE_V2_BACKUP_NAME = "state.json.pre-v2-backup.bak";
 

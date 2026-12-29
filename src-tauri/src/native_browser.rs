@@ -4518,7 +4518,7 @@ mod tests {
     }
 
     #[test]
-    fn hivemind_shortcuts_and_typing_are_left_alone() {
+    fn royal_swarm_shortcuts_and_typing_are_left_alone() {
         let k = |ch: char| ch as u32;
         for (vk, ctrl, shift, alt, name) in [
             (0x09, true, false, false, "Ctrl+Tab"),

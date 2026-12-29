@@ -423,7 +423,7 @@ async function bootVoiceServer({ edgeSynth } = {}) {
     edgeSynth: edgeSynth || (async (text, { voice }) => ({ audio: Buffer.from(`ID3-mp3:${voice}:${text}`), mime: "audio/mpeg" })),
   });
   const base = `http://127.0.0.1:${app.port}`;
-  const H = { "x-hivemind-token": "v1234-voice-token", "content-type": "application/json" };
+  const H = { "x-royalswarm-token": "v1234-voice-token", "content-type": "application/json" };
   const post = (p, b) => fetch(`${base}${p}`, { method: "POST", headers: H, body: JSON.stringify(b) });
   const get = (p) => fetch(`${base}${p}`, { headers: H });
   return { app, dataDir, sherpa, post, get, base, close: async () => { await app.close(); await rmDirRetry(dataDir); } };
@@ -533,7 +533,7 @@ describe("v1.2.34 offline voice worker host", () => {
     await host.tts({ id: "piper", config: {} }, "hi");
     assert.equal(forks.length, 1, "one worker, reused");
     assert.equal(forks[0].opts.windowsHide, true); assert.equal(forks[0].opts.serialization, "advanced");
-    assert.equal(forks[0].opts.env.HMD_SHERPA_RUNTIME, "RT"); assert.equal(forks[0].opts.env.HIVEMIND_ACCESS_TOKEN, undefined);
+    assert.equal(forks[0].opts.env.HMD_SHERPA_RUNTIME, "RT"); assert.equal(forks[0].opts.env.ROYALSWARM_ACCESS_TOKEN, undefined);
     assert.match(forks[0].file, /sherpa_worker\.cjs$/);
     assert.equal(host.running, true); await host.stop(); assert.equal(host.running, false);
   });

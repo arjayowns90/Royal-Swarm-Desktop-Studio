@@ -1014,9 +1014,9 @@ describe("Acceptance 5: Read-Only Audit & Non-Destructive Checkpointed Upgrade",
     const uiSrc = fs.readFileSync(new URL("../web/methods_upgrade.js", import.meta.url), "utf8");
     assert.doesNotMatch(uiSrc, /window\.open|invoke\(|<dialog|popover|backdrop-filter|will-change|position:\s*fixed|alert\(|confirm\(|prompt\(/);
     await import("../web/methods_upgrade.js");
-    assert.equal(typeof globalThis.HivemindMethodsUpgrade?.openAuditUpgradeModal, "function");
-    assert.equal(typeof globalThis.HivemindMethodsUpgrade?.mountAuditUpgradeButton, "function");
-    const html = globalThis.HivemindMethodsUpgrade.renderAuditUpgradeHtml({
+    assert.equal(typeof globalThis.RoyalSwarmMethodsUpgrade?.openAuditUpgradeModal, "function");
+    assert.equal(typeof globalThis.RoyalSwarmMethodsUpgrade?.mountAuditUpgradeButton, "function");
+    const html = globalThis.RoyalSwarmMethodsUpgrade.renderAuditUpgradeHtml({
       projectId: h.pid,
       projectName: "RouteGame <script>",
       loading: false,

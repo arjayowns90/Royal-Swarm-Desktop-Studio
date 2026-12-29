@@ -9,7 +9,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 
 import { createWorktreeManager, seedRefFor } from "../server/git_worktrees.mjs";
-import { CAPTURE_GUARD_LINE, isMenuLike, pickProofScene, scanWindowCalls, windowCallsIn } from "../server/godot_capture.mjs";
+import { CAPTURE_ENV, CAPTURE_GUARD_LINE, isMenuLike, pickProofScene, scanWindowCalls, windowCallsIn } from "../server/godot_capture.mjs";
 import { createTrackedRunner, validateVerifierCommand } from "../server/hill_verify.mjs";
 import { auditObligations, findConsumers } from "../server/method_checks.mjs";
 import { applyMethodUpgrade, auditProjectMethods } from "../server/methods_upgrade.mjs";
@@ -99,7 +99,7 @@ describe("bug 1: required art is art the game uses", () => {
     assert.equal((await audit(dir, { projectId: h.pid, db: h.store })).repair, null, "nothing is left to repair");
   });
   test("the upgrade dialog shows the repair and the scene, with names as plain text", async () => {
-    await import("../web/methods_upgrade.js"); const html = (audit) => globalThis.HivemindMethodsUpgrade.renderAuditUpgradeHtml({ audit: { proposedContract: { pillars: [{ title: "Fresh" }], rules: [] }, ...audit } });
+    await import("../web/methods_upgrade.js"); const html = (audit) => globalThis.RoyalSwarmMethodsUpgrade.renderAuditUpgradeHtml({ audit: { proposedContract: { pillars: [{ title: "Fresh" }], rules: [] }, ...audit } });
     const h = html({ existingContract: { revision: 3 }, repair: { contract: { pillars: [{ title: "Mine" }], rules: [] }, changes: ["<img src=x>"] }, proofScene: { ok: true, scene: "a<b>.tscn" } });
     assert.match(h, /Repair Your Approved Contract \(Revision 3\)/); assert.match(h, /have to be renewed/); assert.match(h, /Mine/); assert.doesNotMatch(h, /Fresh|<img src=x>|a<b>/);
     const plain = html({ repair: null, proofScene: { ok: false, detail: "it is a menu" } }); assert.match(plain, /Fresh/); assert.match(plain, /No proof scene yet: it is a menu/); assert.doesNotMatch(plain, /data-mu-repair/);
@@ -133,29 +133,29 @@ describe("bug 2: a hidden capture stays hidden and films the game", () => {
   });
   test("only an early return before the call, in the same function, is a guard", () => {
     const set = "DisplayServer.window_set_mode(m)"; const ok = (body) => assert.deepEqual(calls(body), [], body); const bad = (body) => assert.equal(calls(body).length, 1, body);
-    ok(`func a():\n\t${G}\n\tif x:\n\t\t${set}\n`); ok(`func a():\n\tif OS.has_feature("movie") or OS.has_environment("HIVEMIND_CAPTURE"):\n\t\tprint(1)\n\t\treturn\n\t${set}\n`); ok(`func a():\n\tif (OS.get_environment("HIVEMIND_CAPTURE") != ""): return false\n\t${set}\n`);
-    bad(`var c = OS.has_environment("HIVEMIND_CAPTURE")\nfunc b():\n\t${G}\nfunc a():\n\t${set}\n`); bad(`func a():\n\t${set}\n\t${G}\n`); bad(`func a():\n\tif x:\n\t\t${G}\n\t${set}\n`); bad(`func a():\n\tif x:\n\t\t${G}\n\telse:\n\t\t${set}\n`);
-    bad(`func a():\n\tif not OS.has_environment("HIVEMIND_CAPTURE"): return\n\t${set}\n`); bad(`func a():\n\tif x and OS.has_environment("HIVEMIND_CAPTURE"): return\n\t${set}\n`); bad(`func a():\n\tif x: pass\n\telif OS.has_environment("HIVEMIND_CAPTURE"): return\n\t${set}\n`);
-    bad(`func a():\n\tif OS.has_environment("HIVEMIND_CAPTURE"):\n\t\t${set}\n\t\treturn\n`); bad(`func a():\n\t# ${G}\n\t${set}\n`); bad(`func a():\n\tif OS.has_environment("HIVEMIND_CAPTURE"):\n\t\tprint(1)\n\t${set}\n`);
+    ok(`func a():\n\t${G}\n\tif x:\n\t\t${set}\n`); ok(`func a():\n\tif OS.has_feature("movie") or OS.has_environment("ROYALSWARM_CAPTURE"):\n\t\tprint(1)\n\t\treturn\n\t${set}\n`); ok(`func a():\n\tif (OS.get_environment("ROYALSWARM_CAPTURE") != ""): return false\n\t${set}\n`);
+    bad(`var c = OS.has_environment("ROYALSWARM_CAPTURE")\nfunc b():\n\t${G}\nfunc a():\n\t${set}\n`); bad(`func a():\n\t${set}\n\t${G}\n`); bad(`func a():\n\tif x:\n\t\t${G}\n\t${set}\n`); bad(`func a():\n\tif x:\n\t\t${G}\n\telse:\n\t\t${set}\n`);
+    bad(`func a():\n\tif not OS.has_environment("ROYALSWARM_CAPTURE"): return\n\t${set}\n`); bad(`func a():\n\tif x and OS.has_environment("ROYALSWARM_CAPTURE"): return\n\t${set}\n`); bad(`func a():\n\tif x: pass\n\telif OS.has_environment("ROYALSWARM_CAPTURE"): return\n\t${set}\n`);
+    bad(`func a():\n\tif OS.has_environment("ROYALSWARM_CAPTURE"):\n\t\t${set}\n\t\treturn\n`); bad(`func a():\n\t# ${G}\n\t${set}\n`); bad(`func a():\n\tif OS.has_environment("ROYALSWARM_CAPTURE"):\n\t\tprint(1)\n\t${set}\n`);
   });
   test("C# follows the same rules", () => {
-    const cs = (body) => calls(`class A {\n void B(){\n${body}\n }\n}\n`, { cs: true }); const guard = 'if (OS.HasEnvironment("HIVEMIND_CAPTURE")) return;'; const set = "DisplayServer.WindowSetMode(mode);";
+    const cs = (body) => calls(`class A {\n void B(){\n${body}\n }\n}\n`, { cs: true }); const guard = 'if (OS.HasEnvironment("ROYALSWARM_CAPTURE")) return;'; const set = "DisplayServer.WindowSetMode(mode);";
     assert.deepEqual(cs(set), [3]); assert.deepEqual(cs("GetWindow().Mode = m;"), [3]); assert.deepEqual(cs("GetTree().Root.Mode = Window.ModeEnum.Fullscreen;"), [3]); assert.deepEqual(cs(`/* x */ ${guard}\n if (x) { ${set} }`), []); assert.deepEqual(cs(`if (OS.HasFeature("movie")) { return; }\n${set}`), []);
     assert.deepEqual(cs(`if (x) { ${guard} }\n${set}`), [4]); assert.deepEqual(cs(`if (x) y(); else ${guard}\n${set}`), [4]); assert.deepEqual(cs(`// ${guard}\n${set}`), [4]); assert.deepEqual(cs("var a = Window.ModeEnum.Fullscreen; Position = p;"), []);
   });
   test("a script that cannot be checked stops the capture too", async () => {
     const dir = project({ "big.gd": Buffer.alloc(5 * 1024 * 1024, 35) }); assert.equal(scanWindowCalls(dir).reason, "scan_incomplete"); const { result, runs } = await film(dir); assert.equal(result.reason, "scan_incomplete"); assert.deepEqual(runs, []);
   });
-  test("both launches carry HIVEMIND_CAPTURE; a contract cannot bring variables of its own", async () => {
-    const { result, runs } = await film(project()); assert.equal(result.ok, true, result.detail); assert.deepEqual(runs.map((r) => r.env), [{ HIVEMIND_CAPTURE: "1" }, { HIVEMIND_CAPTURE: "1" }]); assert.ok(runs[0].args.includes("--import"));
-    assert.equal(validateVerifierCommand({ cmd: "node", env: { HIVEMIND_CAPTURE: "0" } }, { resolve: false }).ok, false); assert.equal(validateContract(canonicalContract(DRAFT({ pillars: [PILLAR({ proof: { capture: { adapter: "godot", env: { A: "1" } } } })] }))).ok, false);
-    let seen = null; const run = createTrackedRunner({ launch: (_f, _a, o) => { seen = o; throw new Error("stop"); } }); const cmd = { file: "x", args: [], timeoutMs: 1000, maxOutputBytes: 10 }; await run(cmd, { env: { HIVEMIND_CAPTURE: "1" } }); assert.equal(seen.env.HIVEMIND_CAPTURE, "1"); assert.ok(Object.keys(seen.env).length > 1, "the normal variables stay"); await run(cmd); assert.ok(!("env" in seen));
+  test("both launches carry the capture variable under both names; a contract cannot bring variables of its own", async () => {
+    const { result, runs } = await film(project()); assert.equal(result.ok, true, result.detail); assert.deepEqual(runs.map((r) => r.env), [CAPTURE_ENV, CAPTURE_ENV]); assert.ok(runs[0].args.includes("--import"));
+    assert.equal(validateVerifierCommand({ cmd: "node", env: { ROYALSWARM_CAPTURE: "0" } }, { resolve: false }).ok, false); assert.equal(validateContract(canonicalContract(DRAFT({ pillars: [PILLAR({ proof: { capture: { adapter: "godot", env: { A: "1" } } } })] }))).ok, false);
+    let seen = null; const run = createTrackedRunner({ launch: (_f, _a, o) => { seen = o; throw new Error("stop"); } }); const cmd = { file: "x", args: [], timeoutMs: 1000, maxOutputBytes: 10 }; await run(cmd, { env: { ROYALSWARM_CAPTURE: "1" } }); assert.equal(seen.env.ROYALSWARM_CAPTURE, "1"); assert.ok(Object.keys(seen.env).length > 1, "the normal variables stay"); await run(cmd); assert.ok(!("env" in seen));
   });
   test("a project command that starts Godot gets the same checks, whatever the user allowed", async () => {
     const dir = project({ "a.gd": "func a():\n\tDisplayServer.window_set_mode(3)\n" }); const holds = () => ["capture_ladder_rung", "approved_playtest"].map((predicateId) => ({ predicateId, grantedBy: "user_click" })); const g = exe();
     const go = (cmd, args) => film(dir, { holds, capture: { adapter: "command", cmd, args, output: "shot.png", width: 64, height: 36 } });
     for (const [cmd, args] of [[g, ["--path", "."]], [process.execPath, ["run.mjs", g]]]) { const r = await go(cmd, args); assert.equal(r.result.reason, "fullscreen_risk", r.result.detail); assert.deepEqual(r.runs, []); }
-    fs.rmSync(path.join(dir, "a.gd")); const f = await go(g, ["--path", ".", "-f"]); assert.equal(f.result.reason, "fullscreen_risk"); assert.deepEqual(f.runs, []); const fine = await go(g, ["--path", "."]); assert.equal(fine.result.ok, true, fine.result.detail); assert.deepEqual(fine.runs[0].env, { HIVEMIND_CAPTURE: "1" });
+    fs.rmSync(path.join(dir, "a.gd")); const f = await go(g, ["--path", ".", "-f"]); assert.equal(f.result.reason, "fullscreen_risk"); assert.deepEqual(f.runs, []); const fine = await go(g, ["--path", "."]); assert.equal(fine.result.ok, true, fine.result.detail); assert.deepEqual(fine.runs[0].env, CAPTURE_ENV);
   });
   test("a game that boots into its title is not filmed there", async () => {
     const dir = project({ "a/level_1.tscn": "", "a/level_2.tscn": "" }, "ui/title_screen.tscn"); const { result, runs } = await film(dir); assert.equal(result.reason, "proof_scene_needed"); assert.match(result.detail, /ui\/title_screen\.tscn/); assert.deepEqual(runs, []);
@@ -190,6 +190,11 @@ describe("bug 3: the approved contract in every worktree, never in a merge", { c
     assert.equal((await h.wt.removeSafe(h.dir, id)).removed, true); assert.equal(fs.existsSync(w.path), false); await assert.rejects(git(h.repo, "rev-parse", "--verify", seedRefFor(id)));
   }
   test("main holds the files untracked", async () => roundTrip(await setup()));
+  test("a worktree from before v1.1.9 keeps its start point under the old ref name until it goes", async () => {
+    const h = await setup(); const id = h.id(); const w = await h.wt.create(h.dir, id); const old = `refs/hivemind/seed/${id}`; await git(h.repo, "update-ref", old, seedRefFor(id)); await git(h.repo, "update-ref", "-d", seedRefFor(id));
+    assert.equal((await h.wt.diffStat(h.dir, id)).empty, true, "the files of the server are still known"); write(w.cwd, "src/old.txt", "x\n"); const before = h.main(); assert.equal((await h.merge(id)).merged, true); assert.equal(h.main(), before);
+    assert.equal((await h.wt.removeSafe(h.dir, id)).removed, true); for (const ref of [old, seedRefFor(id)]) await assert.rejects(git(h.repo, "rev-parse", "--verify", ref), ref);
+  });
   test("main holds them ignored", async () => roundTrip(await setup({ ignored: true })));
   test("main holds them committed, then newer and uncommitted after a method switch", async () => { const h = await setup({ committed: true }); await roundTrip(h); h.switchMethod(); assert.match(await h.status(), /M docs\/production\/methods\.json/); await roundTrip(h); });
   test("a project in a sub-folder", async () => roundTrip(await setup({ sub: "game" })));

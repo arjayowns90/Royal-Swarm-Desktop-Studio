@@ -97,8 +97,8 @@ export async function run(ctx) {
   need(RULE.gate, inOrder(body(RULE.gate, ENGINE, "async function issue("), "const still =", "resolveOpenUrl(", "still();", "openUrl(v.url)", "still();"), `${ENGINE}: issue() asks after every wait whether its plan is still the open one`);
   need(RULE.gate, count(win, /\bSendInput\(/g) === 1 && count(win, /\bsend_always\(/g) === 3 && inOrder(body(RULE.gate, WIN, "fn send("), "run.check()?", "send_always("), `${WIN}: input goes out through send() (stops at once) and send_always() (lets go of a button) only`);
   need(RULE.gate, /!\(t\.sensitive && t\.confirmed\)/.test(body(RULE.gate, WIN, "fn keyboard_ready(")), `${WIN}: a password field gets keys only after its own approval`);
-  need(RULE.gate, /process\.env\.HIVEMIND_SKY_KEY \?\? null; delete process\.env\.HIVEMIND_SKY_KEY;/.test(idx) && /sky\?\.emergencyStop\(/.test(idx), `${INDEX}: the signing key leaves the environment at once, and END NOW stops Royal-Sky`);
-  need(RULE.gate, !/royal-sky|sky_execute|HIVEMIND_SKY_KEY/.test(src("server/agent_browser.mjs")) && inOrder(src(ROUTES), "BEE_HEADERS.some(", 'req.headers["x-hivemind-token"]', "POST[area]("), `${ROUTES}: bees never reach Royal-Sky, and a change needs the token in the header`);
+  need(RULE.gate, /brandEnv\(process\.env, "SKY_KEY"\) \?\? null; dropBrandEnv\(process\.env, "SKY_KEY"\);/.test(idx) && /sky\?\.emergencyStop\(/.test(idx), `${INDEX}: the signing key leaves the environment at once, and END NOW stops Royal-Sky`);
+  need(RULE.gate, !/royal-sky|sky_execute|SKY_KEY/.test(src("server/agent_browser.mjs")) && inOrder(src(ROUTES), "BEE_HEADERS.some(", "!windowToken(req)", "POST[area]("), `${ROUTES}: bees never reach Royal-Sky, and a change needs the token in the header`);
 
   // ---- SKY-04: https links to public names only, no listener and no connection of its own
   const url = body(RULE.link, SAFETY, "export function validateOpenUrl(");

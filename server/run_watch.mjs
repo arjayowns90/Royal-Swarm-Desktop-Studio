@@ -346,7 +346,7 @@ const READ_TOOL_RE = /^(?:read|view|open|list|find|search|grep|rip_?grep|glob|ls
 const NO_WORK_RE = /^(?:todo_?\w*|update_plan|update_todos|think|thinking|reason|tool_search|task_boundary|notify_user|exit_plan_mode|enter_plan_mode|report_\w+|sleep|wait)$/;
 const MEDIA_FILE_RE = /\.(?:png|jpe?g|webp|gif|bmp|tga|exr|svg|mp4|mov|webm|mkv|wav|mp3|ogg|flac|glb|gltf|fbx)$/i;
 /** The local image generator of this app (server/local_image_cli.mjs) is a command, but what it makes is a picture. */
-const MEDIA_COMMAND_RE = /HIVEMIND_IMAGE_CLI|local_image_cli/;
+const MEDIA_COMMAND_RE = /(?:ROYALSWARM|HIVEMIND)_IMAGE_CLI|local_image_cli/;
 /** A command that was only started in the background: its first answer is no result yet. */
 const BACKGROUND_RE = /\b(?:running|started|moved|sent) (?:in|to) (?:the )?background\b|\bbackground (?:command|task) id\b|\brunning as (?:task|command)\b/i;
 /** The name a CLI gives such a command: "running in background with ID: bash_1", "Background command ID: 7", "running as task 3". */

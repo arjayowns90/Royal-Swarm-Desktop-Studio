@@ -17,7 +17,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { StateStore, migrateQueenCleanV4, isLeakedQueenMessage, countQueenLeaks } from "../server/state_store.mjs";
-import { isHivemindInternalPrompt, isHivemindProtocolReply, parseClaudeSession, parseCodexSession, classifyChat, importRootLists, autoImportChats, HMD_QUEEN_CONTEXT_HEAD } from "../server/chat_import.mjs";
+import { isRoyalSwarmInternalPrompt, isRoyalSwarmProtocolReply, parseClaudeSession, parseCodexSession, classifyChat, importRootLists, autoImportChats, HMD_QUEEN_CONTEXT_HEAD } from "../server/chat_import.mjs";
 import { LiveSync } from "../server/live_sync.mjs";
 import { Orchestrator, buildQueenContext, parseQueenOutput, cleanPermissionRequests, cleanPermissionPath, HISTORY_WORKER_CHARS, REVIEW_TOTAL_CHARS, REVIEW_WORKER_CHARS, PERMISSION_KINDS, QUEEN_FORMAT } from "../server/orchestrator.mjs";
 import { buildRouterState } from "../server/router.mjs";
@@ -61,16 +61,16 @@ const codexRow = (role, text, ts) => ({ type: "response_item", timestamp: ts, pa
 // ================================================================ 1. importer + Live Folder Sync
 describe("v1.2.15 importer: Royal-Swarm-internal CLI sessions and turns are never imported", () => {
   test("prompt / protocol detectors", () => {
-    assert.equal(isHivemindInternalPrompt(BIG_CONTEXT), true, "Queen context frame");
-    assert.equal(isHivemindInternalPrompt("# Royal-Swarm Desktop Studio — Queen Bee context (resumed session · live delta)\nProtocol: normal"), true, "resumed delta header");
-    assert.equal(isHivemindInternalPrompt(WORKER_BRIEF), true, "worker brief");
-    assert.equal(isHivemindInternalPrompt("Task type: code\n\nDo it"), true, "worker brief without a project");
-    assert.equal(isHivemindInternalPrompt("You are Opus 5.5, chatting directly with the user in Royal-Swarm Desktop Studio (Direct model chat: no Queen Bee orchestration)"), true, "Direct handoff");
-    for (const real of ["hello", "Task type: code is what I want", "what is the Royal-Swarm Desktop Studio — Queen Bee context?", "Project: x\nplease help"]) assert.equal(isHivemindInternalPrompt(real), false, real);
-    assert.equal(isHivemindProtocolReply(RAW_REPLY), true);
-    assert.equal(isHivemindProtocolReply("**REPLY_TO_USER:** hi\n\n## DISPATCH_PLAN:\n[]"), true, "markdown-decorated markers");
-    assert.equal(isHivemindProtocolReply("Use REPLY_TO_USER: and DISPATCH_PLAN: markers"), false, "inline mention is not a block");
-    assert.equal(isHivemindProtocolReply("REPLY_TO_USER:\njust a reply"), false, "needs a second marker");
+    assert.equal(isRoyalSwarmInternalPrompt(BIG_CONTEXT), true, "Queen context frame");
+    assert.equal(isRoyalSwarmInternalPrompt("# Royal-Swarm Desktop Studio — Queen Bee context (resumed session · live delta)\nProtocol: normal"), true, "resumed delta header");
+    assert.equal(isRoyalSwarmInternalPrompt(WORKER_BRIEF), true, "worker brief");
+    assert.equal(isRoyalSwarmInternalPrompt("Task type: code\n\nDo it"), true, "worker brief without a project");
+    assert.equal(isRoyalSwarmInternalPrompt("You are Opus 5.5, chatting directly with the user in Royal-Swarm Desktop Studio (Direct model chat: no Queen Bee orchestration)"), true, "Direct handoff");
+    for (const real of ["hello", "Task type: code is what I want", "what is the Royal-Swarm Desktop Studio — Queen Bee context?", "Project: x\nplease help"]) assert.equal(isRoyalSwarmInternalPrompt(real), false, real);
+    assert.equal(isRoyalSwarmProtocolReply(RAW_REPLY), true);
+    assert.equal(isRoyalSwarmProtocolReply("**REPLY_TO_USER:** hi\n\n## DISPATCH_PLAN:\n[]"), true, "markdown-decorated markers");
+    assert.equal(isRoyalSwarmProtocolReply("Use REPLY_TO_USER: and DISPATCH_PLAN: markers"), false, "inline mention is not a block");
+    assert.equal(isRoyalSwarmProtocolReply("REPLY_TO_USER:\njust a reply"), false, "needs a second marker");
   });
 
   test("Claude log: internal turns (prompt + its reply + its tool steps) and stray raw replies are dropped", () => {
@@ -86,9 +86,9 @@ describe("v1.2.15 importer: Royal-Swarm-internal CLI sessions and turns are neve
     const r = parseClaudeSession(lines, sid);
     assert.deepEqual(r.messages.map((m) => `${m.role}:${m.text}`), ["user:hello there", "assistant:Hi! How can I help?", "user:thanks, next question", "assistant:Sure."]);
     assert.ok(!JSON.stringify(r.messages).includes("Read"), "the internal turn's tool steps are dropped too");
-    assert.equal(r.hivemindInternal, 2); assert.equal(r.hivemindOnly, false);
+    assert.equal(r.royalSwarmInternal, 2); assert.equal(r.royalSwarmOnly, false);
     const only = parseClaudeSession([claudeRow(SID(2), "user", BIG_CONTEXT, "2026-12-01T10:00:00Z"), claudeRow(SID(2), "assistant", RAW_REPLY, "2026-12-01T10:00:09Z")], SID(2));
-    assert.deepEqual(only.messages, []); assert.equal(only.hivemindOnly, true);
+    assert.deepEqual(only.messages, []); assert.equal(only.royalSwarmOnly, true);
   });
 
   test("Codex log: worker brief turns dropped, real turns kept", () => {
@@ -96,19 +96,19 @@ describe("v1.2.15 importer: Royal-Swarm-internal CLI sessions and turns are neve
     assert.deepEqual(r.messages.map((m) => m.text), ["real question", "real answer"]);
   });
 
-  test("head classification: Royal-Swarm's own runs are kind 'hivemind' (hidden); a real chat later resumed by Queen stays a chat", async () => {
+  test("head classification: Royal-Swarm's own runs are kind 'royalswarm' (hidden); a real chat later resumed by Queen stays a chat", async () => {
     const dir = tmp("cls");
     const own = path.join(dir, `${SID(4)}.jsonl`); fs.writeFileSync(own, jsonl([claudeRow(SID(4), "user", BIG_CONTEXT, "2026-12-01T10:00:00Z"), claudeRow(SID(4), "assistant", RAW_REPLY, "2026-12-01T10:00:09Z")]));
     const bee = path.join(dir, `${SID(5)}.jsonl`); fs.writeFileSync(bee, jsonl([claudeRow(SID(5), "user", WORKER_BRIEF, "2026-12-01T10:00:00Z")]));
     const real = path.join(dir, `${SID(6)}.jsonl`); fs.writeFileSync(real, jsonl([claudeRow(SID(6), "user", "plan the widget", "2026-12-01T10:00:00Z"), claudeRow(SID(6), "assistant", "ok", "2026-12-01T10:00:01Z"), claudeRow(SID(6), "user", BIG_CONTEXT, "2026-12-01T11:00:00Z")]));
     const huge = path.join(dir, `${SID(7)}.jsonl`); fs.writeFileSync(huge, jsonl([claudeRow(SID(7), "user", `${BIG_CONTEXT}${"x".repeat(400_000)}`, "2026-12-01T10:00:00Z")]));
     const cls = async (file, stem) => (await classifyChat({ source: "claude", file, stem })).kind;
-    assert.equal(await cls(own, SID(4)), "hivemind");
-    assert.equal(await cls(bee, SID(5)), "hivemind");
+    assert.equal(await cls(own, SID(4)), "royalswarm");
+    assert.equal(await cls(bee, SID(5)), "royalswarm");
     assert.equal(await cls(real, SID(6)), "chat");
-    assert.equal(await cls(huge, SID(7)), "hivemind", "a frame longer than the head read is still recognised");
+    assert.equal(await cls(huge, SID(7)), "royalswarm", "a frame longer than the head read is still recognised");
     const cx = path.join(dir, `rollout-2026-12-01T10-00-00-${SID(8)}.jsonl`); fs.writeFileSync(cx, jsonl([{ type: "session_meta", payload: { id: SID(8), originator: "codex_cli_rs" } }, codexRow("user", BIG_CONTEXT, "2026-12-01T10:00:00Z")]));
-    assert.equal((await classifyChat({ source: "codex", file: cx, stem: path.basename(cx, ".jsonl") })).kind, "hivemind");
+    assert.equal((await classifyChat({ source: "codex", file: cx, stem: path.basename(cx, ".jsonl") })).kind, "royalswarm");
   });
 
   test("Live Folder Sync: new internal logs and logs whose session id Royal-Swarm tracks are skipped; real new chats still import", async () => {
@@ -131,7 +131,7 @@ describe("v1.2.15 importer: Royal-Swarm-internal CLI sessions and turns are neve
     assert.ok(store.findThreadByImportedKey(`claude:${SID(12)}`));
     for (const k of [10, 11]) assert.equal(store.findThreadByImportedKey(`claude:${SID(k)}`), null, `own session ${k} skipped`);
     const kinds = Object.values(sync.index.files).map((v) => v.kind).filter(Boolean);
-    assert.equal(kinds.filter((k) => k === "hivemind").length, 2, "remembered as Royal-Swarm runs (never re-parsed)");
+    assert.equal(kinds.filter((k) => k === "royalswarm").length, 2, "remembered as Royal-Swarm runs (never re-parsed)");
     assert.equal(store.getMessages(native.id).length, 1, "the native thread is untouched");
     assert.ok(!store.state.threads.some((t) => t.importedFrom === "claude" && /parser do/.test(t.title)), "no mislabeled Claude Code copy of the native chat");
     await sync.stop();
@@ -514,7 +514,7 @@ describe("v1.2.15 Global User Rules", { timeout: 60_000 }, () => {
       runners: { startRun: (o) => { calls.push(o); return { runId: `r${calls.length}`, pid: 1, promise: Promise.resolve(ok(plan("ok"))) }; }, stopRun: async () => ({ ok: true }), killAll: async () => [] },
     });
     try {
-      const req = async (method, url, body, token = TOKEN) => { const r = await fetch(app.url + url, { method, headers: { ...(token ? { "x-hivemind-token": token } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); return { status: r.status, body: await r.json() }; };
+      const req = async (method, url, body, token = TOKEN) => { const r = await fetch(app.url + url, { method, headers: { ...(token ? { "x-royalswarm-token": token } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); return { status: r.status, body: await r.json() }; };
       assert.equal((await req("GET", "/api/rules/global", undefined, null)).status, 401);
       assert.equal((await req("PUT", "/api/rules/global", { text: "x" }, "wrong")).status, 401);
       assert.equal((await req("POST", "/api/rules/import", {}, null)).status, 401);
@@ -747,9 +747,9 @@ describe("v1.2.15 hardening: precise, turn-aware importQueenCleanV4", () => {
     assert.deepEqual(s.messages.t_native.map((m) => m.id), ["n1", "n2"]);
   });
   test("chats that quote REPLY_TO_USER: / DISPATCH_PLAN: mid-message are kept", () => {
-    assert.equal(isHivemindProtocolReply(QUOTED), false);
-    assert.equal(isHivemindProtocolReply(RAW_REPLY), true);
-    assert.equal(isHivemindProtocolReply(`\uFEFF  ${RAW_REPLY}`), true);
+    assert.equal(isRoyalSwarmProtocolReply(QUOTED), false);
+    assert.equal(isRoyalSwarmProtocolReply(RAW_REPLY), true);
+    assert.equal(isRoyalSwarmProtocolReply(`\uFEFF  ${RAW_REPLY}`), true);
     const s = st(); migrateQueenCleanV4(s, { now: 1 });
     assert.ok(s.messages.t_imp.some((m) => m.id === "i2"));
   });

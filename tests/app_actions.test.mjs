@@ -323,7 +323,7 @@ describe("the whole way: chat → card → click", () => {
     });
     closers.push(() => app.close()); await app.getDiscovery(); project = app.store.addProject({ name: "Live", path: tmp("live") });
   });
-  const call = async (route, body, headers = { "x-hivemind-token": TOKEN }) => { const r = await fetch(`${app.url}${route}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => null) }; };
+  const call = async (route, body, headers = { "x-royalswarm-token": TOKEN }) => { const r = await fetch(`${app.url}${route}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => null) }; };
   const chat = (title = "Chat") => app.store.addThread({ projectId: project.id, title }).id;
   const say = async (tid, text) => { const r = await call(`/api/threads/${tid}/message`, { text }); assert.ok(r.status < 300, JSON.stringify(r)); await until(() => !app.orchestrator.isThreadBusy(tid), "the turn to end"); return app.store.getMessages(tid); };
   const cardOf = (tid) => app.store.getMessages(tid).findLast((m) => m.meta?.appAction);
@@ -346,7 +346,7 @@ describe("the whole way: chat → card → click", () => {
   });
   test("only the desktop's own token in the header may click", async () => {
     const tid = chat(); app.appActions.offer(tid, cleanAppActions([OFF])); const m = cardOf(tid); const q = `/api/app-actions/respond?token=${TOKEN}`; const body = { threadId: tid, messageId: m.id, actionId: m.meta.appAction.actionId, decision: "apply" };
-    for (const [route, headers] of [["/api/app-actions/respond", {}], [q, {}], ["/api/app-actions/respond", { "x-hivemind-token": "wrong" }], ["/api/app-actions/respond", { "x-hivemind-browser-token": TOKEN }], ["/api/app-actions/respond", { "x-hivemind-token": TOKEN, "x-hivemind-browser-token": "x" }], ["/api/app-actions/respond", { authorization: `Bearer ${TOKEN}` }]]) assert.ok([401, 403].includes((await call(route, body, headers)).status), JSON.stringify([route, headers]));
+    for (const [route, headers] of [["/api/app-actions/respond", {}], [q, {}], ["/api/app-actions/respond", { "x-royalswarm-token": "wrong" }], ["/api/app-actions/respond", { "x-royalswarm-browser-token": TOKEN }], ["/api/app-actions/respond", { "x-royalswarm-token": TOKEN, "x-royalswarm-browser-token": "x" }], ["/api/app-actions/respond", { authorization: `Bearer ${TOKEN}` }]]) assert.ok([401, 403].includes((await call(route, body, headers)).status), JSON.stringify([route, headers]));
     assert.equal((await call("/api/app-actions/respond", { ...body, value: true })).status, 400); assert.ok((await call("/remote/app-actions/respond", body)).status >= 400);
     assert.equal(app.store.state.settings.spellCheck, true); assert.equal(cardOf(tid).meta.appAction.state, "pending"); assert.equal((await respond(tid, m, "dismiss")).status, 200);
   });

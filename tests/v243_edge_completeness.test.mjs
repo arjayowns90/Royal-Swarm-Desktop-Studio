@@ -163,7 +163,7 @@ describe("POST /api/voice/tts: aborts follow the client (res close + !writableFi
       edgeSynth,
     });
     const base = `http://127.0.0.1:${app.port}`;
-    const post = (b, init = {}) => fetch(`${base}/api/voice/tts`, { method: "POST", headers: { "x-hivemind-token": "v243-edge-token", "content-type": "application/json" }, body: JSON.stringify(b), ...init });
+    const post = (b, init = {}) => fetch(`${base}/api/voice/tts`, { method: "POST", headers: { "x-royalswarm-token": "v243-edge-token", "content-type": "application/json" }, body: JSON.stringify(b), ...init });
     return { post, close: async () => { await app.close(); await rmDirRetry(dataDir); } };
   }
 

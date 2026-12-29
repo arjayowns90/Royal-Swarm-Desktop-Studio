@@ -126,7 +126,7 @@ describe("v2.0 Phase 1 lossless migration", () => {
     try { assert.deepEqual(readFullState(db), odd); } finally { db.close(); }
   });
 
-  test("a leftover hivemind.db.tmp is cleaned and the migration retried", () => {
+  test("a leftover RoyalSwarm.db.tmp is cleaned and the migration retried", () => {
     const d = tmp("leftover");
     fs.writeFileSync(path.join(d, "state.json"), JSON.stringify(complexState()));
     fs.writeFileSync(path.join(d, `${DB_FILENAME}.tmp`), "garbage from a crashed attempt");
@@ -138,7 +138,7 @@ describe("v2.0 Phase 1 lossless migration", () => {
     try { assert.equal(readFullState(db).threads.length, 3); } finally { db.close(); }
   });
 
-  test("hivemind.db without the marker (crash after rename) is verified and finished", () => {
+  test("RoyalSwarm.db without the marker (crash after rename) is verified and finished", () => {
     const d = tmp("nomarker");
     fs.writeFileSync(path.join(d, "state.json"), JSON.stringify(complexState()));
     migrateStateJsonToSqlite(d);
@@ -150,7 +150,7 @@ describe("v2.0 Phase 1 lossless migration", () => {
     assert.ok(fs.existsSync(path.join(d, "backups", PRE_V2_BACKUP_NAME)));
   });
 
-  test("corrupt state.json throws without creating hivemind.db or the marker", () => {
+  test("corrupt state.json throws without creating RoyalSwarm.db or the marker", () => {
     const d = tmp("corrupt");
     fs.writeFileSync(path.join(d, "state.json"), "{ not json");
     assert.throws(() => migrateStateJsonToSqlite(d), /not valid JSON/);
@@ -221,10 +221,10 @@ describe("v2.0 Phase 1 StateStore storage modes", () => {
     assert.throws(() => store(d, { storage: "bogus" }), /storage/);
   });
 
-  test("v2.0.0 startServer defaults to sqlite, auto-migrates state.json safely, and honours HIVEMIND_STORAGE=json", async () => {
+  test("v2.0.0 startServer defaults to sqlite, auto-migrates state.json safely, and honours ROYALSWARM_STORAGE=json", async () => {
     assert.equal(resolveStorageMode(undefined, {}, "sqlite"), "sqlite");
-    assert.equal(resolveStorageMode(undefined, { HIVEMIND_STORAGE: "json" }, "sqlite"), "json");
-    assert.equal(resolveStorageMode(undefined, { HIVEMIND_STORAGE: "sqlite" }, "json"), "sqlite");
+    assert.equal(resolveStorageMode(undefined, { ROYALSWARM_STORAGE: "json" }, "sqlite"), "json");
+    assert.equal(resolveStorageMode(undefined, { ROYALSWARM_STORAGE: "sqlite" }, "json"), "sqlite");
     const d = tmp("srv-sqlite");
     fs.writeFileSync(path.join(d, "state.json"), JSON.stringify(complexState()));
     const app = await startServer({ dataDir: d, swarmStatePath: path.join(d, "swarm.json"), port: 0, requireAuth: true, updatePollMs: 0 });

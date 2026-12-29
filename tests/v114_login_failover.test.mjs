@@ -277,7 +277,7 @@ describe("4) an ended login shows as signed out, whatever the usage bars say", (
   async function server(creds, discover = scan) {
     const file = path.join(tmp(), ".credentials.json"); fs.writeFileSync(file, creds);
     const demo = await startDemo({ port: 0, names: { user: "Demo", projects: ["acme-web-app"] }, serverOptions: { requireAuth: true, discover, planPaths: { claudeCredsPath: file }, modelUpdaterOptions: { fetchImpl: async () => { throw new Error("offline"); } } } });
-    const call = async (p, body) => (await fetch(demo.url + p, { method: body ? "POST" : "GET", headers: { "content-type": "application/json", "x-hivemind-token": demo.app.accessToken }, ...(body ? { body: JSON.stringify(body) } : {}) })).json();
+    const call = async (p, body) => (await fetch(demo.url + p, { method: body ? "POST" : "GET", headers: { "content-type": "application/json", "x-royalswarm-token": demo.app.accessToken }, ...(body ? { body: JSON.stringify(body) } : {}) })).json();
     return { demo, file, call, claude: async () => (await call("/api/providers")).providers.filter((p) => p.cli === "claude"), close: async () => { await demo.close(); fs.rmSync(demo.dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } };
   }
   test("server: an ended login with live usage is signed out in every seat; a new login brings it back; nothing leaks", async () => {

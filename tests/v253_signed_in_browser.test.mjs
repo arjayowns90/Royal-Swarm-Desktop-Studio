@@ -279,29 +279,29 @@ describe("v2.5.3 prompts, resumed Queen reminder, and PowerShell/Bash CLI execut
 
       // launchWorker: writable codex gets hint; readOnly gets none; local runner gets none
       orch.launchWorker({ taskType: "code", task: "do x", readOnly: false }, { provider: { id: "codex", runner: "codex" } }, { workerId: "w1", threadId: tid, project: null, manual: false, heavy: false });
-      assert.ok(seen.at(-1).prompt.includes("PowerShell: & $env:HIVEMIND_BROWSER_NODE"), "launchWorker writable includes hint");
+      assert.ok(seen.at(-1).prompt.includes("PowerShell: & $env:ROYALSWARM_BROWSER_NODE"), "launchWorker writable includes hint");
       orch.launchWorker({ taskType: "scout", task: "read x", readOnly: true }, { provider: { id: "claude", runner: "claude" } }, { workerId: "w2", threadId: tid, project: null, manual: false, heavy: false });
-      assert.ok(!seen.at(-1).prompt.includes("HIVEMIND_BROWSER_CLI"), "launchWorker readOnly omits hint");
+      assert.ok(!seen.at(-1).prompt.includes("ROYALSWARM_BROWSER_CLI"), "launchWorker readOnly omits hint");
       orch.launchWorker({ taskType: "code", task: "do local", readOnly: false }, { provider: { id: "ollama", runner: "local" } }, { workerId: "w3", threadId: tid, project: null, manual: false, heavy: false });
-      assert.ok(!seen.at(-1).prompt.includes("HIVEMIND_BROWSER_CLI"), "launchWorker local omits hint");
+      assert.ok(!seen.at(-1).prompt.includes("ROYALSWARM_BROWSER_CLI"), "launchWorker local omits hint");
 
       // fresh runSteered: writable gets hint, readOnly & local omit it
       orch.runSteered({ taskType: "code", task: "do y", readOnly: false }, { provider: { id: "claude", runner: "claude" } }, { workerId: "w4", threadId: tid, project: null, manual: false, heavy: false, previous: { text: "prev" }, step: { kind: "followup", text: "next" } });
-      assert.ok(seen.at(-1).prompt.includes("PowerShell: & $env:HIVEMIND_BROWSER_NODE"), "fresh runSteered writable includes hint");
+      assert.ok(seen.at(-1).prompt.includes("PowerShell: & $env:ROYALSWARM_BROWSER_NODE"), "fresh runSteered writable includes hint");
       orch.runSteered({ taskType: "code", task: "do y", readOnly: true }, { provider: { id: "claude", runner: "claude" } }, { workerId: "w5", threadId: tid, project: null, manual: false, heavy: false, previous: { text: "prev" }, step: { kind: "followup", text: "next" } });
-      assert.ok(!seen.at(-1).prompt.includes("HIVEMIND_BROWSER_CLI"), "fresh runSteered readOnly omits hint");
+      assert.ok(!seen.at(-1).prompt.includes("ROYALSWARM_BROWSER_CLI"), "fresh runSteered readOnly omits hint");
       orch.runSteered({ taskType: "code", task: "do y", readOnly: false }, { provider: { id: "ollama", runner: "local" } }, { workerId: "w6", threadId: tid, project: null, manual: false, heavy: false, previous: { text: "prev" }, step: { kind: "followup", text: "next" } });
-      assert.ok(!seen.at(-1).prompt.includes("HIVEMIND_BROWSER_CLI"), "fresh runSteered local omits hint");
+      assert.ok(!seen.at(-1).prompt.includes("ROYALSWARM_BROWSER_CLI"), "fresh runSteered local omits hint");
 
       // directPrompt: fresh writable gets hint; readOnly, resuming, and local omit it
       const dpWritable = orch.directPrompt(tid, { resuming: false, readOnly: false, text: "hi", runHint: { runner: "claude" } });
-      assert.ok(dpWritable.includes("PowerShell: & $env:HIVEMIND_BROWSER_NODE"), "fresh writable directPrompt includes hint");
+      assert.ok(dpWritable.includes("PowerShell: & $env:ROYALSWARM_BROWSER_NODE"), "fresh writable directPrompt includes hint");
       const dpRo = orch.directPrompt(tid, { resuming: false, readOnly: true, text: "hi", runHint: { runner: "claude" } });
-      assert.ok(!dpRo.includes("HIVEMIND_BROWSER_CLI"), "readOnly directPrompt omits hint");
+      assert.ok(!dpRo.includes("ROYALSWARM_BROWSER_CLI"), "readOnly directPrompt omits hint");
       const dpLocal = orch.directPrompt(tid, { resuming: false, readOnly: false, text: "hi", runHint: { runner: "local" } });
-      assert.ok(!dpLocal.includes("HIVEMIND_BROWSER_CLI"), "local directPrompt omits hint");
+      assert.ok(!dpLocal.includes("ROYALSWARM_BROWSER_CLI"), "local directPrompt omits hint");
       const dpResume = orch.directPrompt(tid, { resuming: true, readOnly: false, text: "hi", runHint: { runner: "claude" } });
-      assert.ok(!dpResume.includes("HIVEMIND_BROWSER_CLI"), "resumed directPrompt omits hint");
+      assert.ok(!dpResume.includes("ROYALSWARM_BROWSER_CLI"), "resumed directPrompt omits hint");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -324,10 +324,10 @@ describe("v2.5.3 prompts, resumed Queen reminder, and PowerShell/Bash CLI execut
     try {
       const env = {
         ...process.env,
-        HIVEMIND_BROWSER_NODE: process.execPath,
-        HIVEMIND_BROWSER_CLI: CLI_PATH,
-        HIVEMIND_BROWSER_URL: `http://127.0.0.1:${port}/api/agent-browser`,
-        HIVEMIND_BROWSER_TOKEN: "t".repeat(64),
+        ROYALSWARM_BROWSER_NODE: process.execPath,
+        ROYALSWARM_BROWSER_CLI: CLI_PATH,
+        ROYALSWARM_BROWSER_URL: `http://127.0.0.1:${port}/api/agent-browser`,
+        ROYALSWARM_BROWSER_TOKEN: "t".repeat(64),
       };
       const lines = browserCliHint().split("\n");
       const psCmd = lines.find((l) => l.includes("PowerShell:")).split("PowerShell:")[1].trim();

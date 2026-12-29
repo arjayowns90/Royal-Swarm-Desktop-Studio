@@ -47,7 +47,7 @@ export async function run(ctx) {
   // ---- WRK-26: the bee token
   const tok = []; const t = (ok, msg) => { if (!ok) tok.push(msg); };
   t(/const image = ro \? \{ env: \{\}, revoke: \(\) => \{\} \} : mintRunImageEnv\(\{ workerId: imageWorkerId \}\);/.test(rn), `${RUN}: a read-only run never gets an image token`);
-  t(rn.includes("if (/^HIVEMIND_IMAGE_[A-Z_]+$/.test(k) && typeof v === \"string\") env[k] = v;"), `${RUN}: only HIVEMIND_IMAGE_* reaches the bee's environment`);
+  t(rn.includes("if (/^(?:ROYALSWARM|HIVEMIND)_IMAGE_[A-Z_]+$/.test(k) && typeof v === \"string\") env[k] = v;"), `${RUN}: only ROYALSWARM_IMAGE_* (and the old names) reaches the bee's environment`);
   t((rn.match(/browser\.revoke\(\); image\.revoke\(\);/g) || []).length === 4 && (rn.match(/browser\.revoke\(\);/g) || []).length === 4, `${RUN}: the image token is revoked wherever the browser token is (finish and every failed start)`);
   t(/if \(token\) liveImageTokens\.add\(token\);/.test(rn) && /if \(token\) retireImageToken\(token\);/.test(rn) && !/liveImageTokens\.size/.test(rn) && (rn.match(/\.\.\.liveImageTokens, \.\.\.retiredImageTokens\]/g) || []).length === 2, `${RUN}: image tokens are secrets: scrubSecrets() and secretValues() must know every live one and the lately ended ones`);
   t(/\{ \.\.\.withoutImageEnv\(provider\.runner === "claude" \? claudeChildEnv\(process\.env\) : process\.env\), \.\.\.image\.env,/.test(rn), `${RUN}: a bee never inherits the image token of an outer bee`);

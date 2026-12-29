@@ -125,14 +125,14 @@ describe("1. install folder: files only, nothing started", () => {
     assert.match(validateInstall(path.join(root, "never")).error, /does not exist/); assert.match(validateInstall(tmp("empty")).error, /config\.json/);
   });
   test("candidates: host folders only on project drives plus C:, and none at all without host detection", () => {
-    const env = { HIVEMIND_LOCAL_IMAGE_DIR: win("E", "gen"), LOCALAPPDATA: win("C", "Users", "Demo", "AppData", "Local") }; const base = { savedDir: win("D", "mine"), dataDir: "C:\\data", env, projectPaths: [win("F", "code", "a"), win("f", "code", "b"), "\\\\nas\\x"], platform: "win32" };
+    const env = { ROYALSWARM_LOCAL_IMAGE_DIR: win("E", "gen"), LOCALAPPDATA: win("C", "Users", "Demo", "AppData", "Local") }; const base = { savedDir: win("D", "mine"), dataDir: "C:\\data", env, projectPaths: [win("F", "code", "a"), win("f", "code", "b"), "\\\\nas\\x"], platform: "win32" };
     const list = installCandidates({ ...base, allowHostDetect: true }).map((c) => c.dir);
     assert.deepEqual(list, [win("D", "mine"), win("E", "gen"), path.join(env.LOCALAPPDATA, "RoyalSwarmDesktop", "LocalImageGen"), path.join(env.LOCALAPPDATA, "HivemindDesktop", "LocalImageGen"), path.join("C:\\data", "LocalImageGen"), path.join("C:\\", "HivemindDesktop", "LocalImageGen"), win("F", "LocalImageGen"), "C:\\LocalImageGen"]);
     assert.deepEqual(installCandidates(base).map((c) => c.dir), [win("D", "mine"), path.join("C:\\data", "LocalImageGen")]);
   });
   test("under node --test a service never looks at host folders and never starts a real program, even when asked to", async () => {
     const found = fakeInstall(); assert.ok(process.env.NODE_TEST_CONTEXT);
-    const s = createLocalImageService({ dataDir: tmp("data"), allowHostDetect: true, env: { HIVEMIND_LOCAL_IMAGE_DIR: found } });
+    const s = createLocalImageService({ dataDir: tmp("data"), allowHostDetect: true, env: { ROYALSWARM_LOCAL_IMAGE_DIR: found } });
     assert.equal(s.status().configured, false); assert.equal(s.detect().ok, false);
     const real = createLocalImageService({ dataDir: tmp("data"), getSavedDir: () => found }); assert.equal(real.status().ready, true);
     const r = await real.generate({ prompt: "a fox" }); assert.equal(r.ok, false); assert.match(r.error, /never starts under tests/);
@@ -184,7 +184,7 @@ describe("3. one picture at a time", { timeout: 60_000 }, () => {
     const r = await s.generate({ prompt: "a fox", width: 768, height: 512, references: [{ name: "x", base64: PNG.toString("base64") }] });
     assert.equal(r.ok, true, r.error); assert.deepEqual(Buffer.from(r.base64, "base64"), PNG); assert.deepEqual([r.mime, r.width, r.height], ["image/png", 768, 512]);
     const c = gpu.calls[0]; assert.equal(path.basename(c.file), "sd-cli.exe"); assert.ok(c.file.startsWith(fs.realpathSync.native(dir)));
-    assert.match(path.relative(dataDir, c.stage), /^attachments[\\/]limg_stage_[0-9a-f]{16}$/); assert.deepEqual(c.staged, ["ref_0.png"]); assert.equal(c.opts.windowsHide, true); assert.equal(c.opts.env?.HIVEMIND_ACCESS_TOKEN, undefined);
+    assert.match(path.relative(dataDir, c.stage), /^attachments[\\/]limg_stage_[0-9a-f]{16}$/); assert.deepEqual(c.staged, ["ref_0.png"]); assert.equal(c.opts.windowsHide, true); assert.equal(c.opts.env?.ROYALSWARM_ACCESS_TOKEN, undefined);
     assert.deepEqual(stages(), []);
   });
   test("many requests: never two at once, in order, and the ninth waiting one is refused", async () => {
@@ -262,18 +262,18 @@ describe("4. bee tokens and the helper CLI", { timeout: 90_000 }, () => {
   /** A fake agy CLI that answers with the image variables it got; `body` runs instead when given. */
   function beeCli(body = null) {
     const dir = tmp("bee"); fs.writeFileSync(path.join(dir, "fake.mjs"), `process.stdin.resume(); const say = (o) => process.stdout.write(JSON.stringify(o) + "\\n"); const done = (response) => { say({ event: "result", result: { conversation_id: "c", status: "SUCCESS", response } }); process.exit(0); };
-${body || 'done(JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([k]) => /^HIVEMIND_(?:IMAGE|ACCESS|OTHER)/.test(k)))));'}`);
+${body || 'done(JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([k]) => /^ROYALSWARM_(?:IMAGE|ACCESS|OTHER)/.test(k)))));'}`);
     const shim = path.join(dir, process.platform === "win32" ? "cli.cmd" : "cli"); fs.writeFileSync(shim, process.platform === "win32" ? `@ECHO off\r\nnode "%~dp0\\fake.mjs" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${path.join(dir, "fake.mjs")}" "$@"\n`); if (process.platform !== "win32") fs.chmodSync(shim, 0o755);
     return (opts) => runners.startRun({ provider: { id: "gemini", label: "agy", runner: "agy", binPath: shim }, prompt: "x", cwd: dir, stallTimeoutMs: 20_000, ...opts });
   }
   test("only a writable bee run gets the variables; the token is scrubbed and revoked when the run ends or cannot start", async () => {
     const minted = []; const revoked = []; const SECRET = "tok_0123456789abcdefghijklmnopqrstuvwxyz";
-    runners.configureLocalImage({ mint: ({ workerId }) => { minted.push(workerId); return { env: { HIVEMIND_IMAGE_TOKEN: SECRET, HIVEMIND_IMAGE_URL: "http://127.0.0.1:1/api/tools/local-image", HIVEMIND_OTHER: "no", HIVEMIND_ACCESS_TOKEN: "no" }, revoke: () => revoked.push(workerId) }; } });
+    runners.configureLocalImage({ mint: ({ workerId }) => { minted.push(workerId); return { env: { ROYALSWARM_IMAGE_TOKEN: SECRET, ROYALSWARM_IMAGE_URL: "http://127.0.0.1:1/api/tools/local-image", ROYALSWARM_OTHER: "no", ROYALSWARM_ACCESS_TOKEN: "no" }, revoke: () => revoked.push(workerId) }; } });
     try {
       const run = beeCli();
-      const w = await run({ readOnly: false, imageWorkerId: "bee-1" }).promise; assert.equal(w.ok, true, w.error); const env = JSON.parse(w.text); assert.deepEqual(Object.keys(env).sort(), ["HIVEMIND_IMAGE_TOKEN", "HIVEMIND_IMAGE_URL"]);
+      const w = await run({ readOnly: false, imageWorkerId: "bee-1" }).promise; assert.equal(w.ok, true, w.error); const env = JSON.parse(w.text); assert.deepEqual(Object.keys(env).sort(), ["ROYALSWARM_IMAGE_TOKEN", "ROYALSWARM_IMAGE_URL"]);
       assert.deepEqual([minted, revoked], [["bee-1"], ["bee-1"]]);
-      assert.equal(JSON.parse((await run({ readOnly: true, imageWorkerId: "bee-2" }).promise).text).HIVEMIND_IMAGE_TOKEN, undefined, "read-only"); assert.equal(JSON.parse((await run({ readOnly: false }).promise).text).HIVEMIND_IMAGE_TOKEN, undefined, "not a bee"); assert.deepEqual(minted, ["bee-1"]);
+      assert.equal(JSON.parse((await run({ readOnly: true, imageWorkerId: "bee-2" }).promise).text).ROYALSWARM_IMAGE_TOKEN, undefined, "read-only"); assert.equal(JSON.parse((await run({ readOnly: false }).promise).text).ROYALSWARM_IMAGE_TOKEN, undefined, "not a bee"); assert.deepEqual(minted, ["bee-1"]);
       assert.doesNotMatch(runners.scrubSecrets(`token=${SECRET} end`), /tok_0123/, "also after the run ended"); assert.ok(runners.secretValues().includes(SECRET));
       assert.throws(() => runners.startRun({ provider: { id: "gemini", label: "agy", runner: "agy", binPath: "x.cmd" }, prompt: "x", cwd: path.join(root, "no\0where"), readOnly: false, imageWorkerId: "bee-3" })); assert.deepEqual(revoked, ["bee-1", "bee-3"]);
     } finally { runners.configureLocalImage(null); }
@@ -292,18 +292,18 @@ ${body || 'done(JSON.stringify(Object.fromEntries(Object.entries(process.env).fi
     for (const bad of [[], ["--prompt", "a"], ["--output", "a.exe"], ["--output", "o.png", "--width", "x"], ["--output", "o.png", "--bogus", "1"], ["--output"], ["--output", "o.png", ...Array(5).fill(["--ref", "a"]).flat()]]) assert.throws(() => parseCliArgs(bad), JSON.stringify(bad));
   });
   test("the CLI as its own process: reads references itself, sends bytes and no paths, writes the picture; refuses other hosts", async () => {
-    let seen; const srv = http.createServer((q, a) => { let b = ""; q.on("data", (c) => { b += c; }); q.on("end", () => { seen = { url: q.url, token: q.headers["x-hivemind-local-image-token"], body: JSON.parse(b) }; const ok = seen.body.prompt !== "busy"; a.writeHead(ok ? 200 : 429); a.end(JSON.stringify(ok ? { ok: true, mime: "image/png", base64: PNG.toString("base64"), width: 1, height: 1 } : { ok: false, error: "queue is full", retryAfterSec: 60 })); }); });
+    let seen; const srv = http.createServer((q, a) => { let b = ""; q.on("data", (c) => { b += c; }); q.on("end", () => { seen = { url: q.url, token: q.headers["x-royalswarm-local-image-token"], body: JSON.parse(b) }; const ok = seen.body.prompt !== "busy"; a.writeHead(ok ? 200 : 429); a.end(JSON.stringify(ok ? { ok: true, mime: "image/png", base64: PNG.toString("base64"), width: 1, height: 1 } : { ok: false, error: "queue is full", retryAfterSec: 60 })); }); });
     await new Promise((r) => srv.listen(0, "127.0.0.1", r)); closers.push(() => srv.close()); const cwd = tmp("cli"); fs.writeFileSync(path.join(cwd, "in.png"), PNG); fs.writeFileSync(path.join(cwd, "p.txt"), "\uFEFFa fox from a file");
-    const env = { ...process.env, HIVEMIND_IMAGE_URL: `http://127.0.0.1:${srv.address().port}/api/tools/local-image`, HIVEMIND_IMAGE_TOKEN: "t".repeat(43) };
+    const env = { ...process.env, ROYALSWARM_IMAGE_URL: `http://127.0.0.1:${srv.address().port}/api/tools/local-image`, ROYALSWARM_IMAGE_TOKEN: "t".repeat(43) };
     const cli = (args, e = env) => new Promise((r) => execFile(process.execPath, [path.join(REPO, "server", "local_image_cli.mjs"), ...args], { cwd, env: e, windowsHide: true }, (err, out, er) => r({ code: err ? err.code : 0, out, err: er })));
     const ok = await cli(["--prompt-file", "p.txt", "--ref", "in.png", "--output", "deep/new/fox.png", "--steps", "6"]); assert.equal(ok.code, 0, ok.err);
     const j = JSON.parse(ok.out); assert.deepEqual([j.ok, j.bytes, j.output], [true, PNG.length, path.join(cwd, "deep", "new", "fox.png")]); assert.deepEqual(fs.readFileSync(j.output), PNG);
-    assert.equal(seen.token, env.HIVEMIND_IMAGE_TOKEN); assert.equal(seen.body.prompt, "a fox from a file"); assert.equal(seen.body.steps, 6); assert.deepEqual(seen.body.references, [{ name: "in.png", base64: PNG.toString("base64") }]); assert.ok(!JSON.stringify(seen.body).includes("hmd-v284"), "no local path leaves the bee");
+    assert.equal(seen.token, env.ROYALSWARM_IMAGE_TOKEN); assert.equal(seen.body.prompt, "a fox from a file"); assert.equal(seen.body.steps, 6); assert.deepEqual(seen.body.references, [{ name: "in.png", base64: PNG.toString("base64") }]); assert.ok(!JSON.stringify(seen.body).includes("hmd-v284"), "no local path leaves the bee");
     const no = await cli(["--prompt", "busy", "--output", "x.png"]); assert.equal(no.code, 1); assert.match(no.err, /queue is full \(try again in 60 s\)/); assert.doesNotMatch(no.err + no.out, /tttttttt/);
-    for (const url of ["http://evil.example/api/tools/local-image", "https://127.0.0.1:1/api/tools/local-image", "http://127.0.0.1:1/api/state", "http://127.0.0.1.evil.example:1/api/tools/local-image", ""]) await assert.rejects(runImageCli(parseCliArgs(["--prompt", "a", "--output", "x.png"]), { env: { ...env, HIVEMIND_IMAGE_URL: url }, post: () => assert.fail("never sent") }), /HIVEMIND_IMAGE_URL/, url);
+    for (const url of ["http://evil.example/api/tools/local-image", "https://127.0.0.1:1/api/tools/local-image", "http://127.0.0.1:1/api/state", "http://127.0.0.1.evil.example:1/api/tools/local-image", ""]) await assert.rejects(runImageCli(parseCliArgs(["--prompt", "a", "--output", "x.png"]), { env: { ...env, ROYALSWARM_IMAGE_URL: url }, post: () => assert.fail("never sent") }), /ROYALSWARM_IMAGE_URL/, url);
   });
   test("the hint names the CLI for both shells and says when Nano Banana is resting", () => {
-    const h = localImageCliHint({ coolingDown: true }); assert.match(h, /PowerShell: & \$env:HIVEMIND_IMAGE_NODE/); assert.match(h, /"\$HIVEMIND_IMAGE_NODE" "\$HIVEMIND_IMAGE_CLI"/); assert.match(h, /COOLING DOWN/); assert.match(h, /Never run sd-cli\.exe/); assert.doesNotMatch(localImageCliHint(), /COOLING DOWN/);
+    const h = localImageCliHint({ coolingDown: true }); assert.match(h, /PowerShell: & \$env:ROYALSWARM_IMAGE_NODE/); assert.match(h, /"\$ROYALSWARM_IMAGE_NODE" "\$ROYALSWARM_IMAGE_CLI"/); assert.match(h, /COOLING DOWN/); assert.match(h, /Never run sd-cli\.exe/); assert.doesNotMatch(localImageCliHint(), /COOLING DOWN/);
   });
 });
 
@@ -397,7 +397,7 @@ describe("6. routing", () => {
 // ================================================================================================ 7. the whole server
 describe("7. server", { timeout: 120_000 }, () => {
   let demo; let gpu; let dir; const token = () => demo.app.accessToken; const calls = []; let seatHook = null;
-  const call = async (p, body, { headers = { "x-hivemind-token": token() }, signal } = {}) => { const r = await fetch(`${demo.url}${p}`, { method: body === undefined ? "GET" : "POST", signal, headers: { ...headers, ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); return { status: r.status, body: await r.json().catch(() => null) }; };
+  const call = async (p, body, { headers = { "x-royalswarm-token": token() }, signal } = {}) => { const r = await fetch(`${demo.url}${p}`, { method: body === undefined ? "GET" : "POST", signal, headers: { ...headers, ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); return { status: r.status, body: await r.json().catch(() => null) }; };
   const att = () => fs.readdirSync(path.join(demo.dataDir, "attachments")); const reset = (action = "clear") => call("/api/tool-cooldowns/reset", { tool: "nano_banana", action });
   before(async () => {
     gpu = fakeGpu(); dir = fakeInstall({ bom: true });
@@ -417,17 +417,17 @@ describe("7. server", { timeout: 120_000 }, () => {
     assert.equal((await call("/api/local-image/status")).body.ready, true);
   });
   test("the bee token: its route works, every other route is 401, and the access token does not open it", async () => {
-    const t = demo.app.localImage.mintToken({ workerId: "bee-1" }); const mine = { "x-hivemind-local-image-token": t.token }; const P = "/api/tools/local-image";
+    const t = demo.app.localImage.mintToken({ workerId: "bee-1" }); const mine = { "x-royalswarm-local-image-token": t.token }; const P = "/api/tools/local-image";
     const ok = await call(P, { prompt: "a fox", requestId: "r-1", output: "C:\\evil.png" }, { headers: mine }); assert.equal(ok.status, 200, ok.body?.error); assert.deepEqual([ok.body.ok, ok.body.mime, ok.body.requestId], [true, "image/png", "r-1"]); assert.deepEqual(Buffer.from(ok.body.base64, "base64"), PNG); assert.ok(ok.body.durationMs > 0);
-    for (const [p, b] of [["/api/state"], ["/api/local-image/status"], [P], ["/api/protocol", { protocol: "normal" }], ["/api/tool-cooldowns/reset", {}], [`${P}/x`, {}], ["/api/browser/agent", {}]]) for (const extra of [{}, { "x-hivemind-token": token() }]) assert.equal((await call(p, b, { headers: { ...mine, ...extra } })).status, 401, `${p} ${Object.keys(extra)}`);
-    for (const h of [{}, { "x-hivemind-token": token() }, { "x-hivemind-local-image-token": token() }, { "x-hivemind-local-image-token": "x".repeat(43) }]) assert.equal((await call(P, { prompt: "a" }, { headers: h })).status, 401, JSON.stringify(Object.keys(h)));
+    for (const [p, b] of [["/api/state"], ["/api/local-image/status"], [P], ["/api/protocol", { protocol: "normal" }], ["/api/tool-cooldowns/reset", {}], [`${P}/x`, {}], ["/api/browser/agent", {}]]) for (const extra of [{}, { "x-royalswarm-token": token() }]) assert.equal((await call(p, b, { headers: { ...mine, ...extra } })).status, 401, `${p} ${Object.keys(extra)}`);
+    for (const h of [{}, { "x-royalswarm-token": token() }, { "x-royalswarm-local-image-token": token() }, { "x-royalswarm-local-image-token": "x".repeat(43) }]) assert.equal((await call(P, { prompt: "a" }, { headers: h })).status, 401, JSON.stringify(Object.keys(h)));
     assert.equal((await call(P, { prompt: "" }, { headers: mine })).status, 400); assert.equal((await call(P, { prompt: "a", references: [{ base64: "TVo=" }] }, { headers: mine })).status, 415);
-    const cwd = tmp("round"); fs.writeFileSync(path.join(cwd, "ref.png"), PNG); const out = await runImageCli(parseCliArgs(["--prompt", "a fox", "--ref", "ref.png", "--output", "art/fox.png"]), { cwd, env: { HIVEMIND_IMAGE_URL: `${demo.url.replace("localhost", "127.0.0.1")}${P}`, HIVEMIND_IMAGE_TOKEN: t.token } }); assert.equal(out.ok, true); assert.deepEqual(fs.readFileSync(path.join(cwd, "art", "fox.png")), PNG); assert.deepEqual(gpu.calls.at(-1).staged, ["ref_0.png"]);
+    const cwd = tmp("round"); fs.writeFileSync(path.join(cwd, "ref.png"), PNG); const out = await runImageCli(parseCliArgs(["--prompt", "a fox", "--ref", "ref.png", "--output", "art/fox.png"]), { cwd, env: { ROYALSWARM_IMAGE_URL: `${demo.url.replace("localhost", "127.0.0.1")}${P}`, ROYALSWARM_IMAGE_TOKEN: t.token } }); assert.equal(out.ok, true); assert.deepEqual(fs.readFileSync(path.join(cwd, "art", "fox.png")), PNG); assert.deepEqual(gpu.calls.at(-1).staged, ["ref_0.png"]);
     t.revoke(); assert.equal((await call(P, { prompt: "a" }, { headers: mine })).status, 401, "after the bee ended"); assert.ok((await call("/api/tool-cooldowns")).body.local_image.imagesGenerated >= 2);
   });
   test("a bee whose command was stopped takes its picture with it", async () => {
     gpu.mode = "hang"; const n = gpu.calls.length; const t = demo.app.localImage.mintToken({ workerId: "bee-2" }); const ctl = new AbortController();
-    const p = call("/api/tools/local-image", { prompt: "a" }, { headers: { "x-hivemind-local-image-token": t.token }, signal: ctl.signal }).catch(() => "gone"); await until(() => gpu.calls.length > n, "started"); ctl.abort(); assert.equal(await p, "gone"); await until(() => !demo.app.localImage.running && !gpu.live, "killed"); gpu.mode = "paint"; t.revoke();
+    const p = call("/api/tools/local-image", { prompt: "a" }, { headers: { "x-royalswarm-local-image-token": t.token }, signal: ctl.signal }).catch(() => "gone"); await until(() => gpu.calls.length > n, "started"); ctl.abort(); assert.equal(await p, "gone"); await until(() => !demo.app.localImage.running && !gpu.live, "killed"); gpu.mode = "paint"; t.revoke();
   });
   const threadOf = () => demo.app.store.addThread({ title: "Pictures", projectId: demo.projectId }).id; const last = (tid) => demo.app.store.getMessages(tid).at(-1);
   test("chat: a cooling Nano Banana sends a picture request to this PC; the picture is an attachment", async () => {
@@ -537,17 +537,17 @@ describe("9. council audit: consent, races, bounds and fail-closed guards", { ti
   });
 
   test("6. a live token stays scrubbed however many others come and go; an inherited one never reaches a child", { timeout: 30_000 }, async () => {
-    let n = 0; runners.configureLocalImage({ mint: () => ({ env: { HIVEMIND_IMAGE_TOKEN: `live_${String(n++).padStart(4, "0")}_abcdefghijklmnopqrstuvwxyz` }, revoke() {} }) });
-    const old = process.env.HIVEMIND_IMAGE_TOKEN; const oldUrl = process.env.hivemind_image_url;
+    let n = 0; runners.configureLocalImage({ mint: () => ({ env: { ROYALSWARM_IMAGE_TOKEN: `live_${String(n++).padStart(4, "0")}_abcdefghijklmnopqrstuvwxyz` }, revoke() {} }) });
+    const old = process.env.ROYALSWARM_IMAGE_TOKEN; const oldUrl = process.env.royalswarm_image_url;
     try {
-      const first = runners.mintRunImageEnv({ workerId: "long" }); const mine = first.env.HIVEMIND_IMAGE_TOKEN; let lastTok = null;
-      for (let i = 0; i < 260; i++) { const x = runners.mintRunImageEnv({ workerId: `w${i}` }); lastTok = x.env.HIVEMIND_IMAGE_TOKEN; x.revoke(); }
+      const first = runners.mintRunImageEnv({ workerId: "long" }); const mine = first.env.ROYALSWARM_IMAGE_TOKEN; let lastTok = null;
+      for (let i = 0; i < 260; i++) { const x = runners.mintRunImageEnv({ workerId: `w${i}` }); lastTok = x.env.ROYALSWARM_IMAGE_TOKEN; x.revoke(); }
       assert.doesNotMatch(runners.scrubSecrets(`a ${mine} b`), /live_0000/); assert.ok(runners.secretValues().includes(mine)); assert.ok(runners.secretValues().includes(lastTok), "ended lately"); first.revoke(); assert.doesNotMatch(runners.scrubSecrets(mine), /live_0000/, "its late output too"); assert.ok(runners.secretValues().filter((v) => v.startsWith("live_")).length <= 200, "ended ones are bounded");
-      runners.configureLocalImage(null); process.env.HIVEMIND_IMAGE_TOKEN = "inherited_from_an_outer_bee"; process.env.hivemind_image_url = "http://127.0.0.1:1/x"; const dir = tmp("inherit");
-      fs.writeFileSync(path.join(dir, "fake.mjs"), `process.stdin.resume(); process.stdout.write(JSON.stringify({ event: "result", result: { conversation_id: "c", status: "SUCCESS", response: JSON.stringify(Object.keys(process.env).filter((k) => /^HIVEMIND_IMAGE_/i.test(k))) } }) + "\\n"); process.exit(0);`);
+      runners.configureLocalImage(null); process.env.ROYALSWARM_IMAGE_TOKEN = "inherited_from_an_outer_bee"; process.env.royalswarm_image_url = "http://127.0.0.1:1/x"; const dir = tmp("inherit");
+      fs.writeFileSync(path.join(dir, "fake.mjs"), `process.stdin.resume(); process.stdout.write(JSON.stringify({ event: "result", result: { conversation_id: "c", status: "SUCCESS", response: JSON.stringify(Object.keys(process.env).filter((k) => /^ROYALSWARM_IMAGE_/i.test(k))) } }) + "\\n"); process.exit(0);`);
       const shim = path.join(dir, process.platform === "win32" ? "cli.cmd" : "cli"); fs.writeFileSync(shim, process.platform === "win32" ? `@ECHO off\r\nnode "%~dp0\\fake.mjs" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${path.join(dir, "fake.mjs")}" "$@"\n`); if (process.platform !== "win32") fs.chmodSync(shim, 0o755);
       for (const readOnly of [true, false]) { const r = await runners.startRun({ provider: { id: "gemini", label: "agy", runner: "agy", binPath: shim }, prompt: "x", cwd: dir, stallTimeoutMs: 20_000, readOnly, imageWorkerId: "b" }).promise; assert.equal(r.ok, true, r.error); assert.deepEqual(JSON.parse(r.text), [], `readOnly ${readOnly}`); }
-    } finally { runners.configureLocalImage(null); if (old === undefined) delete process.env.HIVEMIND_IMAGE_TOKEN; else process.env.HIVEMIND_IMAGE_TOKEN = old; if (oldUrl === undefined) delete process.env.hivemind_image_url; }
+    } finally { runners.configureLocalImage(null); if (old === undefined) delete process.env.ROYALSWARM_IMAGE_TOKEN; else process.env.ROYALSWARM_IMAGE_TOKEN = old; if (oldUrl === undefined) delete process.env.royalswarm_image_url; }
   });
 
   test("7. a finished run's prose needs a real limit AND a failure; numbers, questions, denials and conditions are nothing", { timeout: 30_000 }, () => {
@@ -592,8 +592,8 @@ describe("9. council audit: consent, races, bounds and fail-closed guards", { ti
   });
 
   test("9. CLI: ports, reference totals, answer size and atomic writes", { timeout: 30_000 }, async () => {
-    const cwd = tmp("cli9"); const env = (port) => ({ HIVEMIND_IMAGE_URL: `http://127.0.0.1:${port}/api/tools/local-image`, HIVEMIND_IMAGE_TOKEN: "t".repeat(43) }); const opts = (...a) => parseCliArgs(["--prompt", "a", "--output", "out.png", ...a]);
-    for (const port of ["0", "65536", "99999999"]) await assert.rejects(runImageCli(opts(), { cwd, env: env(port), post: () => assert.fail("never sent") }), /HIVEMIND_IMAGE_URL/, port);
+    const cwd = tmp("cli9"); const env = (port) => ({ ROYALSWARM_IMAGE_URL: `http://127.0.0.1:${port}/api/tools/local-image`, ROYALSWARM_IMAGE_TOKEN: "t".repeat(43) }); const opts = (...a) => parseCliArgs(["--prompt", "a", "--output", "out.png", ...a]);
+    for (const port of ["0", "65536", "99999999"]) await assert.rejects(runImageCli(opts(), { cwd, env: env(port), post: () => assert.fail("never sent") }), /ROYALSWARM_IMAGE_URL/, port);
     for (const n of ["a", "b", "c"]) { const fd = fs.openSync(path.join(cwd, `${n}.png`), "w"); fs.ftruncateSync(fd, 11 * 1024 * 1024); fs.closeSync(fd); } await assert.rejects(runImageCli(opts("--ref", "a.png", "--ref", "b.png", "--ref", "c.png"), { cwd, env: env(1), post: () => assert.fail("never sent") }), /30 MB/);
     const good = async () => ({ status: 200, json: { ok: true, base64: PNG.toString("base64"), width: 1, height: 1 } }); fs.writeFileSync(path.join(cwd, "out.png"), "old"); await runImageCli(opts(), { cwd, env: env(1), post: good }); assert.deepEqual(fs.readFileSync(path.join(cwd, "out.png")), PNG);
     fs.mkdirSync(path.join(cwd, "dir.png")); fs.writeFileSync(path.join(cwd, "dir.png", "x"), "x"); await assert.rejects(runImageCli(parseCliArgs(["--prompt", "a", "--output", "dir.png"]), { cwd, env: env(1), post: good })); assert.deepEqual(fs.readdirSync(cwd).sort(), ["a.png", "b.png", "c.png", "dir.png", "out.png"], "no temp file is left");
@@ -601,7 +601,7 @@ describe("9. council audit: consent, races, bounds and fail-closed guards", { ti
     await assert.rejects(postJson("http://127.0.0.1:99999/x", {}, {}, { timeoutMs: 60_000 })); // throws at once, and leaves no 45-minute timer behind
   });
   test("9. CLI: an open but silent stdin does not hang it", { timeout: 30_000 }, async () => {
-    const env = { ...process.env, HIVEMIND_IMAGE_URL: "http://127.0.0.1:1/api/tools/local-image", HIVEMIND_IMAGE_TOKEN: "t".repeat(43) }; const t0 = Date.now();
+    const env = { ...process.env, ROYALSWARM_IMAGE_URL: "http://127.0.0.1:1/api/tools/local-image", ROYALSWARM_IMAGE_TOKEN: "t".repeat(43) }; const t0 = Date.now();
     const code = await new Promise((resolve, reject) => { const c = spawn(process.execPath, [path.join(REPO, "server", "local_image_cli.mjs"), "--output", "x.png"], { cwd: tmp("stdin"), env, windowsHide: true, stdio: ["pipe", "ignore", "pipe"] }); let err = ""; c.stderr.on("data", (d) => { err += d; }); const t = setTimeout(() => { c.kill(); reject(new Error("it hung")); }, 20_000); c.on("exit", (x) => { clearTimeout(t); resolve([x, err]); }); });
     assert.equal(code[0], 1); assert.match(code[1], /a prompt is required/); assert.ok(Date.now() - t0 < 15_000);
   });
@@ -625,7 +625,7 @@ describe("9. council audit: consent, races, bounds and fail-closed guards", { ti
 
 describe("10. council audit on the whole server", { timeout: 120_000 }, () => {
   let demo; let gpu; let dir; const paid = []; let seatHook = null; let killHook = null; const hw = { impl: null }; const token = () => demo.app.accessToken; const P = "/api/tools/local-image";
-  const call = async (p, body, { headers = { "x-hivemind-token": token() } } = {}) => { const r = await fetch(`${demo.url}${p}`, { method: body === undefined ? "GET" : "POST", headers: { ...headers, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); return { status: r.status, body: await r.json().catch(() => null) }; };
+  const call = async (p, body, { headers = { "x-royalswarm-token": token() } } = {}) => { const r = await fetch(`${demo.url}${p}`, { method: body === undefined ? "GET" : "POST", headers: { ...headers, "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); return { status: r.status, body: await r.json().catch(() => null) }; };
   const concept = (backend) => call("/api/v2/wizard/concept", { typeId: "game_dev", slotId: "gameplay", answers: { title: "Sky Forge" }, ...(backend ? { backend } : {}) });
   before(async () => {
     gpu = fakeGpu(); dir = fakeInstall(); const startRun = () => ({ runId: `q${++seq}`, pid: null, promise: Promise.resolve({ code: 0, steps: [], text: "", ok: true, ...(seatHook ? seatHook() : {}) }) });
@@ -635,7 +635,7 @@ describe("10. council audit on the whole server", { timeout: 120_000 }, () => {
   after(async () => { await demo?.close(); });
 
   /** POST whose body stops half way; finish() sends the rest. */
-  const slowPost = (tok) => { const body = JSON.stringify({ prompt: "a red fox" }); const u = new URL(demo.url); let req; const answer = new Promise((resolve) => { req = http.request({ host: "127.0.0.1", port: u.port, path: P, method: "POST", headers: { "x-hivemind-local-image-token": tok, "content-type": "application/json", "content-length": body.length } }, (r) => { r.resume(); resolve(r.statusCode); }); req.on("error", () => resolve("gone")); }); req.write(body.slice(0, 5)); return { answer, finish: () => req.end(body.slice(5)), drop: () => req.destroy() }; };
+  const slowPost = (tok) => { const body = JSON.stringify({ prompt: "a red fox" }); const u = new URL(demo.url); let req; const answer = new Promise((resolve) => { req = http.request({ host: "127.0.0.1", port: u.port, path: P, method: "POST", headers: { "x-royalswarm-local-image-token": tok, "content-type": "application/json", "content-length": body.length } }, (r) => { r.resume(); resolve(r.statusCode); }); req.on("error", () => resolve("gone")); }); req.write(body.slice(0, 5)); return { answer, finish: () => req.end(body.slice(5)), drop: () => req.destroy() }; };
   /** Wait until the server has checked the token of the next request. */
   const checked = async (fn) => { const li = demo.app.localImage; const real = li.authenticate; let n = 0; li.authenticate = (x) => { n++; return real(x); }; try { const r = fn(); await until(() => n > 0, "the first check"); return r; } finally { li.authenticate = real; } };
   test("a token revoked while its request body still arrives: 401 and nothing starts", { timeout: 30_000 }, async () => {
@@ -645,7 +645,7 @@ describe("10. council audit on the whole server", { timeout: 120_000 }, () => {
     const t4 = demo.app.localImage.mintToken({ workerId: "bee-u" }); const s4 = await checked(() => slowPost(t4.token)); s4.finish(); assert.equal(await s4.answer, 200, "a slow body alone is fine"); t3.revoke(); t4.revoke();
   });
   test("a prompt that is too long or no text is refused", { timeout: 30_000 }, async () => {
-    const t = demo.app.localImage.mintToken({ workerId: "bee-p" }); const headers = { "x-hivemind-local-image-token": t.token }; const n = gpu.calls.length; assert.equal((await call(P, { prompt: "<image:".repeat(400_000) }, { headers })).status, 413); assert.equal((await call(P, { prompt: { a: 1 } }, { headers })).status, 400); assert.equal(gpu.calls.length, n); t.revoke();
+    const t = demo.app.localImage.mintToken({ workerId: "bee-p" }); const headers = { "x-royalswarm-local-image-token": t.token }; const n = gpu.calls.length; assert.equal((await call(P, { prompt: "<image:".repeat(400_000) }, { headers })).status, 413); assert.equal((await call(P, { prompt: { a: 1 } }, { headers })).status, 400); assert.equal(gpu.calls.length, n); t.revoke();
   });
   test("END NOW admits nothing until it is over, even when the protocol is switched meanwhile", { timeout: 30_000 }, async () => {
     let free; killHook = () => new Promise((r) => { free = () => r([]); }); const n = gpu.calls.length; const p = demo.app.endNow("test");

@@ -167,7 +167,7 @@ try {
   const moved = await pt("document.querySelector('.dock-pane[data-active=metrics]')");
   check(moved.l > VW * 0.55 && moved.t < bees.t + bees.h, `System Metrics now docked on the right rail above Active Bees (x=${Math.round(moved.l)})`);
   await sleep(700); // debounced save
-  const saved = await evaluate("fetch('/api/state', { headers: { 'x-hivemind-token': sessionStorage.getItem('hmd_access_token') } }).then((r) => r.json()).then((s) => JSON.stringify(s.settings.layout.profiles['Minimalist Gen 1'].children[2]))");
+  const saved = await evaluate("fetch('/api/state', { headers: { 'x-royalswarm-token': sessionStorage.getItem('hmd_access_token') } }).then((r) => r.json()).then((s) => JSON.stringify(s.settings.layout.profiles['Minimalist Gen 1'].children[2]))");
   check(/"metrics"/.test(saved), "moved layout persisted to settings.layout (server)");
 
   // 4. customizer: subtle Hex Grid surface + accent divider + glass panels

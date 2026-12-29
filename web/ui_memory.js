@@ -54,7 +54,7 @@ export function startUiMemory({ storage = null, savedAt = 0, fetchImpl = null } 
       const body = JSON.stringify({ at: readAt(st), values });
       const send = fetchImpl || fetch;
       // a closing window may only hand over 64 KB; anything bigger stays newest in this browser and is sent next start
-      send("/api/ui-memory", { method: "POST", keepalive: leaving && body.length < 60_000, headers: { "content-type": "application/json", "x-hivemind-token": authToken() }, body })
+      send("/api/ui-memory", { method: "POST", keepalive: leaving && body.length < 60_000, headers: { "content-type": "application/json", "x-royalswarm-token": authToken() }, body })
         .then((r) => { if (!r.ok && r.status !== 413) for (const k of keys) dirty.add(k); }).catch(() => { for (const k of keys) dirty.add(k); });
     };
     const touch = (k) => {

@@ -87,7 +87,7 @@ describe("v1.2.30 chat / project / global background isolation (headless Chrome 
   before(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-bg-iso-"));
     demo = await startDemo({ port: 0, names: { user: "Demo", projects: ["alpha-app", "beta-app"] }, serverOptions: { requireAuth: true } });
-    H = { "x-hivemind-token": demo.app.accessToken, "content-type": "application/json" };
+    H = { "x-royalswarm-token": demo.app.accessToken, "content-type": "application/json" };
     const store = demo.app.store;
     pidA = store.state.projects[0].id;
     pidB = store.state.projects[1].id;

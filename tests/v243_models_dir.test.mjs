@@ -67,7 +67,7 @@ async function boot({ dataDir = tmp("data"), fetchImpl } = {}) {
     sherpaHost: sherpa,
   });
   const base = `http://127.0.0.1:${app.port}`;
-  const H = { "x-hivemind-token": "v243-models-token", "content-type": "application/json" };
+  const H = { "x-royalswarm-token": "v243-models-token", "content-type": "application/json" };
   const post = (p, b) => fetch(`${base}${p}`, { method: "POST", headers: H, body: JSON.stringify(b) });
   const get = (p) => fetch(`${base}${p}`, { headers: H });
   return { app, dataDir, sherpa, post, get, close: () => app.close() };

@@ -425,7 +425,7 @@ async function makeServer({ providers, startRun, youtubeFetch, imageFetch, capab
       stopRun: async () => ({ ok: true }), killAll: async () => [],
     },
   });
-  const req = (url, body, method) => fetch(app.url + url, { method: method || (body === undefined ? "GET" : "POST"), headers: { "x-hivemind-token": TOKEN, ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const req = (url, body, method) => fetch(app.url + url, { method: method || (body === undefined ? "GET" : "POST"), headers: { "x-royalswarm-token": TOKEN, ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const call = async (url, body, method) => { const r = await req(url, body, method); return { status: r.status, body: await r.json() }; };
   const thread = async () => (await call("/api/threads", { title: "t" })).body.id;
   const msgs = (tid) => app.store.getMessages(tid);

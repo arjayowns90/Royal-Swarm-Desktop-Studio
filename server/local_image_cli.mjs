@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 // v2.8.4 (WRK-25) Zero-dependency CLI that lets a bee make a picture on this PC's GPU through Royal-Swarm's own local server.
 //
-//   PowerShell: & $env:HIVEMIND_IMAGE_NODE $env:HIVEMIND_IMAGE_CLI --prompt 'a red fox in snow' --output assets/fox.png
-//   Bash:       "$HIVEMIND_IMAGE_NODE" "$HIVEMIND_IMAGE_CLI" --prompt 'a red fox in snow' --output assets/fox.png
+//   PowerShell: & $env:ROYALSWARM_IMAGE_NODE $env:ROYALSWARM_IMAGE_CLI --prompt 'a red fox in snow' --output assets/fox.png
+//   Bash:       "$ROYALSWARM_IMAGE_NODE" "$ROYALSWARM_IMAGE_CLI" --prompt 'a red fox in snow' --output assets/fox.png
 //
 //   --prompt <text> | --prompt-file <path> | (text on stdin)      --output <file.png>
 //   --ref <picture> (repeatable, max 4)  --width N  --height N  --steps N  --cfg N  --seed N
 //
 // It runs with the bee's own file permissions: it reads the --ref files and writes --output itself, so the server never
-// opens a path a bee named. It reads HIVEMIND_IMAGE_URL (loopback only) and HIVEMIND_IMAGE_TOKEN (a short-lived token of
+// opens a path a bee named. It reads ROYALSWARM_IMAGE_URL (loopback only) and ROYALSWARM_IMAGE_TOKEN (a short-lived token of
 // this run, accepted ONLY by POST /api/tools/local-image), prints { ok, output, bytes } and exits 0, or prints the error
 // on stderr and exits 1. Pictures are made one at a time, so a call can wait behind others.
 import crypto from "node:crypto";
@@ -16,6 +16,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { brandEnv } from "./brand_names.mjs"; // ships in the same folder
 
 /** Longer than a full queue is not worth waiting for: the server answers each picture within 5 minutes of its start. */
 export const CLI_TIMEOUT_MS = 45 * 60_000;
@@ -80,9 +81,9 @@ function writePicture(output, png) {
 
 /** Run one request. -> { ok: true, output, bytes, width, height }, or throws an Error with the server's message. */
 export async function runCli(opts, { env = process.env, stdin = "", cwd = process.cwd(), post = postJson } = {}) {
-  const url = String(env.HIVEMIND_IMAGE_URL || ""); const token = String(env.HIVEMIND_IMAGE_TOKEN || "");
-  if (!validUrl(url)) throw new Error("HIVEMIND_IMAGE_URL is missing (run this from a Royal-Swarm bee)");
-  if (!token) throw new Error("HIVEMIND_IMAGE_TOKEN is missing (run this from a Royal-Swarm bee)");
+  const url = String(brandEnv(env, "IMAGE_URL") ?? ""); const token = String(brandEnv(env, "IMAGE_TOKEN") ?? "");
+  if (!validUrl(url)) throw new Error("ROYALSWARM_IMAGE_URL is missing (run this from a Royal-Swarm bee)");
+  if (!token) throw new Error("ROYALSWARM_IMAGE_TOKEN is missing (run this from a Royal-Swarm bee)");
   const prompt = String(opts.prompt ?? (opts.promptFile ? fs.readFileSync(path.resolve(cwd, opts.promptFile), "utf8") : stdin)).replace(/^\uFEFF/, "").trim();
   if (!prompt) throw new Error(`a prompt is required\n${USAGE}`);
   let total = 0;
@@ -97,7 +98,7 @@ export async function runCli(opts, { env = process.env, stdin = "", cwd = proces
   const references = files.map((file) => ({ name: path.basename(file), base64: fs.readFileSync(file).toString("base64") }));
   const body = { prompt, references };
   for (const k of Object.values(NUMBERS)) if (opts[k] !== undefined) body[k] = opts[k];
-  const { status, json } = await post(url, { "x-hivemind-local-image-token": token }, body);
+  const { status, json } = await post(url, { "x-royalswarm-local-image-token": token }, body);
   if (status !== 200 || json?.ok !== true) throw new Error(`${json?.error || `HTTP ${status}`}${json?.retryAfterSec ? ` (try again in ${json.retryAfterSec} s)` : ""}`);
   const png = Buffer.from(String(json.base64 || ""), "base64");
   if (!png.subarray(0, 8).equals(PNG_MAGIC)) throw new Error("the answer was not a PNG picture");

@@ -21,7 +21,7 @@ test("v8 -> v9: a saved profile gains Media once in its stage and keeps its own 
 
 describe("in the window", { skip: chrome ? false : "no Chrome / Edge", timeout: 150_000 }, () => {
   let demo; let page; let seeded; let pid; const P = "/api/v2/media/";
-  const call = async (method, p, body) => { const r = await fetch(demo.url + p, { method, headers: { "content-type": "application/json", "x-hivemind-token": demo.app.accessToken }, ...(body ? { body: J(body) } : {}) }); const j = await r.json(); if (!r.ok) throw new Error(`${p}: ${r.status} ${J(j)}`); return j; };
+  const call = async (method, p, body) => { const r = await fetch(demo.url + p, { method, headers: { "content-type": "application/json", "x-royalswarm-token": demo.app.accessToken }, ...(body ? { body: J(body) } : {}) }); const j = await r.json(); if (!r.ok) throw new Error(`${p}: ${r.status} ${J(j)}`); return j; };
   const ev = (x) => page.evaluate(x); const click = (sel) => ev(`(() => { const b = document.querySelector(${J(sel)}); if (!b) throw new Error("no " + ${J(sel)}); b.click(); return true; })()`); const see = (x, ms = 8000) => page.waitFor(x, ms);
   const view = async (v) => { await click(`[data-med-view="${v}"]`); await sleep(120); }; const fetched = () => ev(`performance.getEntriesByType("resource").filter((r) => /media_studio\\.js/.test(r.name)).length`);
   const text = () => ev(`document.querySelector("#view-media").innerText`); const shots = async () => (await call("GET", `${P}overview?projectId=${pid}`)).shots;

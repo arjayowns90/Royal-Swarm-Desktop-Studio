@@ -14,7 +14,7 @@ import { canFreshStart, contextPopoverHtml, freshNudgeAt, freshNudgeHtml, freshP
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v2120-fresh-"));
 // a store that gets no folder by mistake must never open the real one of whoever runs the tests
-process.env.HIVEMIND_DESKTOP_DATA_DIR = path.join(root, "default"); process.env.CLI_SWARM_STATE = path.join(root, "board.json");
+process.env.ROYALSWARM_DATA_DIR = path.join(root, "default"); process.env.CLI_SWARM_STATE = path.join(root, "board.json");
 after(() => { try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* a slow antivirus may still hold a file */ } });
 let n = 0;
 const tmp = (tag) => { const d = path.join(root, `${tag}-${++n}`); fs.mkdirSync(d, { recursive: true }); return d; };
@@ -110,9 +110,9 @@ describe("v2.12.0 Fresh Start: what the chat may not do", () => {
   test("DAT-01: under the test runner nothing falls back to the live data", () => {
     const env = { NODE_TEST_CONTEXT: "child-v8", APPDATA: "x" };
     assert.throws(() => defaultDataDir(env, "win32"), /ROYALSWARM_DATA_DIR/); assert.throws(() => defaultSwarmStatePath(env), /CLI_SWARM_STATE/);
-    assert.equal(defaultDataDir({ ...env, HIVEMIND_DESKTOP_DATA_DIR: "d" }), "d"); assert.equal(defaultSwarmStatePath({ ...env, CLI_SWARM_STATE: "b" }), "b"); assert.match(defaultDataDir({ APPDATA: "x" }, "win32"), /RoyalSwarmDesktop$/);
-    const keep = process.env.HIVEMIND_DESKTOP_DATA_DIR; delete process.env.HIVEMIND_DESKTOP_DATA_DIR;
-    try { assert.ok(process.env.NODE_TEST_CONTEXT); assert.throws(() => new StateStore(), /live Royal-Swarm data/); assert.throws(() => new StateStore({ storage: "sqlite" }), /live Royal-Swarm data/); } finally { process.env.HIVEMIND_DESKTOP_DATA_DIR = keep; }
+    assert.equal(defaultDataDir({ ...env, ROYALSWARM_DATA_DIR: "d" }), "d"); assert.equal(defaultSwarmStatePath({ ...env, CLI_SWARM_STATE: "b" }), "b"); assert.match(defaultDataDir({ APPDATA: "x" }, "win32"), /RoyalSwarmDesktop$/);
+    const keep = process.env.ROYALSWARM_DATA_DIR; delete process.env.ROYALSWARM_DATA_DIR;
+    try { assert.ok(process.env.NODE_TEST_CONTEXT); assert.throws(() => new StateStore(), /live Royal-Swarm data/); assert.throws(() => new StateStore({ storage: "sqlite" }), /live Royal-Swarm data/); } finally { process.env.ROYALSWARM_DATA_DIR = keep; }
   });
 });
 
@@ -231,7 +231,7 @@ describe("v2.12.0 Fresh Start: the two routes", () => {
     return app;
   };
   after(() => app?.close());
-  const post = async (url, body = {}, signal) => { const r = await fetch(app.url + url, { method: "POST", signal, headers: { "x-hivemind-token": TOKEN, "content-type": "application/json" }, body: JSON.stringify(body) }); return { status: r.status, ...(await r.json()) }; };
+  const post = async (url, body = {}, signal) => { const r = await fetch(app.url + url, { method: "POST", signal, headers: { "x-royalswarm-token": TOKEN, "content-type": "application/json" }, body: JSON.stringify(body) }); return { status: r.status, ...(await r.json()) }; };
   const thread = (count = 8) => { const t = app.store.addThread({ title: "T" }); for (const m of chat(count)) app.store.addMessage(t.id, { role: m.role, text: m.role === "user" ? `${m.text}: keep the old saves readable` : m.text }); return t; };
 
   test("draft reads the stored chat in a folder of its own, changes nothing, and apply goes on in the same chat", async () => {
@@ -270,7 +270,7 @@ describe("v2.12.0 Fresh Start: the two routes", () => {
     assert.match(files.replace(/\n/g, ""), /my key is \[redacted\] thanks/); assert.doesNotMatch(files.replace(/\n/g, ""), /sk-ant|a1B2a1B2/); assert.doesNotMatch(d.note, /drop the database/); assert.equal(d.quotesDropped, 2); assert.ok(app.store.getMessages(t.id).at(-1).text.includes(key), "the chat itself is untouched");
     const n = calls.length; app.store.setProtocol("wind_down"); const w = await post(`/api/threads/${t.id}/fresh-start/draft`); assert.equal(w.status, 409); assert.match(w.error, /WIND DOWN/); assert.equal(calls.length, n);
     assert.equal((await post(`/api/threads/${t.id}/fresh-start/apply`, { note: d.note, revision: d.revision })).status, 200, "Apply starts nothing, so it still works"); app.store.setProtocol("normal");
-    const ctx = await (await fetch(`${app.url}/api/threads/${t.id}/context`, { headers: { "x-hivemind-token": TOKEN } })).json(); assert.equal(ctx.messageCount, 3); assert.equal(ctx.realMessageCount, 2); assert.equal(canFreshStart(ctx), false, "no button the server would refuse"); assert.equal((await post(`/api/threads/${t.id}/fresh-start/draft`)).status, 409);
+    const ctx = await (await fetch(`${app.url}/api/threads/${t.id}/context`, { headers: { "x-royalswarm-token": TOKEN } })).json(); assert.equal(ctx.messageCount, 3); assert.equal(ctx.realMessageCount, 2); assert.equal(canFreshStart(ctx), false, "no button the server would refuse"); assert.equal((await post(`/api/threads/${t.id}/fresh-start/draft`)).status, 409);
   });
   test("every 409: stale, busy, live Studio job, open card, END NOW; a bad note is a 400", async () => {
     await boot(); const t = thread(); const orch = app.orchestrator; const url = `/api/threads/${t.id}/fresh-start/apply`;

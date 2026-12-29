@@ -1,10 +1,11 @@
-// /api/v2/media/* (v2.11.0). For the desktop window only: a change needs the app token in the X-Hivemind-Token header (a
+// /api/v2/media/* (v2.11.0). For the desktop window only: a change needs the app token in the X-RoyalSwarm-Token header (a
 // token in the address, as pictures and players use it, can only read). Bee tokens and the phone gateway never get here.
+import { LEGACY_BEE_HEADERS, windowToken } from "./brand_names.mjs";
 import { LOCAL_IMAGE_TOKEN_HEADER } from "./local_image.mjs";
 import { mediaTypeFor, parseByteRange } from "./local_open.mjs";
 
 export const MEDIA_PATH = /^\/api\/v2\/media\/([a-z-]+)(?:\/([\w-]{1,80}))?(?:\/([a-z-]+))?$/;
-const BEE_HEADERS = Object.freeze([LOCAL_IMAGE_TOKEN_HEADER, "x-hivemind-browser-token"]);
+const BEE_HEADERS = Object.freeze([LOCAL_IMAGE_TOKEN_HEADER, "x-royalswarm-browser-token", ...LEGACY_BEE_HEADERS]);
 const PICTURE_BODY = 56 * 1024 * 1024; // one 40 MB picture as base64
 const err = (status, message, code) => Object.assign(new Error(message), { status, code });
 
@@ -54,8 +55,8 @@ export function createMediaRoutes({ media, readBody, send, sendFileStream, authO
     const hit = MEDIA_PATH.exec(url.pathname); if (!hit) return false;
     const [, area, id, action] = hit; const method = req.method;
     if (area === "kling" && (authOn !== true || BEE_HEADERS.some((h) => req.headers[h] !== undefined))) throw err(403, "Kling units are only used by your own click in the Royal-Swarm Desktop Studio window", "user_click_only");
-    if (req.headers[LOCAL_IMAGE_TOKEN_HEADER] !== undefined || req.headers["x-hivemind-browser-token"] !== undefined) throw err(401, "bees cannot use the Media Studio");
-    if (method !== "GET" && method !== "HEAD" && authOn !== false && !req.headers["x-hivemind-token"]) throw err(403, "this needs the Royal-Swarm window");
+    if (BEE_HEADERS.some((h) => req.headers[h] !== undefined)) throw err(401, "bees cannot use the Media Studio");
+    if (method !== "GET" && method !== "HEAD" && authOn !== false && !windowToken(req)) throw err(403, "this needs the Royal-Swarm window");
     if (area === "higgsfield" && authOn !== true) throw err(403, "Higgsfield needs the Royal-Swarm Desktop Studio app: this server runs without desktop sign-on, so it never signs in or spends", "desktop_auth");
     const m = media();
     if (area === "higgsfield" && !m.higgsfieldEnabled) throw err(403, "the Higgsfield connection is switched off in this version", "switched_off");

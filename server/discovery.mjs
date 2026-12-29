@@ -8,6 +8,7 @@ import { execHidden } from "./subprocess.mjs";
 import { execHiddenAsync, wasCut } from "./subprocess.mjs";
 import { PROVIDER_SHORT, PROVIDER_NAMES } from "./providers_meta.mjs"; // v2.2.2 SET-05 single provider label source
 import { getExtraCliSpec } from "./extra_clis.mjs"; // v2.4 Wave C2: Cursor CLI / Grok Build adapters
+import { brandEnv } from "./brand_names.mjs"; // v1.1.9 (DAT-19)
 
 export const TIERS = ["flagship", "mid", "budget", "local"];
 
@@ -526,7 +527,7 @@ function localModelCtxOf(m) {
 }
 
 /** Probe one local model endpoint. Never throws, never waits longer than timeoutMs. */
-export async function probeLocalEndpoint(ep, { timeoutMs = 800, fetchImpl, hmdPort = process.env.HIVEMIND_PORT } = {}) {
+export async function probeLocalEndpoint(ep, { timeoutMs = 800, fetchImpl, hmdPort = brandEnv(process.env, "PORT") } = {}) {
   const base = String(ep.baseUrl || "").replace(/\/+$/, "");
   const out = { id: ep.id, kind: ep.kind, baseUrl: base, reachable: false, models: [], modelSizes: {}, modelContextLengths: {}, tier: "local", costPerMTok: 0 };
   if (!isLocalUrl(base, { hmdPort })) return { ...out, error: "only loopback/local URLs are allowed" };
@@ -570,9 +571,9 @@ function ipv4Octets(host) {
 /**
  * Only loopback or private-LAN model servers: exactly localhost / 127.0.0.1 / ::1, or a literal private IPv4
  * (10.x.x.x, 192.168.x.x, 172.16-31.x.x). Hostnames that merely start with those digits (10.example.com) are refused.
- * v1.3.0: excludes Royal-Swarm Desktop Studio's own listening port (`hmdPort` / HIVEMIND_PORT) on loopback to prevent self-probing.
+ * v1.3.0: excludes Royal-Swarm Desktop Studio's own listening port (`hmdPort` / ROYALSWARM_PORT) on loopback to prevent self-probing.
  */
-export function isLocalUrl(u, { hmdPort = process.env.HIVEMIND_PORT } = {}) {
+export function isLocalUrl(u, { hmdPort = brandEnv(process.env, "PORT") } = {}) {
   let url;
   try { url = new URL(u); } catch { return false; }
   if (!/^https?:$/.test(url.protocol)) return false;
@@ -625,7 +626,7 @@ export function pickLocalModel(models = [], { preferred = "", sizes = {} } = {})
   return { model: best, source: "auto", ...(want ? { missing: want } : {}) };
 }
 
-export async function probeLocalServers({ endpoints = [], timeoutMs = 800, fetchImpl, includeDefaults = true, hmdPort = process.env.HIVEMIND_PORT } = {}) {
+export async function probeLocalServers({ endpoints = [], timeoutMs = 800, fetchImpl, includeDefaults = true, hmdPort = brandEnv(process.env, "PORT") } = {}) {
   const list = [...(includeDefaults ? DEFAULT_LOCAL_ENDPOINTS : [])];
   for (const ep of endpoints) {
     if (!ep?.baseUrl) continue;
@@ -799,7 +800,7 @@ export function buildProviders({ clis = {}, local = {}, localModel = "", env = p
  * hasStoredKey: boolean only (Royal-Swarm's key store has an OpenAI / Anthropic key) - never the key itself.
  * v1.2.22: telemetry (last usage snapshot, for the sign-in fallback) + authFailedClis (CLIs that hit an auth error).
  */
-export async function discoverAll({ overrides = {}, localEndpoints = [], localModel = "", env = process.env, platform = process.platform, home = os.homedir(), verify = false, timeoutMs = 800, fetchImpl, skipPath = false, skipLocal = false, hasStoredKey = false, exists = isFile, telemetry = null, authFailedClis = null, hmdPort = process.env.HIVEMIND_PORT, extraExec = null, agyExec = null, codexExec = null } = {}) {
+export async function discoverAll({ overrides = {}, localEndpoints = [], localModel = "", env = process.env, platform = process.platform, home = os.homedir(), verify = false, timeoutMs = 800, fetchImpl, skipPath = false, skipLocal = false, hasStoredKey = false, exists = isFile, telemetry = null, authFailedClis = null, hmdPort = brandEnv(process.env, "PORT"), extraExec = null, agyExec = null, codexExec = null } = {}) {
   const clis = discoverClis({ overrides, env, platform, home, skipPath });
   if (verify) {
     const verified = await Promise.all(Object.values(clis).map((c) => verifyCli(c)));

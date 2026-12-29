@@ -94,7 +94,7 @@ describe("store.assignThreadToProject", () => {
 // ====================================================================================== API
 describe("POST /api/threads/:id/assign-project", () => {
   let demo; let token;
-  const post = (p, body) => fetch(`${demo.url}${p}`, { method: "POST", headers: { "content-type": "application/json", ...(token ? { "x-hivemind-token": token } : {}) }, body: JSON.stringify(body) });
+  const post = (p, body) => fetch(`${demo.url}${p}`, { method: "POST", headers: { "content-type": "application/json", ...(token ? { "x-royalswarm-token": token } : {}) }, body: JSON.stringify(body) });
   before(async () => { demo = await startDemo({ port: 0, names: { user: "Demo", projects: ["acme-web-app"] }, serverOptions: { requireAuth: true } }); token = demo.app.accessToken; });
   after(async () => { try { await demo?.close(); } catch { /* closed */ } await rmDirRetry(demo?.dataDir); });
 
@@ -126,7 +126,7 @@ describe("POST /api/threads/:id/assign-project", () => {
       assert.equal(res.status, 400, JSON.stringify(body)); assert.match((await res.json()).error, /path must be/);
     }
     assert.equal((await post("/api/threads/thr_missing/assign-project", { path: tmp("x") })).status, 404);
-    const raw = await fetch(`${demo.url}/api/threads/${t.id}/assign-project`, { method: "POST", headers: { "content-type": "application/json", "x-hivemind-token": token }, body: "{nope" });
+    const raw = await fetch(`${demo.url}/api/threads/${t.id}/assign-project`, { method: "POST", headers: { "content-type": "application/json", "x-royalswarm-token": token }, body: "{nope" });
     assert.equal(raw.status, 400);
   });
 });
@@ -226,7 +226,7 @@ describe("v1.2.18 real headless Chrome: merged Projects & Threads sidebar", { sk
   const rows = () => page.evaluate(rowsJs);
   const centerOf = (sel) => page.evaluate(`(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
   const clickSel = async (sel) => { await page.evaluate(`document.querySelector(${JSON.stringify(sel)}).scrollIntoView({ block: "center" }); true`); await sleep(60); const c = await centerOf(sel); await page.click(c.x, c.y); };
-  const state = () => page.evaluate(`fetch("/api/state", { headers: { "x-hivemind-token": sessionStorage.getItem("hmd_access_token") || "" } }).then((r) => r.json())`);
+  const state = () => page.evaluate(`fetch("/api/state", { headers: { "x-royalswarm-token": sessionStorage.getItem("hmd_access_token") || "" } }).then((r) => r.json())`);
   const submitFolder = async (dir) => {
     await page.waitFor(`!!document.querySelector("#modalBack:not([hidden]) form input[name=v]")`);
     await page.evaluate(`(() => { const f = document.querySelector("#modalBack form"); f.v.value = ${JSON.stringify(dir)}; f.requestSubmit(); return true; })()`);
@@ -250,7 +250,7 @@ describe("v1.2.18 real headless Chrome: merged Projects & Threads sidebar", { sk
     assert.equal(await page.evaluate(`document.querySelector('.dock-tab[data-panel="threads"] .t')?.textContent`), "Projects & Threads");
     assert.equal(await page.evaluate(`!!document.querySelector('.dpanel[data-panel="threads"] #threadTop #addProject') && !document.querySelector('.dpanel[data-panel="threads"] #gitInd') && !!document.querySelector('#view-diffs .pane-head #gitInd')`), true);
     const r = await rows();
-    assert.equal(r[0], "G:hivemind");
+    assert.equal(r[0], "G:royalswarm");
     const iA = r.indexOf(`P:${ids.acmeP}`); const iB = r.indexOf(`P:${ids.betaP}`);
     assert.ok(iA > 0 && iB > iA, JSON.stringify(r));
     assert.deepEqual(r.slice(iA + 1, iA + 1 + ids.acme.length).sort(), ids.acme.map((x) => `T>${x}`).sort(), "acme's chats nested right under it");

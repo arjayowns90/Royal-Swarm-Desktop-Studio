@@ -158,7 +158,7 @@ describe("v1.2.24 server + headless Chrome: choice cards & Plan panel end-to-end
   let demo;
   const call = (p, body, { token = demo.app.accessToken, method = "POST" } = {}) => fetch(demo.url + p, {
     method,
-    headers: { "content-type": "application/json", ...(token ? { "x-hivemind-token": token } : {}) },
+    headers: { "content-type": "application/json", ...(token ? { "x-royalswarm-token": token } : {}) },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
 
@@ -200,7 +200,7 @@ describe("v1.2.24 server + headless Chrome: choice cards & Plan panel end-to-end
   });
 
   test("GET /api/planned & POST /api/planned/{toggle,add,save} update the project's planned.md cleanly", async () => {
-    const r0 = await (await fetch(`${demo.url}/api/planned`, { headers: { "x-hivemind-token": demo.app.accessToken } })).json();
+    const r0 = await (await fetch(`${demo.url}/api/planned`, { headers: { "x-royalswarm-token": demo.app.accessToken } })).json();
     assert.equal(r0.exists, true);
     assert.ok(r0.waves.length >= 1);
     const openItem = r0.waves.flatMap((w) => w.items).find((it) => !it.done);

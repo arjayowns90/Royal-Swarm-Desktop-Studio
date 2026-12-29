@@ -314,7 +314,7 @@ describe("v1.3.35 UNC / network paths are refused", () => {
     const launched = [];
     const app = await startServer({ dataDir: d, swarmStatePath: path.join(d, "swarm.json"), port: 0, requireAuth: true, updatePollMs: 0, openLocal: async (cmd) => { launched.push(cmd); return { ok: true }; } });
     t.after(() => app.close());
-    const headers = { "x-hivemind-token": app.accessToken, "content-type": "application/json" };
+    const headers = { "x-royalswarm-token": app.accessToken, "content-type": "application/json" };
     for (const p of UNC) {
       const r1 = await fetch(`${app.url}/api/attachments/resolve-paths`, { method: "POST", headers, body: JSON.stringify({ paths: [p] }) });
       assert.equal(r1.status, 400, `resolve-paths ${p}`);

@@ -45,7 +45,7 @@ export const ZSTD_NOTE = "Requires Node 22.15+ to read compressed Codex logs";
 export const MAX_MESSAGES = 500;
 export const OMITTED_NOTICE = (n) => `Earlier turns omitted (showing newest ${n})`;
 /** Hidden-run kinds (never auto-imported; listed only with ?all=1). */
-export const HIDDEN_KINDS = Object.freeze(["headless", "subagent", "scheduled", "released", "hivemind"]);
+export const HIDDEN_KINDS = Object.freeze(["headless", "subagent", "scheduled", "released", "royalswarm"]);
 const MSG_MAX = 200_000;
 const STEP_MAX = 40;
 const STEP_TEXT = 240;
@@ -302,7 +302,7 @@ const protoMarker = (name) => new RegExp(`^\\s*(?:#+\\s*)?\\**${name}\\**\\s*:`,
 const PROTO_PLAN = protoMarker("DISPATCH_PLAN");
 const PROTO_OPS = protoMarker("PLANNED_OPS");
 /** A user turn that is really a Royal-Swarm-internal prompt (Queen context frame, worker brief, Direct handoff). */
-export function isHivemindInternalPrompt(text) {
+export function isRoyalSwarmInternalPrompt(text) {
   const t = String(text ?? "").replace(/^\uFEFF/, "").trimStart();
   if (!t) return false;
   if (HMD_INTERNAL_PROMPT_RES[0].test(t) || HMD_INTERNAL_PROMPT_RES[2].test(t)) return true;
@@ -319,7 +319,7 @@ export function startsWithProtocolReply(text) {
  * A raw Queen Bee structured reply: the message starts with REPLY_TO_USER: and also has a DISPATCH_PLAN: and / or
  * PLANNED_OPS: section. A real chat that merely quotes those markers mid-explanation is never matched.
  */
-export function isHivemindProtocolReply(text) {
+export function isRoyalSwarmProtocolReply(text) {
   const t = String(text ?? "").replace(/^\uFEFF/, "");
   return PROTO_REPLY_START.test(t) && (PROTO_PLAN.test(t) || PROTO_OPS.test(t));
 }
@@ -734,7 +734,7 @@ class Turns {
     this.closeTurn();
     this.flushPending();
     // v1.2.15: a Royal-Swarm-internal prompt starts a skipped turn (no user message, no reply, no steps)
-    if (isHivemindInternalPrompt(text) || isHivemindInternalPrompt(raw)) {
+    if (isRoyalSwarmInternalPrompt(text) || isRoyalSwarmInternalPrompt(raw)) {
       this.skipTurn = true;
       this.internal++;
       this.turnHasAssistant = false;
@@ -784,7 +784,7 @@ class Turns {
     const { text: t, visualizations: viz } = extractVisualizations(String(raw ?? "").trim());
     if (!t && !viz.length) return false;
     // v1.2.15: a raw Queen Bee protocol reply is never a visible turn (Royal-Swarm already shows the parsed reply)
-    if (this.skipTurn || isHivemindProtocolReply(t)) {
+    if (this.skipTurn || isRoyalSwarmProtocolReply(t)) {
       if (!this.skipTurn) this.internal++;
       this.pending = [];
       this.pendingMore = 0;
@@ -837,8 +837,8 @@ class Turns {
     msgs = msgs.map(({ durationFixed, ...m }) => this.finishMessage(m));
     if (dropped > 0)
       msgs = [{ role: "system", text: OMITTED_NOTICE(this.max), at: msgs[0]?.at || null, omitted: dropped }, ...msgs];
-    // v1.2.15 hivemindInternal: how many Royal-Swarm-internal turns were dropped; hivemindOnly: nothing else was left
-    return { messages: msgs, total: this.total, truncated: dropped > 0, lastAt: this.lastAt, firstUser: this.firstUser, hivemindInternal: this.internal, hivemindOnly: this.internal > 0 && this.realUsers === 0, imagesOverBudget: this.imgDropped };
+    // v1.2.15 royalSwarmInternal: how many Royal-Swarm-internal turns were dropped; royalSwarmOnly: nothing else was left
+    return { messages: msgs, total: this.total, truncated: dropped > 0, lastAt: this.lastAt, firstUser: this.firstUser, royalSwarmInternal: this.internal, royalSwarmOnly: this.internal > 0 && this.realUsers === 0, imagesOverBudget: this.imgDropped };
   }
   /** v1.2.7: kept turns only - pasted images saved (deduped) or left as placeholders; visualization titles from the file. */
   finishMessage(m) {
@@ -1713,15 +1713,15 @@ function firstUserPromptInHead(source, head) {
   return null;
 }
 /** v1.2.15: is this log one of Royal-Swarm's own CLI runs (Queen / worker bee / Direct chat), judged from its head? */
-export function isHivemindInternalHead(source, head) {
+export function isRoyalSwarmInternalHead(source, head) {
   const h = String(head || "");
   if (RAW_QUEEN_HEAD_RE.test(h.slice(0, 256 * 1024))) {
     // only when that frame is the FIRST prompt (a real chat later resumed by Queen Bee stays a chat)
     const first = firstUserPromptInHead(source, h);
-    if (first == null || isHivemindInternalPrompt(first)) return true;
+    if (first == null || isRoyalSwarmInternalPrompt(first)) return true;
   }
   const first = firstUserPromptInHead(source, h);
-  return first != null && isHivemindInternalPrompt(first);
+  return first != null && isRoyalSwarmInternalPrompt(first);
 }
 
 /**
@@ -1754,7 +1754,7 @@ export async function classifyChat(c, { zstd = ZSTD_SUPPORTED, throwTransient = 
     if (/^sdk/i.test(entry)) return { kind: "headless", cwd };
     if (/"isSidechain":(true|false)/.exec(head)?.[1] === "true") return { kind: "subagent", cwd };
     if (firstField(head, "turnOrigin") === "scheduled") return { kind: "scheduled", cwd };
-    if (isHivemindInternalHead("claude", head)) return { kind: "hivemind", cwd }; // v1.2.15: Royal-Swarm's own run
+    if (isRoyalSwarmInternalHead("claude", head)) return { kind: "royalswarm", cwd }; // v1.2.15: Royal-Swarm's own run
     return { kind: "chat", cwd };
   }
   // codex
@@ -1769,7 +1769,7 @@ export async function classifyChat(c, { zstd = ZSTD_SUPPORTED, throwTransient = 
   const cwd = firstField(first, "cwd");
   if (originator === "codex_exec" || srcStr === "exec") return { kind: "headless", cwd };
   if (srcObj || threadSource === "subagent" || /"parent_thread_id":"/.test(first)) return { kind: "subagent", cwd };
-  if (isHivemindInternalHead("codex", head)) return { kind: "hivemind", cwd }; // v1.2.15: Royal-Swarm's own run
+  if (isRoyalSwarmInternalHead("codex", head)) return { kind: "royalswarm", cwd }; // v1.2.15: Royal-Swarm's own run
   return { kind: "chat", cwd };
 }
 
@@ -1986,7 +1986,7 @@ export async function scanImportableChats({ homeDir = os.homedir(), limit = 200,
   const rootLists = roots || importRootLists(homeDir, extraDirs, { projectDirs });
   const lim = Math.max(1, Math.min(1000, Number(limit) || 200));
   const cands = discover(rootLists, sources);
-  const hidden = { headless: 0, subagent: 0, scheduled: 0, released: 0, hivemind: 0 };
+  const hidden = { headless: 0, subagent: 0, scheduled: 0, released: 0, royalswarm: 0 };
   const kept = [];
   for (let i = 0; i < cands.length; i++) {
     const c = cands[i];
@@ -2045,7 +2045,7 @@ export async function loadChatFile(c, { zstd = ZSTD_SUPPORTED, max = MAX_MESSAGE
   if (!parsed.messages.some((m) => m.role !== "system")) return null;
   const title = await resolveTitle(cand, parsed);
   const id = idOf(cand);
-  return { ...summaryOf(cand, { title, parsed }), id, key: importedKey(c.source, id), messages: parsed.messages, truncated: parsed.truncated, total: parsed.total ?? null, hivemindInternal: parsed.hivemindInternal || 0 };
+  return { ...summaryOf(cand, { title, parsed }), id, key: importedKey(c.source, id), messages: parsed.messages, truncated: parsed.truncated, total: parsed.total ?? null, royalSwarmInternal: parsed.royalSwarmInternal || 0 };
 }
 
 /** Back-compat: just the visible chats, newest first (async since v1.2.3 - logs are streamed). */

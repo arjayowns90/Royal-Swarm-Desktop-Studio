@@ -87,7 +87,7 @@ describe("server + headless Chrome: choice card Change answer flow", () => {
   let demo;
   const call = (p, body, { token = demo.app.accessToken, method = "POST" } = {}) => fetch(demo.url + p, {
     method,
-    headers: { "content-type": "application/json", ...(token ? { "x-hivemind-token": token } : {}) },
+    headers: { "content-type": "application/json", ...(token ? { "x-royalswarm-token": token } : {}) },
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
 

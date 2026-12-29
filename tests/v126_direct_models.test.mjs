@@ -159,7 +159,7 @@ async function makeServer({ startRun: sr, killAll = async () => [], providers = 
   });
   const req = (url, body, { method, contentType = "application/json" } = {}) => fetch(app.url + url, {
     method: method || (body === undefined ? "GET" : "POST"),
-    headers: { "x-hivemind-token": TOKEN, ...(body === undefined || !contentType ? {} : { "content-type": contentType }) },
+    headers: { "x-royalswarm-token": TOKEN, ...(body === undefined || !contentType ? {} : { "content-type": contentType }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const json = async (r) => ({ status: r.status, body: await r.json() });

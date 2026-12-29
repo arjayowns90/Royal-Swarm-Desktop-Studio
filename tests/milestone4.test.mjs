@@ -215,17 +215,17 @@ describe("Queen's cheap add-ons: test = heavy, RAM / heavy checked before any GP
 });
 
 // ============================================================ per-launch access token
-describe("per-launch access token (HIVEMIND_ACCESS_TOKEN)", () => {
+describe("per-launch access token (ROYALSWARM_ACCESS_TOKEN)", () => {
   test("resolveAccessToken: env / explicit / generated / disabled", () => {
     assert.equal(resolveAccessToken({ env: {} }), null, "no token -> auth off (browser dev mode)");
-    assert.equal(resolveAccessToken({ env: { HIVEMIND_ACCESS_TOKEN: "abc123" } }), "abc123");
-    assert.equal(resolveAccessToken({ accessToken: "xyz", env: { HIVEMIND_ACCESS_TOKEN: "abc" } }), "xyz");
+    assert.equal(resolveAccessToken({ env: { ROYALSWARM_ACCESS_TOKEN: "abc123" } }), "abc123");
+    assert.equal(resolveAccessToken({ accessToken: "xyz", env: { ROYALSWARM_ACCESS_TOKEN: "abc" } }), "xyz");
     assert.match(resolveAccessToken({ requireAuth: true, env: {} }), /^[0-9a-f]{64}$/, "requireAuth -> random 32-byte token");
     assert.notEqual(resolveAccessToken({ requireAuth: true, env: {} }), resolveAccessToken({ requireAuth: true, env: {} }));
-    assert.equal(resolveAccessToken({ requireAuth: false, env: { HIVEMIND_ACCESS_TOKEN: "abc" } }), null, "tests can force auth off");
+    assert.equal(resolveAccessToken({ requireAuth: false, env: { ROYALSWARM_ACCESS_TOKEN: "abc" } }), null, "tests can force auth off");
   });
 
-  test("401 without the token on /api/state and /api/voice/session; X-Hivemind-Token / ?token= accepted; /api/health open", async () => {
+  test("401 without the token on /api/state and /api/voice/session; X-RoyalSwarm-Token / ?token= accepted; /api/health open", async () => {
     let upstream = 0;
     const app = await bootServer({ requireAuth: true, voiceFetch: async () => { upstream++; return new Response("{}", { status: 500 }); } });
     const T = app.accessToken;
@@ -239,11 +239,11 @@ describe("per-launch access token (HIVEMIND_ACCESS_TOKEN)", () => {
       assert.equal(v0.status, 401); assert.equal(upstream, 0, "nothing reaches OpenAI without the token");
       assert.equal((await post(app.url, "/api/protocol", { protocol: "end_now" })).status, 401, "END NOW cannot be triggered by another local page");
       assert.equal(app.store.getProtocol(), "normal");
-      assert.equal((await fetch(`${app.url}/api/state`, { headers: { "x-hivemind-token": "0".repeat(64) } })).status, 401, "wrong token");
-      assert.equal((await fetch(`${app.url}/api/state`, { headers: { "x-hivemind-token": T.slice(0, 32) } })).status, 401, "truncated token");
-      const s1 = await fetch(`${app.url}/api/state`, { headers: { "x-hivemind-token": T } });
+      assert.equal((await fetch(`${app.url}/api/state`, { headers: { "x-royalswarm-token": "0".repeat(64) } })).status, 401, "wrong token");
+      assert.equal((await fetch(`${app.url}/api/state`, { headers: { "x-royalswarm-token": T.slice(0, 32) } })).status, 401, "truncated token");
+      const s1 = await fetch(`${app.url}/api/state`, { headers: { "x-royalswarm-token": T } });
       assert.equal(s1.status, 200); assert.ok(Array.isArray((await s1.json()).projects));
-      const v1 = await post(app.url, "/api/voice/session", {}, { "x-hivemind-token": T });
+      const v1 = await post(app.url, "/api/voice/session", {}, { "x-royalswarm-token": T });
       assert.equal(v1.status, 400, "authenticated: reaches the voice service (no key saved yet)");
       assert.equal((await fetch(`${app.url}/api/state?token=${T}`)).status, 200, "?token= for EventSource / <img>");
       // SSE with ?token=
@@ -257,24 +257,24 @@ describe("per-launch access token (HIVEMIND_ACCESS_TOKEN)", () => {
     } finally { await app.close(); }
   });
 
-  test("HIVEMIND_ACCESS_TOKEN env var turns auth on", async () => {
-    const prev = process.env.HIVEMIND_ACCESS_TOKEN;
-    process.env.HIVEMIND_ACCESS_TOKEN = "f".repeat(64);
+  test("ROYALSWARM_ACCESS_TOKEN env var turns auth on", async () => {
+    const prev = process.env.ROYALSWARM_ACCESS_TOKEN;
+    process.env.ROYALSWARM_ACCESS_TOKEN = "f".repeat(64);
     let app;
     try {
       app = await bootServer({ requireAuth: "env" }); // no explicit flag: the env var decides
       assert.equal(app.accessToken, "f".repeat(64));
       assert.equal((await fetch(`${app.url}/api/state`)).status, 401);
-      assert.equal((await fetch(`${app.url}/api/state`, { headers: { "x-hivemind-token": "f".repeat(64) } })).status, 200);
+      assert.equal((await fetch(`${app.url}/api/state`, { headers: { "x-royalswarm-token": "f".repeat(64) } })).status, 200);
     } finally {
-      if (prev === undefined) delete process.env.HIVEMIND_ACCESS_TOKEN; else process.env.HIVEMIND_ACCESS_TOKEN = prev;
+      if (prev === undefined) delete process.env.ROYALSWARM_ACCESS_TOKEN; else process.env.ROYALSWARM_ACCESS_TOKEN = prev;
       await app?.close();
     }
   });
 
-  test("frontend: token from window.__HIVEMIND_TOKEN__ or #token=, stripped via history.replaceState, sent as X-Hivemind-Token", () => {
+  test("frontend: token from window.__ROYALSWARM_TOKEN__ or #token=, stripped via history.replaceState, sent as X-RoyalSwarm-Token", () => {
     const api = read("web", "api.js");
-    for (const s of ["__HIVEMIND_TOKEN__", 'h.get("token")', 'h.delete("token")', "history.replaceState", '"x-hivemind-token"', "sessionStorage", "export function withToken"]) assert.ok(api.includes(s), s);
+    for (const s of ["__ROYALSWARM_TOKEN__", 'h.get("token")', 'h.delete("token")', "history.replaceState", '"x-royalswarm-token"', "sessionStorage", "export function withToken"]) assert.ok(api.includes(s), s);
     const app = read("web", "app.js");
     // v2.3: the main window marks itself as the native Browser host (?host=native-browser) so agent requests reach it
     assert.match(app, /new EventSource\(withToken\(browserPanel\.hostsNativeBrowser \? "\/api\/events\?host=native-browser" : "\/api\/events"\)\)/);
@@ -513,7 +513,7 @@ describe("Tauri 2 frameless Windows shell", () => {
   test("lib.rs: 64-hex token, hidden node spawn, health poll, mic grant, window controls, no orphans", () => {
     assert.match(lib, /let mut buf = \[0u8; 32\];[\s\S]*getrandom::fill/); assert.match(lib, /format!\("\{b:02x\}"\)/);
     assert.match(lib, /CREATE_NO_WINDOW: u32 = 0x0800_0000/); assert.match(lib, /creation_flags\(CREATE_NO_WINDOW\)/);
-    for (const env of ["\"PORT\"", "\"HIVEMIND_ACCESS_TOKEN\"", "\"HIVEMIND_PARENT_PID\""]) assert.ok(lib.includes(`.env(${env}`), env);
+    for (const env of ["\"PORT\"", "\"ROYALSWARM_ACCESS_TOKEN\"", "\"ROYALSWARM_PARENT_PID\""]) assert.ok(lib.includes(`.env(${env}`), env);
     assert.match(lib, /PREFERRED_PORT: u16 = 4789/); assert.match(lib, /GET \/api\/health HTTP\/1\.1/);
     assert.match(lib, /http:\/\/127\.0\.0\.1:\{port\}\/#token=\{token\}/);
     assert.doesNotMatch(lib, /MIN_SPLASH/, "v2.2.2: the zero-duration splash hold constant is gone (no artificial hold)");
@@ -522,8 +522,8 @@ describe("Tauri 2 frameless Windows shell", () => {
     assert.match(lib, /RunEvent::Exit = event[\s\S]*kill_backend/); assert.match(lib, /"taskkill"\)[\s\S]*"\/T", "\/F"/);
     assert.match(lib, /Node\.js 22\+ was not found/);
   });
-  test("server exits by itself when the desktop shell (HIVEMIND_PARENT_PID) disappears", () => {
-    assert.match(read("server", "index.mjs"), /HIVEMIND_PARENT_PID[\s\S]{0,200}process\.kill\(parentPid, 0\)/);
+  test("server exits by itself when the desktop shell (ROYALSWARM_PARENT_PID) disappears", () => {
+    assert.match(read("server", "index.mjs"), /brandEnv\(process\.env, "PARENT_PID"\)\);[\s\S]{0,200}process\.kill\(parentPid, 0\)/);
   });
   test("release executable src-tauri/target/release/royal-swarm-desktop-studio.exe exists and is non-empty", { skip: process.platform !== "win32" && "Windows build only" }, () => {
     const exe = path.join(ROOT, "src-tauri", "target", "release", "royal-swarm-desktop-studio.exe");
@@ -580,33 +580,33 @@ describe("splash buzz clip detection", () => {
   });
 });
 
-describe("HIVEMIND_ACCESS_TOKEN never reaches child processes", () => {
-  const PRINT = "process.stdout.write('TOKEN=' + (process.env.HIVEMIND_ACCESS_TOKEN || 'none') + '\\n')";
+describe("ROYALSWARM_ACCESS_TOKEN never reaches child processes", () => {
+  const PRINT = "process.stdout.write('TOKEN=' + (process.env.ROYALSWARM_ACCESS_TOKEN || 'none') + '\\n')";
   test("server startup keeps the token in memory and deletes it from process.env", async () => {
-    const prev = process.env.HIVEMIND_ACCESS_TOKEN;
-    process.env.HIVEMIND_ACCESS_TOKEN = "e".repeat(64);
+    const prev = process.env.ROYALSWARM_ACCESS_TOKEN;
+    process.env.ROYALSWARM_ACCESS_TOKEN = "e".repeat(64);
     const app = await bootServer({ requireAuth: "env" });
     try {
       assert.equal(app.accessToken, "e".repeat(64));
-      assert.equal(process.env.HIVEMIND_ACCESS_TOKEN, undefined, "stripped from the server's own env");
+      assert.equal(process.env.ROYALSWARM_ACCESS_TOKEN, undefined, "stripped from the server's own env");
       assert.equal((await fetch(`${app.url}/api/state`)).status, 401, "auth still enforced from memory");
     } finally {
       await app.close();
-      if (prev === undefined) delete process.env.HIVEMIND_ACCESS_TOKEN; else process.env.HIVEMIND_ACCESS_TOKEN = prev;
+      if (prev === undefined) delete process.env.ROYALSWARM_ACCESS_TOKEN; else process.env.ROYALSWARM_ACCESS_TOKEN = prev;
     }
   });
   test("a spawned worker cannot see the token, even when passed an env that contains it", async () => {
     const lines = [];
-    const r = runners.spawnTracked(process.execPath, ["-e", PRINT], { env: { ...process.env, HIVEMIND_ACCESS_TOKEN: "leak-me", hivemind_access_token: "leak-me-too" }, onLine: (l) => lines.push(l) });
+    const r = runners.spawnTracked(process.execPath, ["-e", PRINT], { env: { ...process.env, ROYALSWARM_ACCESS_TOKEN: "leak-me", hivemind_access_token: "leak-me-too" }, onLine: (l) => lines.push(l) });
     const res = await r.done;
     assert.equal(res.code, 0);
     assert.deepEqual(lines.filter(Boolean), ["TOKEN=none"]);
-    assert.deepEqual(Object.keys(runners.stripAccessToken({ A: "1", HIVEMIND_ACCESS_TOKEN: "x", Hivemind_Access_Token: "y" })), ["A"]);
+    assert.deepEqual(Object.keys(runners.stripAccessToken({ A: "1", ROYALSWARM_ACCESS_TOKEN: "x", Hivemind_Access_Token: "y" })), ["A"]);
   });
   test("the CLI terminal session cannot see the token", async () => {
-    const prev = process.env.HIVEMIND_ACCESS_TOKEN;
-    process.env.HIVEMIND_ACCESS_TOKEN = "leak-from-process-env";
-    const term = new TerminalManager({ flushMs: 5, resolveCommand: async () => ({ file: process.execPath, args: ["-e", PRINT], label: "probe", env: { HIVEMIND_ACCESS_TOKEN: "leak-from-cmd-env" } }) });
+    const prev = process.env.ROYALSWARM_ACCESS_TOKEN;
+    process.env.ROYALSWARM_ACCESS_TOKEN = "leak-from-process-env";
+    const term = new TerminalManager({ flushMs: 5, resolveCommand: async () => ({ file: process.execPath, args: ["-e", PRINT], label: "probe", env: { ROYALSWARM_ACCESS_TOKEN: "leak-from-cmd-env" } }) });
     try {
       await term.start({ kind: "powershell" });
       await waitFor(() => /TOKEN=\w+/.test(term.status().backlog), { what: "terminal output" });
@@ -614,7 +614,7 @@ describe("HIVEMIND_ACCESS_TOKEN never reaches child processes", () => {
       assert.doesNotMatch(term.status().backlog, /leak/);
     } finally {
       await term.stopAll();
-      if (prev === undefined) delete process.env.HIVEMIND_ACCESS_TOKEN; else process.env.HIVEMIND_ACCESS_TOKEN = prev;
+      if (prev === undefined) delete process.env.ROYALSWARM_ACCESS_TOKEN; else process.env.ROYALSWARM_ACCESS_TOKEN = prev;
     }
   });
 });

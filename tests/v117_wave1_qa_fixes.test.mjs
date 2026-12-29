@@ -376,7 +376,7 @@ describe("18 + 19: updates", () => {
   const install = async (sig, stallMs = 150) => {
     const dir = tmp("upd"); const url = "https://github.com/your-org/app/releases/download/v9.9.9/Royal-Swarm-Desktop-Studio-Setup.exe"; const events = []; const spawned = [];
     const inst = createUpdateInstaller({ getStatus: () => ({ repo: "your-org/app", updateAvailable: true, latest: "9.9.9", assetUrl: url, assetSigUrl: `${url}.sig`, assetSize: 0, assetSha256: sha256 }), emit: (p) => events.push(p), tmpDir: dir, platform: "win32", pids: [111, 222], publicKey: keys.publicKey, stallMs, readyPollMs: 5, readyTimeoutMs: 300, exitFallbackMs: 20, requestExit: () => {},
-      env: { HIVEMIND_APP_EXE: "C:\\Apps\\Royal-Swarm Desktop Studio\\royal-swarm-desktop-studio.exe", LOCALAPPDATA: "C:\\Local" }, fetchImpl: async (u) => (String(u).endsWith(".sig") ? sig() : new Response(exe, { status: 200 })), spawnImpl: (...a) => { spawned.push(a); return { on() {}, unref() {} }; } });
+      env: { ROYALSWARM_APP_EXE: "C:\\Apps\\Royal-Swarm Desktop Studio\\royal-swarm-desktop-studio.exe", LOCALAPPDATA: "C:\\Local" }, fetchImpl: async (u) => (String(u).endsWith(".sig") ? sig() : new Response(exe, { status: 200 })), spawnImpl: (...a) => { spawned.push(a); return { on() {}, unref() {} }; } });
     const t0 = Date.now(); inst.install(); await until(() => ["error", "failed"].includes(inst.progress().stage) || spawned.length, "the installer", 5000);
     return { ms: Date.now() - t0, spawned, why: String(inst.progress().error || events.findLast((e) => e.error)?.error || "") };
   };
@@ -494,7 +494,7 @@ describe("the real server", () => {
   });
   /** One request; hold: the last part of the body is only sent once it resolves. */
   const ask = (method, url, body, { hold = null, headers = {} } = {}) => new Promise((resolve, reject) => {
-    const data = body === undefined ? null : Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body)); const r = http.request({ host: "127.0.0.1", port: app.port, method, path: url, agent: false, headers: { "x-hivemind-token": TOKEN, "content-type": "application/json", ...headers } }, (res) => { const parts = []; res.on("data", (c) => parts.push(c)); res.on("end", () => { const text = Buffer.concat(parts).toString("utf8"); let json = null; try { json = JSON.parse(text); } catch { /* not JSON */ } resolve({ status: res.statusCode, json, text }); }); });
+    const data = body === undefined ? null : Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body)); const r = http.request({ host: "127.0.0.1", port: app.port, method, path: url, agent: false, headers: { "x-royalswarm-token": TOKEN, "content-type": "application/json", ...headers } }, (res) => { const parts = []; res.on("data", (c) => parts.push(c)); res.on("end", () => { const text = Buffer.concat(parts).toString("utf8"); let json = null; try { json = JSON.parse(text); } catch { /* not JSON */ } resolve({ status: res.statusCode, json, text }); }); });
     r.on("error", reject); if (!hold) { r.end(data || undefined); return; } r.write(data.subarray(0, 5)); hold.then(() => r.end(data.subarray(5)), reject);
   });
   const chat = () => app.store.addThread({ projectId: project.id, title: "C" }); const typed = (id) => app.store.getMessages(id).filter((m) => m.role === "user").length;

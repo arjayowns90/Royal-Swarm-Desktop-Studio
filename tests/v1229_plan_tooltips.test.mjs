@@ -201,7 +201,7 @@ describe("plan detect: real server", () => {
       agyRunner: async () => ({ ok: false, providers: {}, buckets: {} }),
       hardwareOptions: { probe: async () => ({}), freemem: () => 32 * 1024 ** 3, gpuLiveProbe: async () => null },
     });
-    const H = { "content-type": "application/json", "x-hivemind-token": TOKEN };
+    const H = { "content-type": "application/json", "x-royalswarm-token": TOKEN };
     const call = async (method, url, body) => {
       const res = await fetch(app.url + url, { method, headers: H, body: body === undefined ? undefined : (typeof body === "string" ? body : JSON.stringify(body)) });
       const text = await res.text();
@@ -261,7 +261,7 @@ describe("plan tooltips UI (real headless Chrome)", { skip: findBrowser() ? fals
     let page = null;
     try {
       // a Stop timer so the new Work Timers countdown shows in the proof
-      const r = await fetch(`${demo.url}/api/work-timers`, { method: "POST", headers: { "content-type": "application/json", "x-hivemind-token": demo.app.accessToken }, body: JSON.stringify({ stop: { targetAt: Date.now() + 2 * 3600e3 + 60e3, mode: "wind_down" } }) });
+      const r = await fetch(`${demo.url}/api/work-timers`, { method: "POST", headers: { "content-type": "application/json", "x-royalswarm-token": demo.app.accessToken }, body: JSON.stringify({ stop: { targetAt: Date.now() + 2 * 3600e3 + 60e3, mode: "wind_down" } }) });
       assert.equal(r.status, 200);
       page = await openCdpPage(`${demo.url}/#token=${encodeURIComponent(demo.app.accessToken)}`, { width: 1440, height: 900 });
       await page.waitFor(`document.readyState === "complete" && !!window.__hmd && !!document.querySelector('#wkChart .hb-row[data-pid="claude"]') && !!document.querySelector('#models .mcard[data-id="codex"]')`, 20000);

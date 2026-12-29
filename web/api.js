@@ -4,7 +4,7 @@ export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
 // ---- per-launch access token ----
-// The desktop shell opens the UI at /#token=<token> (or injects window.__HIVEMIND_TOKEN__). The token is kept in
+// The desktop shell opens the UI at /#token=<token> (or injects window.__ROYALSWARM_TOKEN__). The token is kept in
 // sessionStorage (this window only) and #token= is stripped from the address immediately so it never lands in history.
 const TOKEN_KEY = "hmd_access_token";
 function initToken() {
@@ -19,7 +19,7 @@ function initToken() {
       history.replaceState(history.state, "", `${location.pathname}${location.search}${rest ? `#${rest}` : ""}`);
     }
   } catch { /* no location / history (tests) */ }
-  if (!t && typeof window !== "undefined" && typeof window.__HIVEMIND_TOKEN__ === "string" && window.__HIVEMIND_TOKEN__) t = window.__HIVEMIND_TOKEN__;
+  if (!t && typeof window !== "undefined" && typeof window.__ROYALSWARM_TOKEN__ === "string" && window.__ROYALSWARM_TOKEN__) t = window.__ROYALSWARM_TOKEN__;
   try { if (t) sessionStorage.setItem(TOKEN_KEY, t); else t = sessionStorage.getItem(TOKEN_KEY); } catch { /* storage blocked */ }
   return t || null;
 }
@@ -33,7 +33,7 @@ export function withToken(url) {
 }
 
 export async function api(path, body, { signal } = {}) {
-  const headers = accessToken ? { "x-hivemind-token": accessToken } : {};
+  const headers = accessToken ? { "x-royalswarm-token": accessToken } : {};
   const opts = body === undefined ? { headers } : { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) };
   if (signal) opts.signal = signal; // v1.2.30: cancellable (e.g. the bounded top-bar Refresh)
   const res = await fetch(path, opts);
@@ -45,7 +45,7 @@ export async function api(path, body, { signal } = {}) {
 
 /** v1.2.6: PATCH /api/... with a JSON body and the access token (e.g. PATCH /api/threads/:id { directModel }). */
 export async function apiPatch(path, body) {
-  const res = await fetch(path, { method: "PATCH", headers: { ...(accessToken ? { "x-hivemind-token": accessToken } : {}), "content-type": "application/json" }, body: JSON.stringify(body ?? {}) });
+  const res = await fetch(path, { method: "PATCH", headers: { ...(accessToken ? { "x-royalswarm-token": accessToken } : {}), "content-type": "application/json" }, body: JSON.stringify(body ?? {}) });
   let data = null;
   try { data = await res.json(); } catch { data = null; }
   if (!res.ok) throw Object.assign(new Error(data?.error || `HTTP ${res.status}`), { status: res.status, data });
@@ -54,7 +54,7 @@ export async function apiPatch(path, body) {
 
 /** v1.2.15: PUT /api/... with a JSON body and the access token (e.g. PUT /api/rules/global { text }). */
 export async function apiPut(path, body) {
-  const res = await fetch(path, { method: "PUT", headers: { ...(accessToken ? { "x-hivemind-token": accessToken } : {}), "content-type": "application/json" }, body: JSON.stringify(body ?? {}) });
+  const res = await fetch(path, { method: "PUT", headers: { ...(accessToken ? { "x-royalswarm-token": accessToken } : {}), "content-type": "application/json" }, body: JSON.stringify(body ?? {}) });
   let data = null;
   try { data = await res.json(); } catch { data = null; }
   if (!res.ok) throw Object.assign(new Error(data?.error || `HTTP ${res.status}`), { status: res.status, data });
@@ -63,7 +63,7 @@ export async function apiPut(path, body) {
 
 /** DELETE /api/... with the access token (v1.2 plugin uninstall); v2.6.0: an optional JSON body (Studio departments). */
 export async function apiDelete(path, body) {
-  const auth = accessToken ? { "x-hivemind-token": accessToken } : {};
+  const auth = accessToken ? { "x-royalswarm-token": accessToken } : {};
   const res = await fetch(path, body === undefined ? { method: "DELETE", headers: auth } : { method: "DELETE", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) });
   let data = null;
   try { data = await res.json(); } catch { data = null; }

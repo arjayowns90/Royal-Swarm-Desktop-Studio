@@ -20,7 +20,9 @@ export const HMD_BRANCH_RE = /^hmd\/[A-Za-z0-9][\w-]{0,79}$/;
 export const isWorkerId = (s) => typeof s === "string" && WORKER_ID_RE.test(s);
 export const branchFor = (workerId) => `hmd/${workerId}`;
 /** v2.9.1: the commit whose production files (docs/production) the server put into a worktree. Outside refs/heads: no branch, never merged. */
-export const seedRefFor = (workerId) => `refs/hivemind/seed/${workerId}`;
+export const seedRefFor = (workerId) => `refs/royalswarm/seed/${workerId}`;
+/** The same before v1.1.9: still read, and removed as soon as the seed is saved again or dropped. */
+const legacySeedRefFor = (workerId) => `refs/hivemind/seed/${workerId}`;
 const SEED_NAMES = Object.freeze([...Object.values(EXPORT_FILES), BASELINE_FILE]);
 const SEED_MARK = "Royal-Swarm-Project-Folder: ";
 /** Seeds written before the v1.0.0 rebrand carry the old mark; both are read. */
@@ -169,14 +171,16 @@ export function createWorktreeManager({ dataDir, productionFiles = null, ownFile
   const seedMessage = (prefix) => `Royal-Swarm: production contract (seed)\n\n${SEED_MARK}${JSON.stringify(prefix)}`;
   /** The seed of a worktree: { commit, prefix, paths } or null. It names its own project folder, so another project of the repo cannot misread it. */
   async function seedOf(root, workerId) {
-    const r = await git(["rev-parse", "--verify", "--quiet", `${seedRefFor(workerId)}^{commit}`], { cwd: root });
+    let r;
+    for (const ref of [seedRefFor(workerId), legacySeedRefFor(workerId)]) { r = await git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: root }); if (r.ok && r.stdout.trim()) break; }
     if (!r.ok || !r.stdout.trim()) return null;
     const commit = r.stdout.trim(); const text = must(await git(["log", "-1", "--format=%B", commit], { cwd: root }), "git log failed");
     let prefix = null; try { prefix = JSON.parse(text.split(/\r?\n/).map((l) => { const mark = SEED_MARKS.find((m) => l.startsWith(m)); return mark ? l.slice(mark.length) : null; }).find((x) => x !== null)); } catch { throw fail("the production files of this worktree cannot be identified", 409); }
     return { commit, prefix, paths: SEED_NAMES.map((n) => prefix + n) };
   }
-  const saveSeed = async (root, workerId, commit) => { must(await git(["update-ref", seedRefFor(workerId), commit], { cwd: root }), "git update-ref failed"); };
-  const dropSeed = (root, workerId) => git(["update-ref", "-d", seedRefFor(workerId)], { cwd: root });
+  const dropLegacySeed = (root, workerId) => git(["update-ref", "-d", legacySeedRefFor(workerId)], { cwd: root });
+  const saveSeed = async (root, workerId, commit) => { must(await git(["update-ref", seedRefFor(workerId), commit], { cwd: root }), "git update-ref failed"); await dropLegacySeed(root, workerId); };
+  const dropSeed = async (root, workerId) => { await dropLegacySeed(root, workerId); return git(["update-ref", "-d", seedRefFor(workerId)], { cwd: root }); };
   /** What a new worktree starts from: { start: commit for its branch, seed: commit for its seed ref or null }. */
   async function planSeed(projectPath, root, baseCommit, baseRef) {
     const parentId = HMD_BRANCH_RE.test(baseRef || "") ? baseRef.slice(4) : null;

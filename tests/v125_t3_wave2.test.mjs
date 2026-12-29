@@ -55,7 +55,7 @@ async function makeServer({ startRun, stopRun = async () => ({ ok: false }), pro
   });
   const req = (url, body, { token = TOKEN, method } = {}) => fetch(app.url + url, {
     method: method || (body === undefined ? "GET" : "POST"),
-    headers: { ...(token ? { "x-hivemind-token": token } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+    headers: { ...(token ? { "x-royalswarm-token": token } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const post = async (url, body) => { const r = await req(url, body); const d = await r.json(); assert.ok(r.ok, `${url} -> ${r.status} ${JSON.stringify(d)}`); return d; };
@@ -490,7 +490,7 @@ describe("5. bonus fixes", () => {
     const testEnv = createUpdateChecker({ currentVersion: "1.2.5", getSettings: () => settings, env: { NODE_TEST_CONTEXT: "child" } });
     const st = await testEnv.check();
     assert.equal(st.enabled, false); assert.match(st.reason, /tests/);
-    const off = createUpdateChecker({ currentVersion: "1.2.5", getSettings: () => settings, fetchImpl, env: { HIVEMIND_NO_UPDATE_CHECK: "1" } });
+    const off = createUpdateChecker({ currentVersion: "1.2.5", getSettings: () => settings, fetchImpl, env: { ROYALSWARM_NO_UPDATE_CHECK: "1" } });
     assert.equal((await off.check()).enabled, false);
     const failing = createUpdateChecker({ currentVersion: "1.2.5", getSettings: () => settings, fetchImpl: async () => { throw new Error("offline"); }, env: {} });
     const f = await failing.check(); assert.equal(f.updateAvailable, false); assert.match(f.error, /offline/);
@@ -579,7 +579,7 @@ describe("5. bonus fixes", () => {
     t.after(() => s.close());
     const ac = new AbortController();
     t.after(() => ac.abort());
-    const sse = await fetch(`${s.app.url}/api/events`, { headers: { "x-hivemind-token": s.app.accessToken }, signal: ac.signal });
+    const sse = await fetch(`${s.app.url}/api/events`, { headers: { "x-royalswarm-token": s.app.accessToken }, signal: ac.signal });
     const reader = sse.body.getReader();
     const dec = new TextDecoder();
     let buf = "";

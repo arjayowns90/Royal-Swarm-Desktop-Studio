@@ -328,7 +328,7 @@ describe("v1.2.30 (e) live server + headless Chrome 1440×900 proofs", { timeout
     const sec = (ms) => Math.round(ms / 1000);
     fs.writeFileSync(path.join(demo.dataDir, "rl-fable.json"), JSON.stringify({ at: sec(Date.now() - 8 * 864e5), model: "claude-fable-5-2", rate_limits: { seven_day: { used_percentage: 97, resets_at: sec(Date.now() - 60_000) }, five_hour: { used_percentage: 12, resets_at: sec(Date.now() + 3 * 3600e3) } } }));
     store.updateSettings({ zoneBackgrounds: { main_chat: { mode: "slideshow", folder, intervalSec: 15, transition: "crossfade" } } });
-    H = { "x-hivemind-token": demo.app.accessToken };
+    H = { "x-royalswarm-token": demo.app.accessToken };
   });
   after(async () => { const removed = await page?.close(); assert.notEqual(removed, false, "temp Chrome profile removed"); try { await demo?.close(); } catch { /* closed */ } await rmDirRetry(demo?.dataDir); rmDirRetry(imgRoot); });
 
@@ -504,7 +504,7 @@ describe("v1.2.30 (f) replying to an imported CLI chat forks it into a new nativ
 
   describe("live server: POST /message on an imported chat", { timeout: 120_000 }, () => {
     let demo; let H;
-    before(async () => { demo = await startDemo({ port: 0, serverOptions: { requireAuth: true } }); H = { "x-hivemind-token": demo.app.accessToken, "content-type": "application/json" }; });
+    before(async () => { demo = await startDemo({ port: 0, serverOptions: { requireAuth: true } }); H = { "x-royalswarm-token": demo.app.accessToken, "content-type": "application/json" }; });
     after(async () => { try { await demo?.close(); } catch { /* closed */ } await rmDirRetry(demo?.dataDir); });
 
     test("the message lands on a brand-new native thread (no project created); the imported thread gets nothing", async () => {

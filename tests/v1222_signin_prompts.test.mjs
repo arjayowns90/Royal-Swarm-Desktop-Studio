@@ -331,8 +331,8 @@ const FAST_TERM = { resolveCommand: async () => ({ file: process.execPath, args:
 
 describe("v1.2.22 server: POST /api/setup/recheck, runtime auth failures, terminal exit, mutedSignInClis", () => {
   let demo; let sim;
-  const call = (p, body, { token = demo.app.accessToken, method = "POST" } = {}) => fetch(demo.url + p, { method, headers: { "content-type": "application/json", ...(token ? { "x-hivemind-token": token } : {}) }, body: JSON.stringify(body ?? {}) });
-  const qwenOf = async () => (await (await fetch(`${demo.url}/api/providers`, { headers: { "x-hivemind-token": demo.app.accessToken } })).json()).providers.find((p) => p.id === "qwen");
+  const call = (p, body, { token = demo.app.accessToken, method = "POST" } = {}) => fetch(demo.url + p, { method, headers: { "content-type": "application/json", ...(token ? { "x-royalswarm-token": token } : {}) }, body: JSON.stringify(body ?? {}) });
+  const qwenOf = async () => (await (await fetch(`${demo.url}/api/providers`, { headers: { "x-royalswarm-token": demo.app.accessToken } })).json()).providers.find((p) => p.id === "qwen");
   before(async () => {
     sim = signInDemo();
     demo = await startDemo({ port: 0, names: { user: "Demo", projects: ["acme-web-app"] }, serverOptions: { requireAuth: true, discover: sim.discover, terminalOptions: FAST_TERM } });
@@ -346,7 +346,7 @@ describe("v1.2.22 server: POST /api/setup/recheck, runtime auth failures, termin
   });
   test("recheck is token-protected, JSON-only, and returns the fresh providers snapshot", async () => {
     assert.equal((await call("/api/setup/recheck", {}, { token: null })).status, 401);
-    assert.equal((await fetch(`${demo.url}/api/setup/recheck`, { method: "POST", headers: { "x-hivemind-token": demo.app.accessToken }, body: "x" })).status, 415);
+    assert.equal((await fetch(`${demo.url}/api/setup/recheck`, { method: "POST", headers: { "x-royalswarm-token": demo.app.accessToken }, body: "x" })).status, 415);
     sim.qwenSigned = true;
     const r = await call("/api/setup/recheck", {});
     assert.equal(r.status, 200);

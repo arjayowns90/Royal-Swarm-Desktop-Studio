@@ -386,9 +386,9 @@ test("verifier command: argv only, no shells, no hidden browsers, hard limits", 
 
 test("tracked runner: real process, hidden token, timeout, output cap and abort all end cleanly", async () => {
   const js = (src, extra = {}) => validateVerifierCommand({ cmd: "node", args: ["-e", src], ...extra }).command;
-  process.env.HIVEMIND_ACCESS_TOKEN = "secret-for-test";
+  process.env.ROYALSWARM_ACCESS_TOKEN = "secret-for-test";
   let tok;
-  try { tok = await runTrackedCommand(js("console.log(String(process.env.HIVEMIND_ACCESS_TOKEN)); process.exitCode = 3")); } finally { delete process.env.HIVEMIND_ACCESS_TOKEN; }
+  try { tok = await runTrackedCommand(js("console.log(String(process.env.ROYALSWARM_ACCESS_TOKEN)); process.exitCode = 3")); } finally { delete process.env.ROYALSWARM_ACCESS_TOKEN; }
   assert.deepEqual([tok.ok, tok.code, tok.stdout.trim()], [false, 3, "undefined"]);
   const slow = await runTrackedCommand(js("setInterval(() => {}, 1000)", { timeoutSec: 0.3 }));
   assert.deepEqual([slow.ok, slow.timedOut], [false, true]);

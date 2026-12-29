@@ -148,7 +148,7 @@ describe("the real page", { skip: BROWSER ? false : "no Chrome / Edge on this ma
   let demo; let page;
   before(async () => {
     demo = await startDemo({ port: 0, serverOptions: { requireAuth: true } });
-    const r = await fetch(`${demo.url}/api/settings`, { method: "POST", headers: { "x-hivemind-token": demo.app.accessToken, "content-type": "application/json" }, body: JSON.stringify({ aiHeadMode: "2d", appearance: { panelBlur: 0, panelAlpha: 60, season: "off" } }) }); assert.equal(r.status, 200);
+    const r = await fetch(`${demo.url}/api/settings`, { method: "POST", headers: { "x-royalswarm-token": demo.app.accessToken, "content-type": "application/json" }, body: JSON.stringify({ aiHeadMode: "2d", appearance: { panelBlur: 0, panelAlpha: 60, season: "off" } }) }); assert.equal(r.status, 200);
     page = await openCdpPage(`${demo.url}/#token=${encodeURIComponent(demo.app.accessToken)}`, { width: 1440, height: 900 });
   });
   after(async () => { await page?.close(); try { await demo?.close(); } catch { /* closed */ } await rmDirRetry(demo?.dataDir); });

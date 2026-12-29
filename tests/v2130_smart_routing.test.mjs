@@ -116,7 +116,7 @@ describe("1. the command table", () => {
 
 describe("2. through the server", () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v2130-")); const runs = []; let app;
-  const call = async (url, body, method = "POST") => { const r = await fetch(app.url + url, { method, headers: { "x-hivemind-token": "v2130-token", "content-type": "application/json" }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json() }; };
+  const call = async (url, body, method = "POST") => { const r = await fetch(app.url + url, { method, headers: { "x-royalswarm-token": "v2130-token", "content-type": "application/json" }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json() }; };
   const msgs = (tid) => app.store.getMessages(tid);
   const say = async (text, extra = {}, tid = null) => { const id = tid || (await call("/api/threads", { title: "t" })).body.id; const n = runs.length; return { tid: id, n, ...(await call(`/api/threads/${id}/message`, { text, ...extra })) }; };
   const answered = (r) => until(() => (msgs(r.tid).some((m) => m.role === "worker" || m.role === "queen") ? runs.slice(r.n) : null), "the answer");

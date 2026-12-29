@@ -217,7 +217,7 @@ async function boot(dataDir) {
     browserOptions: { requestTimeoutMs: 2000, approvalTimeoutMs: 4000 },
   });
   const api = async (method, p, body) => {
-    const res = await fetch(`${app.url}${p}`, { method, headers: { "x-hivemind-token": app.accessToken, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+    const res = await fetch(`${app.url}${p}`, { method, headers: { "x-royalswarm-token": app.accessToken, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
     let data = null; try { data = await res.json(); } catch { data = null; }
     return { status: res.status, data };
   };

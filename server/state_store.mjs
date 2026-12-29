@@ -20,16 +20,18 @@ import { normalizeAutoCompact, isImportedArchive } from "./context_meter.mjs";
 import { cleanSuggestion } from "./prompt_suggest.mjs";
 import { normalizeUpdateSettings, DEFAULT_UPDATE_SETTINGS } from "./updater.mjs";
 import { normalizeKeybinds, migrateKeybinds, defaultKeybinds, addLaterDefaults, LATER_DEFAULT_IDS } from "../web/keybinds.js";
-import { IMPORT_SOURCES, cleanImportDir, isHivemindInternalPrompt, isHivemindProtocolReply } from "./chat_import.mjs";
+import { IMPORT_SOURCES, cleanImportDir, isRoyalSwarmInternalPrompt, isRoyalSwarmProtocolReply } from "./chat_import.mjs";
 import { cleanUserTurn, cleanVizPath } from "../web/import_text.js";
 import { writeHandoff, removeHandoff, shouldAutoHandoff, HANDOFF_DELAY_MS } from "./handoff.mjs";
 import { normalizeWorkTimers, migrateWorkTimers } from "./work_timers.mjs";
 import { settleChecklist } from "./step_checklist.mjs"; // v1.2.34
-import { enforceBackupRetention, pendingRecovery } from "./storage_hygiene.mjs"; // v2.4.3 DAT-09 writer-side backup cap
-import { DB_FILENAME, createMethodStore, openDatabase, writeFullState, readFullState, recordUsageEvent, checkpoint as dbCheckpoint, quickCheck as dbQuickCheck, appendCompactedArchive, readCompactedArchives, compactedArchiveMeta, migrateCompactedArchives, writeRowsIncremental, tableBackedKeys } from "./db_store.mjs"; // v2.0 Phase 1
+import { enforceBackupRetention, pendingRecovery, writeHygieneState } from "./storage_hygiene.mjs"; // v2.4.3 DAT-09 writer-side backup cap
+import { DB_FILENAME, LEGACY_DB_FILENAME, createMethodStore, openDatabase, writeFullState, readFullState, recordUsageEvent, checkpoint as dbCheckpoint, quickCheck as dbQuickCheck, appendCompactedArchive, readCompactedArchives, compactedArchiveMeta, migrateCompactedArchives, writeRowsIncremental, tableBackedKeys } from "./db_store.mjs"; // v2.0 Phase 1
 import { backupFile, findBackupFile } from "./data_layout.mjs"; // v2.12.1 (DAT-12)
 import { BACKFILL_KEY, computeLifetimeDroppedBees, isQueenBee } from "./bees_backfill.mjs"; // v1.1.1 (BEE-01)
 import { migrateStateJsonToSqlite, isConfirmedDbCorruption, restoreFromLastGood } from "./db_migrate.mjs"; // v2.0 Phase 1
+import { adoptLegacyDbName, takeAdoptionNotice } from "./db_rename.mjs"; // v1.1.9 (DAT-18)
+import { brandEnv } from "./brand_names.mjs";
 import { normalizePlanLabels } from "./plan_detect.mjs";
 import { normalizeQuickLaunch, patchQuickLaunch, upsertItem, removeItem } from "./quick_launch.mjs"; // v1.2.34
 import { normalizeLinkClick, LINK_CLICK_DEFAULTS } from "../web/link_click.js"; // v2.3 per-file-type chat link clicks
@@ -281,8 +283,8 @@ const isImported = (m) => m?.imported === true || m?.meta?.imported === true;
 export function isLeakedQueenMessage(m) {
   if (!m || typeof m !== "object" || !isImported(m)) return false;
   const text = String(m.text ?? "");
-  if (m.role === "user") return QUEEN_CONTEXT_TEXT_RE.test(text) || isHivemindInternalPrompt(text);
-  if (m.role === "assistant") return isHivemindProtocolReply(text);
+  if (m.role === "user") return QUEEN_CONTEXT_TEXT_RE.test(text) || isRoyalSwarmInternalPrompt(text);
+  if (m.role === "assistant") return isRoyalSwarmProtocolReply(text);
   return false;
 }
 
@@ -2126,11 +2128,10 @@ export function applyInstallerPreset(store, { presetPath = path.join(store.dataD
 }
 
 // ==== State store — load, repair, change and save everything the app remembers ====
-/** v2.0 Phase 1: storage backends. The v2.0 app server defaults to "sqlite"; HIVEMIND_STORAGE=json|sqlite overrides explicitly. */
+/** v2.0 Phase 1: storage backends. The v2.0 app server defaults to "sqlite"; ROYALSWARM_STORAGE=json|sqlite overrides explicitly. */
 export const STORAGE_MODES = Object.freeze(["json", "sqlite"]);
 export function resolveStorageMode(opt, env = process.env, fallback = "json") {
-  const envMode = typeof env?.HIVEMIND_STORAGE === "string" && env.HIVEMIND_STORAGE.trim() ? env.HIVEMIND_STORAGE.trim() : null;
-  const v = opt ?? envMode ?? fallback;
+  const v = opt ?? brandEnv(env, "STORAGE")?.trim() ?? fallback;
   if (!STORAGE_MODES.includes(v)) throw new TypeError(`StateStore storage must be one of ${STORAGE_MODES.join(" / ")}`);
   return v;
 }
@@ -2171,7 +2172,10 @@ export class StateStore {
     this.statePath = path.join(dataDir, "state.json");
     this.swarmStatePath = swarmStatePath;
     this.onChange = onChange || (() => {});
-    const explicitOrEnvStorage = opts?.storage ?? (typeof process.env?.HIVEMIND_STORAGE === "string" && process.env.HIVEMIND_STORAGE.trim() ? process.env.HIVEMIND_STORAGE.trim() : null);
+    adoptLegacyDbName(dataDir); // DAT-18: first of all, so a database under its old name decides the storage mode too
+    const dbNameNotice = takeAdoptionNotice(dataDir);
+    if (dbNameNotice) { try { writeHygieneState(dataDir, { notice: dbNameNotice }); } catch { /* only the message in Settings is lost, not a file */ } }
+    const explicitOrEnvStorage = opts?.storage ?? brandEnv(process.env, "STORAGE");
     const autoSqlite = !explicitOrEnvStorage && fs.existsSync(path.join(dataDir, DB_FILENAME));
     this.storage = resolveStorageMode(opts?.storage, process.env, autoSqlite ? "sqlite" : "json");
     this.db = null;
@@ -2180,7 +2184,7 @@ export class StateStore {
     let loaded;
     let restored = null; // v2.5.1: details of a last-good restore done now, or earlier and not acknowledged yet
     if (this.storage === "sqlite") {
-      // v2.0 Phase 1: verified state.json -> hivemind.db migration (writes the v2 marker), then load from SQLite.
+      // v2.0 Phase 1: verified state.json -> RoyalSwarm.db migration (writes the v2 marker), then load from SQLite.
       this.migration = migrateStateJsonToSqlite(dataDir);
       restored = this.migration.recovery || null;
       const load = () => {
@@ -2540,8 +2544,9 @@ export class StateStore {
   // ==== Small settings — safety, timers, context, approvals ====
   /** v2.5.1: one-time backup of the file that really holds the data in this mode: the copy made earlier, else its new place in backups/. */
   cleanupBackupPath(tag) {
-    const source = this.storage === "sqlite" ? DB_FILENAME : path.basename(this.statePath);
-    return findBackupFile(this.dataDir, `${source}.${tag}.bak`) ?? backupFile(this.dataDir, `${source}.${tag}.bak`);
+    const sources = this.storage === "sqlite" ? [DB_FILENAME, LEGACY_DB_FILENAME] : [path.basename(this.statePath)];
+    for (const source of sources) { const made = findBackupFile(this.dataDir, `${source}.${tag}.bak`); if (made) return made; } // DAT-18: one made under the old name counts
+    return backupFile(this.dataDir, `${sources[0]}.${tag}.bak`);
   }
 
   /**

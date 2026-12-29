@@ -223,7 +223,7 @@ describe("v1.2.30 (b+c+d) live server: scoped backgrounds over HTTP + Edit & Res
   let demo; let H; let dir; let art;
   before(async () => {
     demo = await startDemo({ port: 0, serverOptions: { requireAuth: true } });
-    H = { "x-hivemind-token": demo.app.accessToken, "content-type": "application/json" };
+    H = { "x-royalswarm-token": demo.app.accessToken, "content-type": "application/json" };
     dir = mkTmp("http"); art = makeArtTree(dir);
   });
   after(async () => { try { await demo?.close(); } catch { /* closed */ } await rmDirRetry(demo?.dataDir); rmDirRetry(dir); });

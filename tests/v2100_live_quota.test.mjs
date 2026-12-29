@@ -286,7 +286,7 @@ test("server: one Refresh click = one agy run + one CLI rescan; plans follow liv
     codexUsageFetch: async () => { n.codex++; return answer(codex, codexStatus); }, claudeUsageFetch: async () => answer(claudeBody(6, 4, 2, start + DAY, start + HOUR)),
     hardwareOptions: { probe: async () => ({}), freemem: () => 32 * 1024 ** 3, gpuLiveProbe: async () => null },
   });
-  const headers = { "content-type": "application/json", "x-hivemind-token": "test-access-token-2100" }; const texts = [];
+  const headers = { "content-type": "application/json", "x-royalswarm-token": "test-access-token-2100" }; const texts = [];
   const call = async (method, url) => { const res = await fetch(app.url + url, { method, headers, body: method === "POST" ? "{}" : undefined }); const text = await res.text(); texts.push(text); assert.equal(res.status, 200, `${url}: ${text.slice(0, 200)}`); return JSON.parse(text); };
   const codexRow = (d) => d.providers.find((p) => p.id === "codex");
   const events = new AbortController(); let stream = "";

@@ -1515,7 +1515,7 @@ describe("HTTP server on 127.0.0.1:0", () => {
 // ============================================================ privacy
 describe("privacy", () => {
   // No personal names are spelled in this file. Personal identifiers are read from the machine running the test
-  // (OS username, home folder, repo location, git identity, optional HIVEMIND_PRIVACY_TERMS) and combined with
+  // (OS username, home folder, repo location, git identity, optional ROYALSWARM_PRIVACY_TERMS) and combined with
   // generic patterns (user-profile paths, non-system drive paths, GitHub owners, personal e-mail addresses).
   const GENERIC_ACCOUNTS = new Set(["user", "users", "admin", "administrator", "root", "runner", "runneradmin", "test", "tester", "dev", "developer", "node", "build", "builder", "owner", "default", "guest", "public", "home", "desktop", "vagrant", "ubuntu", "docker", "app", "hivemind", "your", "name"]);
   const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1536,7 +1536,7 @@ describe("privacy", () => {
     const git = (k) => { try { return execFileSync("git", ["config", "--get", k], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000, windowsHide: true }).trim(); } catch { return ""; } };
     const name = git("user.name"); add(name); name.split(/[\s._-]+/).forEach(add);
     const email = git("user.email"); add(email.split("@")[0]);
-    for (const t of String(process.env.HIVEMIND_PRIVACY_TERMS || "").split(",")) add(t);
+    for (const t of String(process.env.ROYALSWARM_PRIVACY_TERMS || "").split(",")) add(t);
     return [...terms];
   };
   const literalPaths = () => {

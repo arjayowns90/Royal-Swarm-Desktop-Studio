@@ -236,7 +236,7 @@ describe("v1.3.0 Part C: Tier 2 Power-User Features", () => {
     const call = async (p, body, auth = true) => {
       const r = await fetch(`${app.url}${p}`, {
         method: "POST",
-        headers: { ...(auth ? { "x-hivemind-token": "v130-git-token" } : {}), "content-type": "application/json" },
+        headers: { ...(auth ? { "x-royalswarm-token": "v130-git-token" } : {}), "content-type": "application/json" },
         body: JSON.stringify(body),
       });
       return { status: r.status, data: await r.json() };

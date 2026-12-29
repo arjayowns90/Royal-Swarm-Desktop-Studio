@@ -170,7 +170,7 @@ describe("POST /api/grammar/fix route: auth, gates, routing, timeout, validation
 
   async function postFix(body, { token = TOKEN } = {}) {
     const headers = { "content-type": "application/json" };
-    if (token) headers["x-hivemind-token"] = token;
+    if (token) headers["x-royalswarm-token"] = token;
     const res = await fetch(`${srv.url}/api/grammar/fix`, { method: "POST", headers, body: JSON.stringify(body) });
     const data = await res.json().catch(() => null);
     return { status: res.status, data };

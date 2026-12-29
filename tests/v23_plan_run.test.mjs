@@ -75,7 +75,7 @@ async function boot(root, { queen = () => NO_DISPATCH } = {}) {
       return { runId: `fake_${runs.length}`, pid: null, promise };
     } },
   });
-  const H = { "content-type": "application/json", "x-hivemind-token": TOKEN };
+  const H = { "content-type": "application/json", "x-royalswarm-token": TOKEN };
   const call = async (method, url, body) => {
     const res = await fetch(app.url + url, { method, headers: H, body: body === undefined ? undefined : JSON.stringify(body) });
     let data = null; try { data = await res.json(); } catch { data = null; }

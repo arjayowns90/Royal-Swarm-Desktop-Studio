@@ -14,7 +14,7 @@ import { createFileChecks } from "../server/uncommitted_files.mjs";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v2120-studio-"));
 // DAT-01: nothing in this rig may ever fall back to the live data of whoever runs the tests
-process.env.HIVEMIND_DESKTOP_DATA_DIR = path.join(root, "default"); process.env.CLI_SWARM_STATE = path.join(root, "board.json");
+process.env.ROYALSWARM_DATA_DIR = path.join(root, "default"); process.env.CLI_SWARM_STATE = path.join(root, "board.json");
 const closers = [];
 export async function closeAll() {
   for (const c of closers) { try { await c(); } catch { /* already closed */ } }

@@ -38,7 +38,7 @@ export const DEFAULT_PATHS = {
   fableRl: path.join(HOME, ".gemini", "config", "fable_rate_limits.json"),
   codexRl: path.join(HOME, ".gemini", "config", "codex_rate_limits.json"),
   codexSessions: path.join(HOME, ".codex", "sessions"),
-  browserUsage: path.join(HOME, ".gemini", "config", "hivemind_browser_usage.json"),
+  browserUsage: ["royalswarm_browser_usage.json", "hivemind_browser_usage.json"].map((n) => path.join(HOME, ".gemini", "config", n)),
 };
 
 function readJson(p) {
@@ -111,12 +111,20 @@ export function runAgyUsage(agyPath, { timeoutMs = 20_000, execImpl = execHidden
 }
 
 /**
- * v1.2.30: Royal-Swarm's own browser-usage snapshot (~/.gemini/config/hivemind_browser_usage.json) for the Google seats:
+ * v1.2.30: Royal-Swarm's own browser-usage snapshot (~/.gemini/config/royalswarm_browser_usage.json) for the Google seats:
  * { google_claude: { weekly_used, weekly_resets_at, weekly_at, five_h_used, five_h_resets_at, five_h_at },
  *   google_gemini: { ... } } -> { gclaude, gemini } readings (either may be absent). Used only to fill a window the
  * live `agy usage` probe did not report (agy missing / signed out / timed out). Never throws.
+ * v1.1.9: a list of files is allowed (the old name hivemind_browser_usage.json is still written by other tools): each seat
+ * takes its own freshest reading, the first on a tie, so a newer file without a seat never drops it.
  */
-export function readBrowserUsage(filePath) {
+export function readBrowserUsage(files) {
+  const stamp = (x) => Math.max(x.weeklyAt, x.fiveHAt) || x.at; // the time of the file only when the seat has none
+  const out = {};
+  for (const r of [files].flat().map(readBrowserUsageFile)) for (const [seat, x] of Object.entries(r ?? {})) if (!out[seat] || stamp(x) > stamp(out[seat])) out[seat] = x;
+  return Object.keys(out).length ? out : null;
+}
+function readBrowserUsageFile(filePath) {
   const j = filePath ? readJson(filePath) : null;
   if (!j || typeof j !== "object") return null;
   const ms = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? (n < 1e12 ? n * 1000 : n) : null; };

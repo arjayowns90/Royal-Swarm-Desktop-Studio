@@ -105,7 +105,7 @@ export async function run(ctx) {
   else {
     if (!/AGENT_BROWSER_SCOPED_PATHS = Object\.freeze\(\["\/api\/agent-browser\/action", "\/api\/agent-browser\/snapshot"\]\)/.test(ab)) brw4.push("server/agent_browser.mjs: scoped tokens must be limited to /api/agent-browser/action + /snapshot");
     if (!/randomBytes\(32\)/.test(ab)) brw4.push("server/agent_browser.mjs: browser tokens must be 32 random bytes");
-    if (/HIVEMIND_ACCESS_TOKEN/.test(ab)) brw4.push("server/agent_browser.mjs: must never touch HIVEMIND_ACCESS_TOKEN (BG-02)");
+    if (/(?:ROYALSWARM|HIVEMIND)_ACCESS_TOKEN|"ACCESS_TOKEN"/.test(ab)) brw4.push("server/agent_browser.mjs: must never touch ROYALSWARM_ACCESS_TOKEN (BG-02)");
     if (!/SENSITIVE_KINDS = Object\.freeze\(\["password", "download", "purchase"\]\)/.test(ab)) brw4.push("server/agent_browser.mjs: password / download / purchase must stay sensitive kinds");
     const runAction = fnBody(ab, /async function runAction\(/);
     if (!/action !== "wait" && !isOriginApproved\(scope, origin\) && !storedAllows\("origin", origin\)\)[\s\S]*?requestApproval\(\{[^}]*kind: "origin"/.test(runAction)) brw4.push("server/agent_browser.mjs: runAction() must ask a per-origin approval before acting on a new origin");
@@ -134,7 +134,7 @@ export async function run(ctx) {
     brw4.push("server/index.mjs: browser tokens must be accepted ONLY on the scoped routes, and those routes ONLY with a live browser token");
   }
   const run = stripJsComments(ctx.text("server/runners.mjs") || "");
-  if (!/\/\^HIVEMIND_BROWSER_\[A-Z_\]\+\$\//.test(run) || !/const finish = \(\{[^}]*\}\) => \{\s*cleanupPrompt\(\); browser\.revoke\(\);/.test(run)) brw4.push("server/runners.mjs: bee runs get only HIVEMIND_BROWSER_* env from mintRunBrowserEnv() and revoke it when they end");
+  if (!/\/\^\(\?:ROYALSWARM\|HIVEMIND\)_BROWSER_\[A-Z_\]\+\$\//.test(run) || !/const finish = \(\{[^}]*\}\) => \{\s*cleanupPrompt\(\); browser\.revoke\(\);/.test(run)) brw4.push("server/runners.mjs: bee runs get only ROYALSWARM_BROWSER_* env (and the old names) from mintRunBrowserEnv() and revoke it when they end");
   if (!/ro \? \{ env: \{\}, revoke: \(\) => \{\} \} : mintRunBrowserEnv\(\{ scope: browserScope,/.test(run)) brw4.push("server/runners.mjs: startRun() must never mint a browser token for a read-only run");
   if (!/otp\|2fa\|mfa\|one\.\?time/.test(ab)) brw4.push("server/agent_browser.mjs: PASSWORD_HINT_RE must cover otp / 2fa / mfa / one-time fields");
   if (!/settle\(id, "expired", \{ internal: true \}\)/.test(fnBody(ab, /function close\(\)\s*/))) brw4.push("server/agent_browser.mjs: close() must settle pending approvals internally");
@@ -247,8 +247,8 @@ export async function run(ctx) {
   // BRW-10 (v2.5.3): resumed Queen remembers Browser; one shared PowerShell+Bash browserCliHint() across all writable paths
   const hp = [];
   const hintFn = fnBody(orchSrc, /export function browserCliHint\(\)\s*/);
-  if (!hintFn || !/& \$env:HIVEMIND_BROWSER_NODE \$env:HIVEMIND_BROWSER_CLI/.test(hintFn) || !/\\?"\$HIVEMIND_BROWSER_NODE\\?" \\?"\$HIVEMIND_BROWSER_CLI\\?"/.test(hintFn)) hp.push("server/orchestrator.mjs: browserCliHint() must include both PowerShell and Bash command forms");
-  if ((orchSrc.match(/\$HIVEMIND_BROWSER_NODE\b/g) || []).length !== 1) hp.push("server/orchestrator.mjs: \"$HIVEMIND_BROWSER_NODE\" must appear only once (inside browserCliHint)");
+  if (!hintFn || !/& \$env:ROYALSWARM_BROWSER_NODE \$env:ROYALSWARM_BROWSER_CLI/.test(hintFn) || !/\\?"\$ROYALSWARM_BROWSER_NODE\\?" \\?"\$ROYALSWARM_BROWSER_CLI\\?"/.test(hintFn)) hp.push("server/orchestrator.mjs: browserCliHint() must include both PowerShell and Bash command forms");
+  if ((orchSrc.match(/\$ROYALSWARM_BROWSER_NODE\b/g) || []).length !== 1) hp.push("server/orchestrator.mjs: \"$ROYALSWARM_BROWSER_NODE\" must appear only once (inside browserCliHint)");
   if ((orchSrc.match(/\bbrowserCliHint\(/g) || []).length < 4) hp.push("server/orchestrator.mjs: browserCliHint() must be defined and wired into launchWorker, runSteered, and directPrompt");
   const bqcSrc = fnBody(orchSrc, /export function buildQueenContext\(/);
   const resBlock = fnBody(bqcSrc, /if \(resuming\)\s*/);

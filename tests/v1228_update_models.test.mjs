@@ -356,7 +356,7 @@ describe("10. buildModelCatalog", () => {
 // ------------------------------------------------------------------ 11
 describe("11. POST /api/models/refresh", () => {
   let app; let dataDir; let f; let release;
-  const hit = (p, { method = "GET", body, token = app.accessToken, type = "application/json" } = {}) => fetch(app.url + p, { method, headers: { ...(type ? { "content-type": type } : {}), ...(token ? { "x-hivemind-token": token } : {}) }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+  const hit = (p, { method = "GET", body, token = app.accessToken, type = "application/json" } = {}) => fetch(app.url + p, { method, headers: { ...(type ? { "content-type": type } : {}), ...(token ? { "x-royalswarm-token": token } : {}) }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
   before(async () => {
     dataDir = tmp("route");
     let gate = Promise.resolve();

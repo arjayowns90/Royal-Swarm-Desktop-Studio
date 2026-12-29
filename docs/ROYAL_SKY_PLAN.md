@@ -16,7 +16,7 @@ words -> server: fast path, typed DSL line, or AI plan -> SafetyGate -> card on 
   action needs a ticket signed by the server, and it repeats the important checks itself.
 - The **page** (`web/royal_sky.js`) shows everything and passes messages. It holds no signing key.
 
-The signing key is a second random key per launch (`HIVEMIND_SKY_KEY`). The shell gives it to the server only. The page,
+The signing key is a second random key per launch (`ROYALSWARM_SKY_KEY`). The shell gives it to the server only. The page,
 the bees and every child process never see it. A ticket is an HMAC-SHA256 over the exact text of the action, works once,
 expires after 20 seconds, and is void after any stop.
 

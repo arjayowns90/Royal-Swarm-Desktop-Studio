@@ -302,7 +302,7 @@ describe("browser tabs: the strip in headless Chrome (mocked desktop shell)", { 
     // the user gives Ctrl+T to Royal-Swarm
     await ev(`document.querySelector("#composer").focus(); true`); const before0 = await strip(); await keys("KeyW", "w", { ctrlKey: true }); await sleep(60); assert.equal(await strip(), before0, "typing in the chat box is not the browser's business");
     const rows = [...defaultKeybinds(), { id: "kb-x", action: "nav.settings", shortcut: "Ctrl+T", enabled: true }];
-    await ev(`fetch("/api/settings", { method: "POST", headers: { "content-type": "application/json", "x-hivemind-token": ${JSON.stringify(demo.app.accessToken)} }, body: JSON.stringify({ keybinds: ${JSON.stringify(rows)} }) }).then((r) => r.ok)`); await page.waitFor(`window.__hmd.keybinds().some((r) => r.id === "kb-x")`, 8000);
+    await ev(`fetch("/api/settings", { method: "POST", headers: { "content-type": "application/json", "x-royalswarm-token": ${JSON.stringify(demo.app.accessToken)} }, body: JSON.stringify({ keybinds: ${JSON.stringify(rows)} }) }).then((r) => r.ok)`); await page.waitFor(`window.__hmd.keybinds().some((r) => r.id === "kb-x")`, 8000);
     await ev(`__fire({ kind: "shortcut", tabId: "t2", action: "new_tab", combo: "Ctrl+T" }); true`); await page.waitFor(`!document.querySelector("#modalBack").hidden`); assert.equal(await strip(), before0, "Settings opened, no new tab"); await ev(`window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); true`); await onScreen("t2");
   });
   test("24 tabs fit without a scrollbar and the one in front is in view; middle-click closes; + stays visible", async () => {

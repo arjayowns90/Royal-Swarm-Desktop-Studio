@@ -40,7 +40,7 @@ describe("v1.2.3 wave 2: Cargo features (no new crates, version unchanged)", () 
 });
 
 describe("v1.2.3 wave 2: system tray + close to tray", () => {
-  test("TrayIconBuilder with the app icon, tooltip, Show / Hide + Exit menu, HIVEMIND_NO_TRAY opt-out", () => {
+  test("TrayIconBuilder with the app icon, tooltip, Show / Hide + Exit menu, ROYALSWARM_NO_TRAY opt-out", () => {
     assert.match(lib, /TrayIconBuilder::with_id\(/);
     assert.match(lib, /\.tooltip\("Royal-Swarm Desktop Studio"\)/);
     assert.match(lib, /\.show_menu_on_left_click\(false\)/);
@@ -48,7 +48,7 @@ describe("v1.2.3 wave 2: system tray + close to tray", () => {
     assert.match(lib, /"Show \/ Hide Royal-Swarm Desktop Studio"/);
     assert.match(lib, /"Exit Royal-Swarm Desktop Studio"/);
     assert.match(lib, /PredefinedMenuItem::separator/);
-    assert.match(lib, /"HIVEMIND_NO_TRAY"/);
+    assert.match(lib, /brand_env\("NO_TRAY"\)/);
     assert.match(lib, /MouseButton::Left, button_state: MouseButtonState::Up/);
     assert.match(lib, /"tray-exit" => \{[\s\S]*?kill_backend\(app\);\s*app\.exit\(0\);/);
   });

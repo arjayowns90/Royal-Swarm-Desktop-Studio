@@ -36,7 +36,7 @@ const check = (ok, what) => { if (ok) notes.push(`ok   ${what}`); else errors.pu
 let demo = null; let browser = null; let ws = null; let profile = null;
 
 // ---- privacy guard (same rules as the v1.2.5 proof)
-const GENERIC = new Set(["user", "users", "admin", "administrator", "root", "runner", "test", "dev", "node", "build", "owner", "default", "guest", "public", "home", "desktop", "app", "hivemind", "your", "name", "demo"]);
+const GENERIC = new Set(["user", "users", "admin", "administrator", "root", "runner", "test", "dev", "node", "build", "owner", "default", "guest", "public", "home", "desktop", "app", "royalswarm", "your", "name", "demo"]);
 const reEsc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const PRIVACY = (() => {
   const terms = new Set(); const add = (v) => { const t = String(v || "").trim().toLowerCase(); if (t.length >= 3 && !GENERIC.has(t) && !/\s/.test(t)) terms.add(t); };
@@ -67,7 +67,7 @@ try {
 
   // ---- synthetic Codex chat: pasted screenshot + 3 new files + an inline visualization (shared fixture)
   const { SID } = seedRichCodexChat(home);
-  const api = async (m, u, body) => { const r = await fetch(demo.url + u, { method: m, headers: { "x-hivemind-token": token, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined }); if (!r.ok) throw new Error(`${m} ${u}: ${r.status} ${await r.text()}`); return r.json(); };
+  const api = async (m, u, body) => { const r = await fetch(demo.url + u, { method: m, headers: { "x-royalswarm-token": token, ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined }); if (!r.ok) throw new Error(`${m} ${u}: ${r.status} ${await r.text()}`); return r.json(); };
   const imp = await api("POST", "/api/import/chats", { items: [{ source: "codex", id: SID }] });
   check(imp.imported.length === 1, "synthetic Codex chat imported through POST /api/import/chats");
   const thId = imp.imported[0].id;

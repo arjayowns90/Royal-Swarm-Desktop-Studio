@@ -23,7 +23,14 @@ pub const HANDOFF_FLAG: &str = "--seamless-handoff";
 /// NSIS switch: the caller already renamed the running exe aside, so the installer must not kill it.
 pub const INSTALLER_HANDOFF_SWITCH: &str = "/HMDHANDOFF";
 /// The old splash's webview_args(), so the new instance can tell whether it may share the WebView2 browser process.
-pub const HANDOFF_ARGS_ENV: &str = "HIVEMIND_HANDOFF_WEBVIEW_ARGS";
+/// Two names: the version on the other side can be from before the rename of v1.1.9 (an update, or a step back). Both are written,
+/// the current one is read first (DAT-19).
+pub const HANDOFF_ARGS_ENV: [&str; 2] = ["ROYALSWARM_HANDOFF_WEBVIEW_ARGS", "HIVEMIND_HANDOFF_WEBVIEW_ARGS"];
+
+/// The old splash's webview_args() under either name.
+pub fn parent_webview_args(get: impl Fn(&str) -> Option<String>) -> Option<String> {
+    HANDOFF_ARGS_ENV.iter().find_map(|name| get(name).filter(|v| !v.trim().is_empty()))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandoffArgs {
@@ -528,6 +535,10 @@ mod tests {
 
     #[test]
     fn webview_args_must_be_identical_to_share_the_browser_process() {
+        let read = |vars: &[(&str, &str)]| parent_webview_args(|name| vars.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string()));
+        assert_eq!(read(&[("HIVEMIND_HANDOFF_WEBVIEW_ARGS", "--old")]).as_deref(), Some("--old"), "started by a version before the rename");
+        assert_eq!(read(&[("HIVEMIND_HANDOFF_WEBVIEW_ARGS", "--old"), ("ROYALSWARM_HANDOFF_WEBVIEW_ARGS", "--new")]).as_deref(), Some("--new"));
+        assert_eq!(read(&[]), None);
         assert!(webview_args_match(None, "--a"));
         assert!(webview_args_match(Some("--a"), "--a"));
         assert!(!webview_args_match(Some("--a --disable-gpu-compositing"), "--a"));

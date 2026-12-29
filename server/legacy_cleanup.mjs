@@ -13,7 +13,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { BACKUPS_DIR } from "./data_layout.mjs";
-import { DB_FILENAME } from "./db_store.mjs";
+import { DB_FILENAME, LEGACY_DB_FILENAME } from "./db_store.mjs";
 import { IMPORT_MARKER, SKIPPED_FOLDERS, databaseSignature } from "./legacy_import.mjs";
 import { LEGACY_DATA_FOLDER } from "./state_store.mjs";
 
@@ -98,7 +98,7 @@ export async function cleanUpLegacyData({ dataDir, legacyDir, log = null, waits 
       return { status: "kept", reason };
     };
 
-    const oldDb = path.join(legacyDir, DB_FILENAME);
+    const oldDb = path.join(legacyDir, LEGACY_DB_FILENAME);
     const oldDbThere = Boolean(lstatOf(oldDb));
     if (!Array.isArray(verifiedFiles)) return keep("there is no list of the files that were checked");
     if (!(lstatOf(path.join(dataDir, DB_FILENAME))?.size > 0)) return keep("the new folder has no database");
@@ -106,7 +106,7 @@ export async function cleanUpLegacyData({ dataDir, legacyDir, log = null, waits 
     if ((state === "due" || oldDbThere) && databaseSignature(legacyDir) !== source) return keep("the older app was used again after the copy");
     if (oldDbThere) {
       // Windows refuses this while the older app has its database open. It changes nothing.
-      try { fs.renameSync(oldDb, oldDb); } catch (e) { say(`the older app's folder is still in use (${e?.code || e?.message}); it is tidied at the next start`); return { status: "partly", left: [{ name: DB_FILENAME, error: e?.code }] }; }
+      try { fs.renameSync(oldDb, oldDb); } catch (e) { say(`the older app's folder is still in use (${e?.code || e?.message}); it is tidied at the next start`); return { status: "partly", left: [{ name: LEGACY_DB_FILENAME, error: e?.code }] }; }
     }
     if (state === "due") save({ state: "running", source, verifiedFiles });
     for (const s of ["", "-wal", "-shm", "-journal"]) fs.rmSync(oldDb + s, { force: true }); // the database itself first

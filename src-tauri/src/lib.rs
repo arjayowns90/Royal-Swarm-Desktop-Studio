@@ -9,7 +9,7 @@
 //! Boot sequence (background thread, the transparent splash stays responsive meanwhile):
 //!  1. generate a random 32-byte (64 hex chars) per-launch access token;
 //!  2. find node.exe + the sibling / bundled `server/index.mjs`, pick port 4789 (or a free fallback port);
-//!  3. spawn the server hidden (CREATE_NO_WINDOW) with PORT, HIVEMIND_ACCESS_TOKEN and HIVEMIND_PARENT_PID;
+//!  3. spawn the server hidden (CREATE_NO_WINDOW) with PORT, ROYALSWARM_ACCESS_TOKEN and ROYALSWARM_PARENT_PID;
 //!  4. poll GET /api/health until it answers (clean error on the splash if Node is missing or the server dies);
 //!  5. create the hidden `main` window (no artificial splash hold) at
 //!     http://127.0.0.1:<port>/#token=<token>, show it once loaded;
@@ -28,7 +28,7 @@
 //! v1.3.30: honest 5-step splash bar (boot_progress.rs) and the seamless single-splash update handoff (handoff.rs):
 //! a launch that installs an update keeps ONE splash on screen from Launch to the new version's reveal.
 //!
-//! v1.2.3 shell extras: system tray (left-click shows, right-click Show / Hide + Exit; HIVEMIND_NO_TRAY=1 disables it),
+//! v1.2.3 shell extras: system tray (left-click shows, right-click Show / Hide + Exit; ROYALSWARM_NO_TRAY=1 disables it),
 //! close-to-tray for the main window (`closeToTray` in shell-settings.json, live toggle via `win_set_close_to_tray`),
 //! Start with Windows (HKCU Run value "RoyalSwarmDesktop"), per-window bounds in `<data dir>/window_state.json`
 //! (validated against the connected monitors), Mica / Acrylic backdrops (DWM) and native toast notifications.
@@ -957,9 +957,18 @@ fn random_token() -> String {
     buf.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// v1.1.9 (DAT-19): a start-up switch of this program: ROYALSWARM_<name>, else HIVEMIND_<name> from before the rename. Blank = not set.
+fn brand_env(name: &str) -> Option<std::ffi::OsString> {
+    brand_env_from(name, |key| std::env::var_os(key))
+}
+
+fn brand_env_from(name: &str, get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<std::ffi::OsString> {
+    ["ROYALSWARM_", "HIVEMIND_"].iter().find_map(|prefix| get(&format!("{prefix}{name}")).filter(|v| !v.to_string_lossy().trim().is_empty()))
+}
+
 /// `server/index.mjs`: explicit override, next to the exe (or any parent: dev tree target/release), or bundled resources.
 fn find_server_entry(app: &AppHandle) -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("HIVEMIND_SERVER_ENTRY") {
+    if let Some(p) = brand_env("SERVER_ENTRY") {
         let p = PathBuf::from(p);
         if p.is_file() {
             return Some(p);
@@ -983,9 +992,9 @@ fn find_server_entry(app: &AppHandle) -> Option<PathBuf> {
     None
 }
 
-/// node.exe: HIVEMIND_NODE override, PATH, then the standard installer location.
+/// node.exe: ROYALSWARM_NODE override, PATH, then the standard installer location.
 fn find_node() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("HIVEMIND_NODE") {
+    if let Some(p) = brand_env("NODE") {
         let p = PathBuf::from(p);
         if p.is_file() {
             return Some(p);
@@ -1142,7 +1151,7 @@ fn boot_update_status(port: u16, token: &str) -> Option<BootUpdateResp> {
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(500)).ok()?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(15)));
     let req = format!(
-        "GET /api/updates/boot-status?seamless=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nx-hivemind-token: {token}\r\nConnection: close\r\n\r\n"
+        "GET /api/updates/boot-status?seamless=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nx-royalswarm-token: {token}\r\nConnection: close\r\n\r\n"
     );
     s.write_all(req.as_bytes()).ok()?;
     let mut raw: Vec<u8> = Vec::new();
@@ -1186,20 +1195,26 @@ fn log_path() -> PathBuf {
     std::env::temp_dir().join("royal-swarm-desktop-studio-server.log")
 }
 
+/// What only the server of this start may get. The names from before v1.1.9 are taken out of what it inherits (DAT-19).
+const LAUNCH_ENV: [&str; 5] = ["ACCESS_TOKEN", "SKY_KEY", "PARENT_PID", "EXEC_HELPER", "APP_EXE"];
+
 fn spawn_backend(node: &Path, entry: &Path, port: u16, token: &str, sky_key: &str) -> std::io::Result<Child> {
     let root = entry.parent().and_then(|p| p.parent()).unwrap_or_else(|| Path::new("."));
     let log = std::fs::File::create(log_path()).ok();
     let mut cmd = Command::new(node);
+    for name in LAUNCH_ENV {
+        cmd.env_remove(format!("HIVEMIND_{name}"));
+    }
     cmd.arg(entry)
         .current_dir(root)
         .env("PORT", port.to_string())
-        .env("HIVEMIND_ACCESS_TOKEN", token)
-        .env("HIVEMIND_SKY_KEY", sky_key) // v1.1.0 (SKY-03): signs Royal-Sky steps; the page never sees it
-        .env("HIVEMIND_PARENT_PID", std::process::id().to_string())
+        .env("ROYALSWARM_ACCESS_TOKEN", token)
+        .env("ROYALSWARM_SKY_KEY", sky_key) // v1.1.0 (SKY-03): signs Royal-Sky steps; the page never sees it
+        .env("ROYALSWARM_PARENT_PID", std::process::id().to_string())
         .stdin(Stdio::null());
     if let Ok(exe) = std::env::current_exe() {
-        cmd.env("HIVEMIND_EXEC_HELPER", &exe);
-        cmd.env("HIVEMIND_APP_EXE", exe); // v1.2.34: what the one-click update starts again after the silent install
+        cmd.env("ROYALSWARM_EXEC_HELPER", &exe);
+        cmd.env("ROYALSWARM_APP_EXE", exe); // v1.2.34: what the one-click update starts again after the silent install
     }
     match log.and_then(|f| f.try_clone().ok().map(|g| (f, g))) {
         Some((out, err)) => cmd.stdout(out).stderr(err),
@@ -1230,7 +1245,7 @@ fn flush_backend_before_kill(app: &AppHandle) {
         let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
         use std::io::{Read, Write};
         let req = format!(
-            "POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nx-hivemind-token: {token}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            "POST /api/shutdown HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nx-royalswarm-token: {token}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
         );
         if stream.write_all(req.as_bytes()).is_ok() {
             let mut buf = [0u8; 256];
@@ -1362,7 +1377,7 @@ fn legacy_import_source() -> Option<PathBuf> {
 /// Pure core of `legacy_import_source` (same rule as importDue() in server/legacy_import.mjs).
 fn legacy_source_for(dir: &Path) -> Option<PathBuf> {
     let has = |name: &str| dir.join(name).exists();
-    if has("legacy_import.json") || has("hivemind.db") || (has("state.json") && !has("legacy-import.tmp")) {
+    if has("legacy_import.json") || DB_FILES.iter().any(|f| has(f)) || (has("state.json") && !has("legacy-import.tmp")) {
         return None;
     }
     let legacy = dir.parent()?.join("HivemindDesktop");
@@ -1406,8 +1421,10 @@ fn read_json(path: &Path) -> Option<serde_json::Value> {
 
 /// v2.5.1: the server's small plain-JSON mirror of the switches the shell needs before the server runs.
 const SHELL_SETTINGS_FILE: &str = "shell-settings.json";
-/// Both mean "SQLite owns the settings now" (server/db_migrate.mjs): state.json is then a frozen pre-v2 copy.
-const V2_MIGRATED_FILES: [&str; 2] = ["v2_migrated.marker", "hivemind.db"];
+/// The chat database, and its name before v1.1.9 (the server renames it at the next start, server/db_rename.mjs).
+const DB_FILES: [&str; 2] = ["RoyalSwarm.db", "hivemind.db"];
+/// Each means "SQLite owns the settings now" (server/db_migrate.mjs): state.json is then a frozen pre-v2 copy.
+const V2_MIGRATED_FILES: [&str; 3] = ["v2_migrated.marker", DB_FILES[0], DB_FILES[1]];
 
 /// v2.5.1: where the shell reads one boolean switch from at startup, as a `{ "settings": { … } }` document:
 ///  1. shell-settings.json (flat, or nested under `settings`) when it holds a real boolean for `key`;
@@ -2172,10 +2189,10 @@ fn show_toast(_aumid: &str, _title: &str, _body: &str) -> bool {
 
 // ==== Reveal — cloak, picture of the window, honeycomb window, splash placement ====
 
-/// Opt-in diagnostics (HIVEMIND_REVEAL_TRACE=1): one line per reveal step appended to `<data dir>/reveal_trace.log`.
+/// Opt-in diagnostics (ROYALSWARM_REVEAL_TRACE=1): one line per reveal step appended to `<data dir>/reveal_trace.log`.
 /// Text only - the captured frame itself never touches the disk.
 fn reveal_trace(line: &str) {
-    if std::env::var("HIVEMIND_REVEAL_TRACE").map(|v| v.trim() != "1").unwrap_or(true) {
+    if !brand_env("REVEAL_TRACE").is_some_and(|v| v.to_string_lossy().trim() == "1") {
         return;
     }
     let Some(dir) = data_dir() else { return };
@@ -2569,7 +2586,7 @@ fn start_backend(app: &AppHandle, node: &Path, entry: &Path, step: BootStep, pat
             .ok()
             .and_then(|mut g| g.as_mut().and_then(|c| c.try_wait().ok().flatten()));
         if let Some(code) = exited {
-            fail(app, format!("The local server exited ({code}). Log: {}", log_path().display()));
+            fail(app, server_exit_text(code.code(), &code.to_string(), &log_path()));
             return None;
         }
         if t0.elapsed() > limit {
@@ -2584,6 +2601,15 @@ fn start_backend(app: &AppHandle, node: &Path, entry: &Path, step: BootStep, pat
         };
         shell.step(step, path, 0.05 + boot_progress::wait_sub(t0.elapsed(), Duration::from_millis(1500)), text);
         std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// v1.1.9 (DAT-18): what the user reads when the server ended by itself. 75 and 76 come from server/db_rename.mjs.
+fn server_exit_text(code: Option<i32>, shown: &str, log: &Path) -> String {
+    match code {
+        Some(75) => "Another program has your chat database open. Close it, then start again. Your chats are safe.".into(),
+        Some(76) => format!("Your chat database needs a safety check before it can open. Nothing was changed. See the log for the two file names. Log: {}", log.display()),
+        _ => format!("The local server exited ({shown}). Log: {}", log.display()),
     }
 }
 
@@ -2761,7 +2787,7 @@ fn handoff_to_new_version(app: &AppHandle, exe: &Path, tag: &str) -> Gate {
         let events = handoff::HandoffEvents::create(&token).ok();
         let mut cmd = Command::new(exe);
         if events.is_some() {
-            cmd.args(handoff::handoff_cli_args(&token, std::process::id())).env(handoff::HANDOFF_ARGS_ENV, webview_args());
+            cmd.args(handoff::handoff_cli_args(&token, std::process::id())).envs(handoff::HANDOFF_ARGS_ENV.map(|name| (name, webview_args())));
         }
         if let Some(dir) = exe.parent() {
             cmd.current_dir(dir);
@@ -2825,7 +2851,7 @@ fn boot(app: AppHandle) {
     // processes of a handoff. If the new version's args differ, let the old splash finish first, then show our own.
     #[cfg(windows)]
     if let Some(h) = handoff {
-        let parent_args = std::env::var(handoff::HANDOFF_ARGS_ENV).ok();
+        let parent_args = handoff::parent_webview_args(|name| std::env::var(name).ok());
         if !handoff::webview_args_match(parent_args.as_deref(), webview_args()) {
             let _ = handoff::signal(&h.token, handoff::Signal::Ready);
             let _ = handoff::wait_pid_exit(h.old_pid, HANDOFF_OLD_EXIT_TIMEOUT);
@@ -3044,7 +3070,7 @@ fn another_instance_running() -> bool {
         Err(_) => false, // cannot tell: start normally rather than refuse to launch
     }
 }
-/// v2.0.0 Beta.2: off Windows, `<data_dir>/hivemind.lock` (holding our PID) marks the running instance, so two
+/// v2.0.0 Beta.2: off Windows, `<data_dir>/RoyalSwarm.lock` (holding our PID) marks the running instance, so two
 /// launches never run two backends against one data folder. A data-dir override gets its own lock automatically.
 #[cfg(not(windows))]
 fn another_instance_running() -> bool {
@@ -3071,7 +3097,10 @@ static UNIX_INSTANCE_LOCK: Mutex<Option<InstanceLock>> = Mutex::new(None);
 
 /// Name of the single-instance lockfile inside the data dir (non-Windows).
 #[cfg_attr(windows, allow(dead_code))]
-const INSTANCE_LOCK_FILE: &str = "hivemind.lock";
+const INSTANCE_LOCK_FILE: &str = "RoyalSwarm.lock";
+/// The lockfile of a version before v1.1.9: while its process lives, that version still owns the data folder.
+#[cfg_attr(windows, allow(dead_code))]
+const LEGACY_INSTANCE_LOCK_FILE: &str = "hivemind.lock";
 
 /// v2.0.0 Beta.2: a held single-instance lockfile. Drop removes it, but only while it still holds our PID.
 #[cfg_attr(windows, allow(dead_code))]
@@ -3118,6 +3147,13 @@ fn acquire_unix_instance_lock(data_dir: &Path) -> std::io::Result<Option<Instanc
 /// corrupt or our own is stale (crash leftover): it is removed and `create_new` retried exactly once.
 #[cfg_attr(windows, allow(dead_code))]
 fn acquire_instance_lock_with(data_dir: &Path, pid: u32, is_alive: impl Fn(u32) -> bool) -> std::io::Result<Option<InstanceLock>> {
+    let old = data_dir.join(LEGACY_INSTANCE_LOCK_FILE);
+    if old.exists() {
+        if read_lock_pid(&old).is_some_and(|p| p != pid && is_alive(p)) {
+            return Ok(None);
+        }
+        let _ = std::fs::remove_file(&old); // a crash leftover, like a stale lock of our own
+    }
     let path = data_dir.join(INSTANCE_LOCK_FILE);
     let try_create = || -> std::io::Result<InstanceLock> {
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
@@ -3370,7 +3406,7 @@ pub fn run() {
             if let Ok(mut map) = shell.window_states.lock() {
                 *map = load_window_states();
             }
-            let no_tray = std::env::var("HIVEMIND_NO_TRAY").map(|v| v.trim() == "1").unwrap_or(false);
+            let no_tray = brand_env("NO_TRAY").is_some_and(|v| v.to_string_lossy().trim() == "1");
             let tray_ok = !no_tray && build_tray(&handle).is_ok();
             shell.tray_ok.store(tray_ok, Ordering::SeqCst);
             shell.close_to_tray.store(tray_ok && initial_close_to_tray(), Ordering::SeqCst);
@@ -3441,7 +3477,7 @@ mod tests {
         std::fs::remove_dir(dir.join("legacy-import.tmp")).unwrap();
         assert_eq!(legacy_source_for(&dir), None, "a folder in use");
         std::fs::remove_file(dir.join("state.json")).unwrap();
-        for done in ["hivemind.db", "legacy_import.json"] {
+        for done in ["RoyalSwarm.db", "hivemind.db", "legacy_import.json"] {
             std::fs::write(dir.join(done), "x").unwrap();
             assert_eq!(legacy_source_for(&dir), None, "{done}");
             std::fs::remove_file(dir.join(done)).unwrap();
@@ -3478,6 +3514,47 @@ mod tests {
         drop(third);
         assert_eq!(read_lock_pid(&path), Some(7171));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v1.1.9: an app from before the rename that still runs keeps the data folder; its leftover does not.
+    #[test]
+    fn instance_lock_respects_a_live_lock_under_the_old_name() {
+        let dir = std::env::temp_dir().join(format!("rsds-old-instance-lock-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (new, old) = (dir.join(INSTANCE_LOCK_FILE), dir.join(LEGACY_INSTANCE_LOCK_FILE));
+        std::fs::write(&old, "4242").unwrap();
+        assert!(acquire_instance_lock_with(&dir, 5151, |p| p == 4242).unwrap().is_none(), "the old version is still open");
+        assert!(old.exists() && !new.exists());
+        let lock = acquire_instance_lock_with(&dir, 5151, |_| false).unwrap().expect("a leftover of a crash blocks nothing");
+        assert!(!old.exists() && new.exists());
+        drop(lock);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// v1.1.9 (DAT-19): the current name first; a blank value never hides the other one.
+    #[test]
+    fn start_up_switches_are_read_under_both_names() {
+        let read = |vars: &[(&str, &str)]| {
+            brand_env_from("NODE", |key| vars.iter().find(|(k, _)| *k == key).map(|(_, v)| std::ffi::OsString::from(v))).map(|v| v.to_string_lossy().into_owned())
+        };
+        assert_eq!(read(&[]), None);
+        assert_eq!(read(&[("HIVEMIND_NODE", "old")]).as_deref(), Some("old"));
+        assert_eq!(read(&[("HIVEMIND_NODE", "old"), ("ROYALSWARM_NODE", "new")]).as_deref(), Some("new"));
+        assert_eq!(read(&[("HIVEMIND_NODE", "old"), ("ROYALSWARM_NODE", "  ")]).as_deref(), Some("old"));
+        assert_eq!(read(&[("ROYALSWARM_NODE", "")]), None);
+    }
+
+    /// v1.1.9 (DAT-18): 75 and 76 are EXIT_DB_BUSY and EXIT_DB_CHECK of server/db_rename.mjs.
+    #[test]
+    fn database_exit_codes_get_plain_words() {
+        let log = Path::new("server.log");
+        let busy = server_exit_text(Some(75), "exit code: 75", log);
+        assert_eq!(busy, "Another program has your chat database open. Close it, then start again. Your chats are safe.");
+        let check = server_exit_text(Some(76), "exit code: 76", log);
+        assert!(check.starts_with("Your chat database needs a safety check before it can open. Nothing was changed. See the log for the two file names.") && check.ends_with("server.log"));
+        assert_eq!(server_exit_text(Some(1), "exit code: 1", log), "The local server exited (exit code: 1). Log: server.log");
+        assert!(server_exit_text(None, "signal: 9", log).contains("signal: 9"));
     }
 
     #[test]
@@ -3708,7 +3785,8 @@ mod tests {
         const STATE_OFF: (&str, &str) = ("state.json", r#"{"settings":{"hardwareAcceleration":false,"closeToTray":false}}"#);
         const STATE_ON: (&str, &str) = ("state.json", r#"{"settings":{"hardwareAcceleration":true,"closeToTray":true}}"#);
         const MARKER: (&str, &str) = ("v2_migrated.marker", "2.0.0\n");
-        const DB: (&str, &str) = ("hivemind.db", "");
+        const DB: (&str, &str) = ("RoyalSwarm.db", "");
+        const OLD_DB: (&str, &str) = ("hivemind.db", "");
         let off = "{\"hardwareAcceleration\":false,\"closeToTray\":false}";
 
         assert_eq!((hardware_acceleration_in(None), close_to_tray_in(None)), (true, true), "no data folder");
@@ -3716,6 +3794,7 @@ mod tests {
         assert_eq!(reset(&[STATE_OFF]), (false, false), "never migrated: legacy state.json counts");
         assert_eq!(reset(&[STATE_OFF, MARKER]), (true, true), "marker: stale state.json is ignored");
         assert_eq!(reset(&[STATE_OFF, DB]), (true, true), "database present: stale state.json is ignored");
+        assert_eq!(reset(&[STATE_OFF, OLD_DB]), (true, true), "the database before its rename counts too");
         // shell-settings.json wins on both sides of the migration, flat or nested, with or without a BOM
         assert_eq!(reset(&[(SHELL_SETTINGS_FILE, off), STATE_ON]), (false, false));
         assert_eq!(reset(&[(SHELL_SETTINGS_FILE, off), STATE_ON, MARKER, DB]), (false, false));

@@ -133,7 +133,7 @@ describe("v1.2.34 API: /api/quick-launch", () => {
   before(async () => {
     demo = await startDemo({ port: 0, serverOptions: { requireAuth: true, openLocal: async (c) => { opened.push(c); return { ok: true }; } } });
     call = async (method, p = "", body) => {
-      const r = await fetch(`${demo.url}/api/quick-launch${p}`, { method, headers: { "x-hivemind-token": demo.app.accessToken, ...(body ? { "content-type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+      const r = await fetch(`${demo.url}/api/quick-launch${p}`, { method, headers: { "x-royalswarm-token": demo.app.accessToken, ...(body ? { "content-type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
       return { status: r.status, data: await r.json() };
     };
   });

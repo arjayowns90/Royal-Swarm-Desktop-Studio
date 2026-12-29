@@ -289,7 +289,7 @@ describe("v2.0 Pass 1B HTTP routes", () => {
     const d = tmp("app");
     const app = await startServer({ dataDir: d, swarmStatePath: path.join(d, "swarm.json"), homeDir: tmp("home"), port: 0, requireAuth: true, updatePollMs: 0 });
     t.after(() => app.close());
-    const headers = { "x-hivemind-token": app.accessToken, "content-type": "application/json" };
+    const headers = { "x-royalswarm-token": app.accessToken, "content-type": "application/json" };
     const post = (p, body, h = headers) => fetch(`${app.url}${p}`, { method: "POST", headers: h, body: JSON.stringify(body) });
     const out = path.join(tmp("exports"), "app.hmdbackup");
     const sync = tmp("syncfolder");

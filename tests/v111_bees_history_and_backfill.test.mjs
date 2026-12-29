@@ -101,14 +101,14 @@ function profile() {
   const base = folder(); const dataDir = path.join(base, "RoyalSwarmDesktop"); const legacyBackupsDir = path.join(base, "HivemindDesktop", "backups", "legacy");
   for (const d of [path.join(dataDir, "backups", "legacy"), legacyBackupsDir, path.join(base, "plugin")]) fs.mkdirSync(d, { recursive: true });
   const currentWorkers = [worker("w_listed"), worker("direct_1", { role: "direct" }), worker("w_live", { status: "working" }), worker("queen_1", { role: "queen" }), worker("odd_queen", { role: "queen" })];
-  makeDb(path.join(dataDir, "hivemind.db"), {
+  makeDb(path.join(dataDir, "RoyalSwarm.db"), {
     workers: currentWorkers,
     messages: { t1: [said("m1", "w_msg"), said("m2", "w_msg"), said("m3", "w_listed"), said("m4", "w_live"), said("m5", "queen_1"), said("m6", "w_user", "user"), said("m7", null)] },
     tasks: [["k1", "w_task", "done"], ["k2", "w_task_live", "working"], ["k3", null, "queued"], ["k4", "w_msg", "failed"]],
     usage: ["w_usage", "w_task", "queen_usage", "odd_queen", "w_live", null],
   });
-  makeDb(path.join(dataDir, "backups", "hivemind.db.last-good.bak"), { workers: [worker("w_dbbak"), worker("w_listed"), worker("w_dbbak_live", { status: "queued" }), worker("queen_2", { role: "queen" })], usage: ["w_usage"] });
-  makeDb(path.join(legacyBackupsDir, "hivemind.db.context-v2-1.bak"), { workers: [worker("w_legacydb")], messages: { t9: [said("m1", "w_legacymsg")] } });
+  makeDb(path.join(dataDir, "backups", "RoyalSwarm.db.last-good.bak"), { workers: [worker("w_dbbak"), worker("w_listed"), worker("w_dbbak_live", { status: "queued" }), worker("queen_2", { role: "queen" })], usage: ["w_usage"] });
+  makeDb(path.join(legacyBackupsDir, "RoyalSwarm.db.context-v2-1.bak"), { workers: [worker("w_legacydb")], messages: { t9: [said("m1", "w_legacymsg")] } });
   fs.writeFileSync(path.join(dataDir, "backups", "legacy", "state.json.import-v2.bak"), `\uFEFF${JSON.stringify({ workers: [worker("w_json"), worker("w_json_live", { status: "starting" }), null, "x", worker("")], messages: { t: [said("a", "w_jsonmsg"), null], u: "x" } })}`);
   fs.writeFileSync(path.join(legacyBackupsDir, "state.backup.old.json"), JSON.stringify({ workers: [worker("w_json"), worker("w_failed", { status: "failed" })] }));
   const swarmStatePath = path.join(base, "plugin", "cli_swarm_state.json");
@@ -118,27 +118,27 @@ function profile() {
 
 describe("computeLifetimeDroppedBees()", () => {
   test("every bee counts once across all sources; Queen turns and live bees do not", () => {
-    const p = profile(); const { db } = openDatabase(path.join(p.dataDir, "hivemind.db"));
+    const p = profile(); const { db } = openDatabase(path.join(p.dataDir, "RoyalSwarm.db"));
     try {
-      const before = listing(p.base).filter((x) => !x.includes("hivemind.db-"));
+      const before = listing(p.base).filter((x) => !x.includes("RoyalSwarm.db-"));
       assert.deepEqual(computeLifetimeDroppedBees({ db, ...p }), { totalUnique: 12, currentlyListed: 2, missingCount: 10 });
       assert.deepEqual(computeLifetimeDroppedBees({ db, ...p }), { totalUnique: 12, currentlyListed: 2, missingCount: 10 }, "the same answer again");
-      assert.deepEqual(listing(p.base).filter((x) => !x.includes("hivemind.db-")), before, "nothing was written, changed or left behind");
+      assert.deepEqual(listing(p.base).filter((x) => !x.includes("RoyalSwarm.db-")), before, "nothing was written, changed or left behind");
     } finally { db.close(); }
   });
   test("damaged, foreign and missing files are skipped, the rest still counts", () => {
     const p = profile(); const b = path.join(p.dataDir, "backups"); const skipped = [];
-    fs.writeFileSync(path.join(b, "state.json.broken.bak"), "{ not json"); fs.writeFileSync(path.join(b, "hivemind.db.cut.bak"), Buffer.concat([Buffer.from("SQLite format 3\0"), Buffer.alloc(300, 7)]));
+    fs.writeFileSync(path.join(b, "state.json.broken.bak"), "{ not json"); fs.writeFileSync(path.join(b, "RoyalSwarm.db.cut.bak"), Buffer.concat([Buffer.from("SQLite format 3\0"), Buffer.alloc(300, 7)]));
     fs.writeFileSync(path.join(b, "empty.bak"), ""); fs.writeFileSync(path.join(b, "notes.txt"), JSON.stringify({ workers: [worker("w_foreign")] })); fs.mkdirSync(path.join(b, "state.json.folder.bak"));
-    const old = new DatabaseSync(path.join(b, "hivemind.db.old.bak")); old.exec("CREATE TABLE usage_events (worker_id TEXT); INSERT INTO usage_events VALUES ('w_oldschema')"); old.close(); // other tables did not exist yet
+    const old = new DatabaseSync(path.join(b, "RoyalSwarm.db.old.bak")); old.exec("CREATE TABLE usage_events (worker_id TEXT); INSERT INTO usage_events VALUES ('w_oldschema')"); old.close(); // other tables did not exist yet
     const r = computeLifetimeDroppedBees({ db: null, ...p, onSkip: (name) => skipped.push(name) });
     assert.equal(r.totalUnique, 11, "10 without the open database, plus the bee of the old schema");
-    for (const n of ["state.json.broken.bak", "hivemind.db.cut.bak"]) assert.ok(skipped.includes(n), n);
+    for (const n of ["state.json.broken.bak", "RoyalSwarm.db.cut.bak"]) assert.ok(skipped.includes(n), n);
     assert.deepEqual(computeLifetimeDroppedBees({ dataDir: path.join(p.base, "nowhere"), legacyBackupsDir: null, swarmStatePath: null }), { totalUnique: 0, currentlyListed: 0, missingCount: 0 });
     assert.deepEqual(computeLifetimeDroppedBees(), { totalUnique: 0, currentlyListed: 0, missingCount: 0 });
   });
   test("a broken message row does not hide the other rows of its database", () => {
-    const p = profile(); const { db } = openDatabase(path.join(p.dataDir, "hivemind.db"));
+    const p = profile(); const { db } = openDatabase(path.join(p.dataDir, "RoyalSwarm.db"));
     try { db.prepare("INSERT INTO messages (thread_id, seq, id, role, text, payload) VALUES ('t1', 99, 'bad', 'worker', '', '{broken')").run(); assert.equal(computeLifetimeDroppedBees({ db, ...p }).totalUnique, 12); } finally { db.close(); }
   });
   test("links are never followed: folder, parent folder or file", (t) => {

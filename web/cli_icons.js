@@ -7,7 +7,7 @@
 export const CLI_ICON_KEYS = Object.freeze(["antigravity", "claude", "codex", "qwen", "copilot", "local"]);
 export const CLI_ICON_LABELS = Object.freeze({ antigravity: "Antigravity", claude: "Claude Code", codex: "GPT / Codex", qwen: "Qwen", copilot: "Copilot", local: "Local models" });
 /** Signature colors (each built-in badge contains its color). */
-export const CLI_ICON_COLORS = Object.freeze({ antigravity: "#a855f7", claude: "#f59e0b", codex: "#10b981", qwen: "#06b6d4", copilot: "#6366f1", local: "#10b981", hivemind: "#f5b301", neutral: "#6b7280" });
+export const CLI_ICON_COLORS = Object.freeze({ antigravity: "#a855f7", claude: "#f59e0b", codex: "#10b981", qwen: "#06b6d4", copilot: "#6366f1", local: "#10b981", royalswarm: "#f5b301", neutral: "#6b7280" });
 export const CLI_ICON_MAX_BYTES = 128 * 1024;
 export const CLI_ICON_MIME = Object.freeze(["image/png", "image/jpeg", "image/webp", "image/svg+xml"]);
 export const CLI_ICON_ACCEPT = ".png,.jpg,.jpeg,.webp,.svg,image/png,image/jpeg,image/webp,image/svg+xml";
@@ -55,7 +55,7 @@ const GLYPHS = {
   // isometric cube on slate
   local: () => `${ring("#334155")}<polygon points="12,5 18,8.5 12,12 6,8.5" fill="#6ee7b7"/><polygon points="6,8.5 12,12 12,19 6,15.5" fill="#10b981"/><polygon points="18,8.5 12,12 12,19 18,15.5" fill="#047857"/>`,
   // v1.2.17: Royal-Swarm (native chats) - a crisp honey-gold hexagon badge with a dark inner comb cell
-  hivemind: (id) => `<defs><linearGradient id="${id}" x1="4" y1="2" x2="20" y2="22" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#fcd34d"/><stop offset="1" stop-color="#d97706"/></linearGradient></defs>`
+  royalswarm: (id) => `<defs><linearGradient id="${id}" x1="4" y1="2" x2="20" y2="22" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#fcd34d"/><stop offset="1" stop-color="#d97706"/></linearGradient></defs>`
     + `<polygon points="12,.8 21.7,6.4 21.7,17.6 12,23.2 2.3,17.6 2.3,6.4" fill="url(#${id})" stroke="#b45309" stroke-width=".8" stroke-linejoin="round"/>`
     + `<polygon points="12,6.6 16.7,9.3 16.7,14.7 12,17.4 7.3,14.7 7.3,9.3" fill="#3b2304" fill-opacity=".85" stroke="#fff7d6" stroke-width="1.1" stroke-linejoin="round"/>`
     + `<circle cx="12" cy="12" r="1.7" fill="#fcd34d"/>`,

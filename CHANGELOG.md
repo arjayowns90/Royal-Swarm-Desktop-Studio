@@ -2,6 +2,15 @@
 
 All notable changes to Royal-Swarm Desktop Studio (RSDS). Build files are on the GitHub releases page.
 
+## v1.1.9
+
+**`RoyalSwarm.db` & complete `hivemind` -> `RoyalSwarm` rename with seamless zero-copy switch-over**
+
+- **Zero-copy database switch-over (`hivemind.db` -> `RoyalSwarm.db`):** on first launch, RSDS folds any pending WAL/journal frames cleanly (`wal_checkpoint(TRUNCATE)` + `journal_mode=DELETE`), commits the same file to `RoyalSwarm.db` via `linkSync`/`unlinkSync` (with safe linkless fallback), and restores WAL on open. Retries up to 15 s if another program holds the file (showing a plain-English message instead of creating a second database), handles interrupted commits and damaged databases safely without ever exposing an empty app over real chats, preserves non-empty conflicting legacy files in never-pruned `backups/legacy/*.superseded.*.bak` with a dismissible Settings notice, and keeps older `hivemind.db.last-good.bak` and `.hmdbackup` restores working seamlessly.
+- **Complete literal `hivemind` -> `RoyalSwarm` cleanup with rollback & session compatibility:** renames `RoyalSwarm-mcp-none.json` (cleaning old empty stubs safely), `RoyalSwarm.lock` (honoring live legacy locks), `refs/royalswarm/seed/<id>`, `royalswarm-permission`, `x-royalswarm-*` headers, `ROYALSWARM_*` environment variables, `hmd_fold_royalswarm`, and web/Rust/script symbols — while preserving server-side rollback compatibility for rolled-back `v1.1.8` shells, dual-writing scoped bee variables and Godot capture flags for resumed sessions, reading the fresher per-seat browser usage file, and keeping vault/keystore encryption, `hmd/*` branches, and `.hmdbackup` sync compatibility untouched.
+- **Permanent brand & migration guards (`DAT-18` & `DAT-19`):** adds `brand_names.guard.mjs` (`239/239` guards under `2,000 ms`) with an explicit audited allowlist (stale entries fail), `57` new migration/compatibility regression tests, and updated mutation coverage.
+- **Note on downgrading:** if you manually reinstall `v1.1.8` or earlier after upgrading, the older build looks only for `hivemind.db` and will show older or empty chats; your `RoyalSwarm.db` stays untouched and upgrading back to `v1.1.9+` restores everything automatically.
+
 ## v1.1.8
 
 **Royal-Sky upgrade: upstream Gerbzz/SkyStrike v0.3.1-v0.4.9 fixes, safer native input, exact name matching & request queue**

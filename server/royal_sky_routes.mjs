@@ -1,10 +1,11 @@
 // /api/royal-sky/* (v1.1.0, docs/DESIGN_RULES.md SKY-03 and SKY-04). On the existing 127.0.0.1 server, behind its launch
-// token. Every change needs that token in the X-Hivemind-Token header; a token in the address can only read. Bee tokens
+// token. Every change needs that token in the X-RoyalSwarm-Token header; a token in the address can only read. Bee tokens
 // and the phone gateway never get here.
+import { LEGACY_BEE_HEADERS, windowToken } from "./brand_names.mjs";
 import { LOCAL_IMAGE_TOKEN_HEADER } from "./local_image.mjs";
 
 export const ROYAL_SKY_PREFIX = "/api/royal-sky";
-const BEE_HEADERS = Object.freeze([LOCAL_IMAGE_TOKEN_HEADER, "x-hivemind-browser-token"]);
+const BEE_HEADERS = Object.freeze([LOCAL_IMAGE_TOKEN_HEADER, "x-royalswarm-browser-token", ...LEGACY_BEE_HEADERS]);
 const err = (status, message, code) => Object.assign(new Error(message), { status, code });
 
 export function createRoyalSkyRoutes({ sky, readBody, send, authOn = undefined }) {
@@ -22,7 +23,7 @@ export function createRoyalSkyRoutes({ sky, readBody, send, authOn = undefined }
     const area = url.pathname.slice(ROYAL_SKY_PREFIX.length + 1);
     if (req.method === "GET" && (area === "" || area === "state")) { send(res, 200, sky.snapshot()); return true; }
     if (req.method === "GET") throw err(404, "not found");
-    if (authOn !== false && !req.headers["x-hivemind-token"]) throw err(403, "this needs the Royal-Swarm window");
+    if (authOn !== false && !windowToken(req)) throw err(403, "this needs the Royal-Swarm window");
     const wf = /^workflows\/([\w-]{1,60})$/.exec(area);
     if (req.method === "DELETE" && wf) { send(res, 200, sky.workflows.remove(wf[1])); return true; }
     if (req.method !== "POST" || !Object.hasOwn(POST, area)) throw err(404, "not found");

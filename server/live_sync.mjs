@@ -301,7 +301,7 @@ export class LiveSync {
    * sessions, and the session ids recorded on Queen replies). A log with one of these ids is Royal-Swarm's own run, never
    * a new chat to import. Cached for one pass.
    */
-  hivemindSessionIds() {
+  royalSwarmSessionIds() {
     if (this.sessionIdCache) return this.sessionIdCache;
     const ids = new Set();
     const st = this.store.state || {};
@@ -335,7 +335,7 @@ export class LiveSync {
         // First look at a folder: remember what is already there (no flood of old chats); only NEW activity imports.
         if (firstPass && !prev) { this.record(c.file, { ...base, threadId: null, baseline: true }); return {}; }
         // v1.2.15: Royal-Swarm's own Queen / worker / Direct session (its id is tracked on a thread or bee): never imported
-        if (this.hivemindSessionIds().has(String(idOf(c)).toLowerCase())) { this.record(c.file, { ...base, threadId: null, kind: "hivemind" }); return {}; }
+        if (this.royalSwarmSessionIds().has(String(idOf(c)).toLowerCase())) { this.record(c.file, { ...base, threadId: null, kind: "royalswarm" }); return {}; }
         let kind = "chat";
         try { kind = (await classifyChat({ ...c, mtime: st.mtimeMs, size: st.size }, { zstd: this.zstd, throwTransient: true })).kind; } catch (e) {
           if (isTransientFsError(e)) throw e; // v1.2.26 audit R3: a locked log is retried, not filed as unreadable
@@ -346,7 +346,7 @@ export class LiveSync {
         const chat = await loadChatFile(c, { zstd: this.zstd, attachmentsDir: this.attachmentsDir });
         if (!chat) { this.record(c.file, { ...base, threadId: null, kind: "empty" }); return {}; }
         // v1.2.15: nothing but Royal-Swarm-internal turns once those were dropped -> Royal-Swarm's own run
-        if (chat.hivemindInternal > 0 && !chat.messages.some((m) => m.role === "user")) { this.record(c.file, { ...base, threadId: null, kind: "hivemind" }); return {}; }
+        if (chat.royalSwarmInternal > 0 && !chat.messages.some((m) => m.role === "user")) { this.record(c.file, { ...base, threadId: null, kind: "royalswarm" }); return {}; }
         const { thread: t, created } = importChatIntoStore(this.store, chat, { save });
         this.record(c.file, { ...base, threadId: t.id });
         return created ? { imported: true, threadId: t.id } : {};

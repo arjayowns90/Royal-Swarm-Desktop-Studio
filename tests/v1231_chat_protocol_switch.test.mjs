@@ -231,7 +231,7 @@ describe("v1.2.31 (b) explicit user chat start switches and dispatches", { timeo
 
 describe("v1.2.31 (b) live server route: POST /api/messages", { timeout: 60_000 }, () => {
   let demo;
-  const call = (p, body) => fetch(demo.url + p, { method: "POST", headers: { "content-type": "application/json", "x-hivemind-token": demo.app.accessToken }, body: JSON.stringify(body) });
+  const call = (p, body) => fetch(demo.url + p, { method: "POST", headers: { "content-type": "application/json", "x-royalswarm-token": demo.app.accessToken }, body: JSON.stringify(body) });
   before(async () => { demo = await startDemo({ port: 0, names: { user: "Demo", projects: ["acme-web-app"] }, serverOptions: { requireAuth: true } }); });
   after(async () => { try { await demo?.close(); } catch { /* closed */ } await rmDirRetry(demo?.dataDir); });
 

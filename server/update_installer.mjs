@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { spawnHidden, psHiddenArgs } from "./subprocess.mjs";
 import { releaseVersion, safeAssetUrl, safeCompanionAssetUrl } from "./updater.mjs";
 import { RELEASE_PUBLIC_KEY_PEM, verifyReleaseSignature, hashFileSha256Sync } from "./update_signing.mjs";
+import { brandEnv, brandEnvNames } from "./brand_names.mjs"; // v1.1.9 (DAT-19)
 
 export const MIN_INSTALLER_BYTES = 100 * 1024;
 export const MAX_INSTALLER_BYTES = 1024 * 1024 * 1024;
@@ -91,7 +92,7 @@ export function buildHandoffScript({ installer, sha256 = "", apps = [], pids = [
     `$sha256 = ${psQuote(hash)}`,
     `$ready = ${psQuote(ready)}`,
     `$apps = @(${apps.filter(Boolean).map(psQuote).join(", ")})`,
-    "'PORT','HIVEMIND_PARENT_PID','HIVEMIND_EXEC_HELPER','HIVEMIND_APP_EXE' | ForEach-Object { Remove-Item -LiteralPath \"Env:$_\" }",
+    `${["PORT", ...["ACCESS_TOKEN", "SKY_KEY", "PARENT_PID", "EXEC_HELPER", "APP_EXE"].flatMap(brandEnvNames)].map(psQuote).join(",")}` + " | ForEach-Object { Remove-Item -LiteralPath \"Env:$_\" }",
     "Set-Content -LiteralPath $ready -Value 'ready'",
     `$deadline = (Get-Date).AddMilliseconds(${Math.round(waitMs)})`,
     `foreach ($id in @(${ids.join(", ")})) {`,
@@ -117,7 +118,8 @@ export function buildHandoffScript({ installer, sha256 = "", apps = [], pids = [
 /** Where the app is started again: the running app's own exe first, then the default per-user install folder. */
 export function relaunchCandidates(env = process.env) {
   const out = [];
-  if (env.HIVEMIND_APP_EXE && /\.exe$/i.test(env.HIVEMIND_APP_EXE)) out.push(env.HIVEMIND_APP_EXE);
+  const own = brandEnv(env, "APP_EXE");
+  if (own && /\.exe$/i.test(own)) out.push(own);
   if (env.LOCALAPPDATA) out.push(path.win32.join(env.LOCALAPPDATA, "Royal-Swarm Desktop Studio", "royal-swarm-desktop-studio.exe"));
   return [...new Set(out)];
 }
@@ -132,7 +134,7 @@ export function relaunchCandidates(env = process.env) {
 export function createUpdateInstaller({
   getStatus, emit = () => {}, requestExit = null, env = process.env, platform = process.platform, fetchImpl = null, spawnImpl = null,
   dataDir = null, tmpDir = null, publicKey = RELEASE_PUBLIC_KEY_PEM, requireSignature = true,
-  pids = [Number(env.HIVEMIND_PARENT_PID), process.pid], stallMs = DOWNLOAD_STALL_MS,
+  pids = [Number(brandEnv(env, "PARENT_PID")), process.pid], stallMs = DOWNLOAD_STALL_MS,
   readyTimeoutMs = HANDOFF_READY_MS, readyPollMs = 100, exitFallbackMs = 6000, now = Date.now,
 } = {}) {
   const underTest = Boolean(env.NODE_TEST_CONTEXT || process.env.NODE_TEST_CONTEXT);

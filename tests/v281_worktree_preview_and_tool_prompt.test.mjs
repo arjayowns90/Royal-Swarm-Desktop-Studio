@@ -57,12 +57,12 @@ describe("worktree containment (assertContainedReadableFile)", () => {
 
   test("links that leave worktrees/ are refused, also for files that do not exist", () => {
     const f = fixture(); const opts = { worktreesDir: f.worktreesDir };
-    put(path.join(f.dataDir, "hivemind.db"), "db");
+    put(path.join(f.dataDir, "RoyalSwarm.db"), "db");
     linkDir(f.dataDir, path.join(f.job, "to-data")); linkDir(path.join(f.root, "outside"), path.join(f.job, "to-outside"));
-    for (const rel of ["to-data/hivemind.db", "to-data/browser_vault.bin", "to-data/backups/b1/shot.png", "to-outside/private.txt", "to-outside/leak.png", "to-outside/missing.txt"]) {
+    for (const rel of ["to-data/RoyalSwarm.db", "to-data/browser_vault.bin", "to-data/backups/b1/shot.png", "to-outside/private.txt", "to-outside/leak.png", "to-outside/missing.txt"]) {
       assert.equal(statusOf(() => assertContainedReadableFile(path.join(f.job, rel), opts)), 403, rel);
     }
-    if (linkFile(path.join(f.dataDir, "hivemind.db"), path.join(f.job, "notes.txt"))) assert.equal(statusOf(() => assertContainedReadableFile(path.join(f.job, "notes.txt"), opts)), 403, "file symlink");
+    if (linkFile(path.join(f.dataDir, "RoyalSwarm.db"), path.join(f.job, "notes.txt"))) assert.equal(statusOf(() => assertContainedReadableFile(path.join(f.job, "notes.txt"), opts)), 403, "file symlink");
     // a link that stays inside worktrees/ but hides a secret folder behind a harmless name
     put(path.join(f.job, ".ssh", "known.txt"), "k"); linkDir(path.join(f.job, ".ssh"), path.join(f.job, "docs"));
     assert.equal(statusOf(() => assertContainedReadableFile(path.join(f.job, "docs", "known.txt"), opts)), 403, "secret behind a link");
@@ -78,8 +78,8 @@ describe("worktree containment (assertContainedReadableFile)", () => {
 
   test("hard links and folders are refused: a hard link has no target path to check", () => {
     const f = fixture(); const opts = { worktreesDir: f.worktreesDir };
-    put(path.join(f.dataDir, "hivemind.db"), "db");
-    for (const [src, name] of [[path.join(f.dataDir, "hivemind.db"), "notes.txt"], [path.join(f.root, "outside", "leak.png"), "leak.png"], [path.join(f.root, "outside", "leak.html"), "leak.html"]]) {
+    put(path.join(f.dataDir, "RoyalSwarm.db"), "db");
+    for (const [src, name] of [[path.join(f.dataDir, "RoyalSwarm.db"), "notes.txt"], [path.join(f.root, "outside", "leak.png"), "leak.png"], [path.join(f.root, "outside", "leak.html"), "leak.html"]]) {
       const link = path.join(f.job, name); fs.linkSync(src, link);
       assert.equal(statusOf(() => assertContainedReadableFile(link, opts)), 403, name);
     }
@@ -150,10 +150,10 @@ describe("worktree previews over HTTP", () => {
 
     // 403: everything else in the data folder, traversal, links out, secrets
     linkDir(f.dataDir, path.join(f.job, "up")); put(path.join(f.job, ".env"), "KEY=1");
-    const db = path.join(f.dataDir, "hivemind.db"); if (!fs.existsSync(db)) put(db, "db");
+    const db = path.join(f.dataDir, "RoyalSwarm.db"); if (!fs.existsSync(db)) put(db, "db");
     const wt = f.worktreesDir.replace(/\\/g, "/");
-    for (const p of [db, path.join(f.dataDir, "browser_vault.bin"), path.join(f.dataDir, "backups", "b1", "state.json"), path.join(f.dataDir, "worktrees-old", "x.txt"), `${wt}/../hivemind.db`, `${wt}/a1b2c3d4/job_1/../../../browser_vault.bin`,
-      `${pathToFileURL(f.worktreesDir).href}/%2e%2e/hivemind.db`, path.join(f.job, "up", "hivemind.db"), path.join(f.job, ".env"), path.join(f.job, ".git")]) assert.equal((await get("content", p)).status, 403, p);
+    for (const p of [db, path.join(f.dataDir, "browser_vault.bin"), path.join(f.dataDir, "backups", "b1", "state.json"), path.join(f.dataDir, "worktrees-old", "x.txt"), `${wt}/../RoyalSwarm.db`, `${wt}/a1b2c3d4/job_1/../../../browser_vault.bin`,
+      `${pathToFileURL(f.worktreesDir).href}/%2e%2e/RoyalSwarm.db`, path.join(f.job, "up", "RoyalSwarm.db"), path.join(f.job, ".env"), path.join(f.job, ".git")]) assert.equal((await get("content", p)).status, 403, p);
     for (const p of [path.join(f.dataDir, "backups", "b1", "shot.png"), path.join(f.job, "up", "backups", "b1", "shot.png")]) assert.equal((await get("preview", p)).status, 403, p);
   });
 });

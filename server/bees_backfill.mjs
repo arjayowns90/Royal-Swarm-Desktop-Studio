@@ -97,7 +97,7 @@ function readCopy({ file, st }, tally) {
 
 /**
  * Count every worker bee that ever finished, each once -> { totalUnique, currentlyListed, missingCount }.
- *   db              the open hivemind.db (null in JSON mode, which passes currentMessages instead)
+ *   db              the open RoyalSwarm.db (null in JSON mode, which passes currentMessages instead)
  *   currentWorkers  state.workers: what the panel can list. A bee that works right now counts nowhere.
  *   legacyBackupsDir / swarmStatePath   left out = the usual places, null = not read. Under the test runner the plugin's file
  *                   is read only when it is named.
@@ -115,7 +115,7 @@ export function computeLifetimeDroppedBees({
   const listed = new Set(tally.finished);
   const liveNow = new Set(current.filter((w) => isLive(w.status)).map((w) => w.id));
   tally.addMessages(currentMessages);
-  if (db) { const error = readDb(db, tally); if (error) skip("hivemind.db", error); }
+  if (db) { const error = readDb(db, tally); if (error) skip("RoyalSwarm.db", error); }
 
   const oldDir = legacyBackupsDir !== undefined ? legacyBackupsDir : dataDir ? path.join(path.dirname(path.resolve(dataDir)), "HivemindDesktop", ...LEGACY_BACKUPS_DIR.split("/")) : null;
   const plugin = swarmStatePath !== undefined ? swarmStatePath : env.NODE_TEST_CONTEXT ? null : env.CLI_SWARM_STATE || path.join(os.homedir(), ".gemini", "config", "cli_swarm_state.json");

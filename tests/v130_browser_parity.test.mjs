@@ -159,7 +159,7 @@ describe("Wave 3: server/browser_store.mjs & /api/browser-data/*", () => {
     const launched = [];
     const app = await startServer(quietServerOpts(root, { requireAuth: true, openLocal: async (cmd) => { launched.push(cmd); return { ok: true }; } }));
     t.after(() => app.close());
-    const auth = { "x-hivemind-token": app.accessToken, "content-type": "application/json" };
+    const auth = { "x-royalswarm-token": app.accessToken, "content-type": "application/json" };
 
     // Cross-origin blocked by Wave 1 Origin wall
     const evil = await fetch(`${app.url}/api/browser-data/history`, { headers: { ...auth, origin: "https://evil.example" } });

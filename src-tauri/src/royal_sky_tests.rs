@@ -249,7 +249,7 @@ fn a_stop_is_reported_again_when_the_server_is_busy() {
     assert!(try_again(REPORT_TRIES, Duration::from_millis(1), || post_stop(port, "tok", "esc")));
     let heads = server.join().unwrap();
     assert_eq!(heads.len(), 3);
-    assert!(heads[2].starts_with("POST /api/royal-sky/stop HTTP/1.1\r\n") && heads[2].contains("x-hivemind-token: tok\r\n") && heads[2].ends_with(r#"{"reason":"esc"}"#), "{}", heads[2]);
+    assert!(heads[2].starts_with("POST /api/royal-sky/stop HTTP/1.1\r\n") && heads[2].contains("x-royalswarm-token: tok\r\n") && heads[2].ends_with(r#"{"reason":"esc"}"#), "{}", heads[2]);
     let mut n = 0;
     assert!(!try_again(REPORT_TRIES, Duration::from_millis(1), || { n += 1; false }));
     assert_eq!(n, 3, "it gives up after three tries");

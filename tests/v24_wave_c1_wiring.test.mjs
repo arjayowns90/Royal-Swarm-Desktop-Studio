@@ -346,7 +346,7 @@ test("remote end to end: a desktop permission card becomes a bound ticket; a pai
     assert.equal(list.status, 200);
     assert.equal(list.json.approvals.length, 1);
     const t1 = list.json.approvals[0];
-    assert.equal(t1.command, "hivemind-permission");
+    assert.equal(t1.command, "royalswarm-permission");
     assert.ok(t1.args.includes(`card:${card.id}`));
     assert.equal(t1.cwd, "chat", "a label, never a local path");
     assert.match(t1.binding, /^[0-9a-f]{64}$/);
@@ -436,7 +436,7 @@ test("remote Web Push: opt-in, off by default, local P-256 VAPID keys, never lea
   assert.match(card, /Approve pending bee requests, check live status\/diffs, and stop bees from a paired phone on your LAN/);
   assert.match(card, /<input type="checkbox" data-v2o-push-toggle>/, "unchecked by default");
   assert.match(webPushHtml({ enabled: false, delivering: false, status: "Off" }, esc), /Off/);
-  const appr = remoteApprovalsHtml([{ id: "tk-1", command: "hivemind-permission", args: ["command", "npm test", "thread:t", "card:m"], cwd: "chat", expiresAt: Date.now() + 60000 }], esc);
+  const appr = remoteApprovalsHtml([{ id: "tk-1", command: "royalswarm-permission", args: ["command", "npm test", "thread:t", "card:m"], cwd: "chat", expiresAt: Date.now() + 60000 }], esc);
   assert.match(appr, /npm test/);
   assert.match(appr, /approve/i);
   assert.match(appr, /deny/i);

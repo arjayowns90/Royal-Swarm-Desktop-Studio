@@ -162,7 +162,7 @@ try {
   check(await evaluate("document.querySelector('.brand').textContent === 'Royal-Swarm'"), "logo text is exactly 'Royal-Swarm' (lowercase m)");
   expect401 = 1;
   check(await evaluate("fetch('/api/state').then((r) => r.status)") === 401, "page fetch WITHOUT the token header -> 401");
-  check(await evaluate("fetch('/api/state', { headers: { 'x-hivemind-token': sessionStorage.getItem('hmd_access_token') } }).then((r) => r.status)") === 200, "page fetch WITH X-Hivemind-Token -> 200");
+  check(await evaluate("fetch('/api/state', { headers: { 'x-royalswarm-token': sessionStorage.getItem('hmd_access_token') } }).then((r) => r.status)") === 200, "page fetch WITH X-RoyalSwarm-Token -> 200");
   await waitFor("!document.querySelector('#diffBadge').hidden && Number(document.querySelector('#diffBadge').textContent) > 0", 15000);
   // hover the Diffs tab so its label expands next to the badge, then measure: badge must never overlap the label
   const tabBox = await evaluate("(() => { const r = document.querySelector('.tab[data-tab=diffs]').getBoundingClientRect(); return { x: r.left + 12, y: r.top + r.height / 2 }; })()");

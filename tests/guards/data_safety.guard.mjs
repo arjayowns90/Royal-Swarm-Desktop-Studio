@@ -19,12 +19,12 @@ const NO_PERSONAL_ROOTS = ["server", "web", "src-tauri/src", "scripts"];
 /** DAT-12: server lines that may name a backup file without backupFile(): constants, patterns, and copies kept beside a file outside the data folder's top level. */
 const BACKUP_NAME_ALLOWED = [
   ["db_store.mjs", /^export const PRE_V2_BACKUP_NAME = /],
-  ["db_migrate.mjs", /^export const DB_QUARANTINE_RE = |findBackupFile\(dataDir, PRE_V2_BACKUP_NAME\)|^import |there is no|is not usable/],
+  ["db_migrate.mjs", /^export const DB_QUARANTINE_RE = |findBackupFile\(dataDir, PRE_V2_BACKUP_NAME\)|^import |there is no|is not usable|^const copies = \[findBackupFile\(dataDir, LAST_GOOD_DB_NAME\), findBackupFile\(dataDir, LEGACY_LAST_GOOD_DB_NAME\)\]\.filter\(Boolean\)$/],
   ["state_store.mjs", /^export const LAST_GOOD_SUFFIX = |findBackupFile\(|fs\.copyFileSync\(plannedPath, `\$\{plannedPath\}\.bak`\)/], // planned.md lives in the project folder
-  ["storage_hygiene.mjs", /^export const (?:LAST_GOOD_DB_NAME|DB_POOL_GRAMMAR|STATE_POOL_GRAMMAR) = |^DB_FILENAME, |unmatched\.push/],
+  ["storage_hygiene.mjs", /^export const (?:(?:LEGACY_)?LAST_GOOD_DB_NAME|DB_POOL_GRAMMAR|STATE_POOL_GRAMMAR) = |^(?:LEGACY_)?DB_FILENAME, |unmatched\.push/],
   ["extensions.mjs", /n\.endsWith\("\.bak"\)|^const b = `\$\{file\}\.\$\{stamp\(now\)\}\.bak`;/], // another CLI's own config
   ["plugins.mjs", /\.exec\(ent\.name\)|^const backup = `\$\{installDir\}\.bak-/], // swap folder inside plugins-v2/
-  ["legacy_import.mjs", /^import \{ LAST_GOOD_DB_NAME \}|^const good = findBackupFile\(legacyDir, LAST_GOOD_DB_NAME\);/], // read from the older app's folder
+  ["legacy_import.mjs", /^import \{ LEGACY_LAST_GOOD_DB_NAME \}|^const good = findBackupFile\(legacyDir, LEGACY_LAST_GOOD_DB_NAME\);/], // read from the older app's folder
   ["studio.mjs", /^const bak = `\$\{file\}\.bak`;/], // a project file
 ];
 
@@ -347,12 +347,13 @@ export async function run(ctx) {
   const bodyOf = (text, sig) => { const i = text.indexOf(sig); if (i < 0) return ""; const b = text.indexOf(") {\n", i); return b < 0 ? "" : blockAfter(text, b + 2); };
   const shFn = (sig) => bodyOf(sh, sig);
   if (!sh) hyg.push("server/storage_hygiene.mjs: the storage hygiene coordinator is missing");
-  if (!sh.includes("export const DB_POOL_GRAMMAR = Object.freeze([/^hivemind\\.db\\.[\\w.-]+\\.bak$/, /^hivemind\\.db\\.bak-[\\w.-]+$/]);")) hyg.push("server/storage_hygiene.mjs: DB_POOL_GRAMMAR must be exactly the two anchored hivemind.db backup grammars");
+  if (!sh.includes("export const DB_POOL_GRAMMAR = Object.freeze([/^(?:RoyalSwarm|hivemind)\\.db\\.[\\w.-]+\\.bak$/, /^(?:RoyalSwarm|hivemind)\\.db\\.bak-[\\w.-]+$/]);")) hyg.push("server/storage_hygiene.mjs: DB_POOL_GRAMMAR must be exactly the two anchored database backup grammars (new and old name)");
   if (!sh.includes("export const STATE_POOL_GRAMMAR = Object.freeze([/^state\\.backup\\.[\\w.-]+\\.json$/, /^state\\.json\\.bak[\\w.-]*$/]);")) hyg.push("server/storage_hygiene.mjs: STATE_POOL_GRAMMAR must be exactly the two anchored state backup grammars");
   const denyExact = (/export const BACKUP_DENY_EXACT = Object\.freeze\(\[([\s\S]*?)\]\);/.exec(sh) || [])[1] || "";
-  for (const d of ["DB_FILENAME,", "`${DB_FILENAME}-wal`", "`${DB_FILENAME}-shm`", "LAST_GOOD_DB_NAME", "\"state.json\"", "\"v2_migrated.marker\""]) if (!denyExact.includes(d)) hyg.push(`server/storage_hygiene.mjs: BACKUP_DENY_EXACT must protect ${d.replace(/[,"`]/g, "")}`);
+  const denied = new Set(denyExact.split(",").map((x) => x.trim())); // whole entries: LEGACY_DB_FILENAME must never stand in for DB_FILENAME
+  for (const d of ["DB_FILENAME", "LEGACY_DB_FILENAME"].flatMap((n) => [n, `\`\${${n}}-wal\``, `\`\${${n}}-shm\``, `\`\${${n}}-journal\``]).concat("LAST_GOOD_DB_NAME", "LEGACY_LAST_GOOD_DB_NAME", '"state.json"', '"v2_migrated.marker"')) if (!denied.has(d)) hyg.push(`server/storage_hygiene.mjs: BACKUP_DENY_EXACT must protect ${d.replace(/["`]/g, "")}`);
   const denyPat = (/export const BACKUP_DENY_PATTERNS = Object\.freeze\(\[([^\n]*)\]\);/.exec(sh) || [])[1] || "";
-  for (const d of ["pre-v2-backup", "\\.corrupt", "\\.repair", "restore-staged", "\\.hmdbackup"]) if (!denyPat.includes(d)) hyg.push(`server/storage_hygiene.mjs: BACKUP_DENY_PATTERNS must protect ${d.replace(/\\/g, "")}`);
+  for (const d of ["pre-v2-backup", "\\.corrupt", "\\.repair", "\\.superseded", "restore-staged", "\\.hmdbackup"]) if (!denyPat.includes(d)) hyg.push(`server/storage_hygiene.mjs: BACKUP_DENY_PATTERNS must protect ${d.replace(/\\/g, "")}`);
   if (!/if \(isDeniedBackupName\(n\)\) return null;\s*if \(DB_POOL_GRAMMAR\.some/.test(shFn("export function classifyBackupName("))) hyg.push("server/storage_hygiene.mjs: classifyBackupName() must run the deny-list BEFORE any grammar");
   const ab = shFn("export async function analyzeBackups(");
   if (!/\/\/ 1\) deny-list FIRST[^\n]*\n\s*if \(isDeniedBackupName\(name\)\)/.test(ab) || ab.indexOf("isDeniedBackupName(name)") > ab.indexOf("const pool = classifyBackupName(name)") || /recursive:\s*true/.test(ab) || !/st\.isSymbolicLink\(\)/.test(ab) || !/realInside\(path\.join\(dataDir, name\), dataDir\)/.test(ab)) hyg.push("server/storage_hygiene.mjs: analyzeBackups() must deny-list first, stay non-recursive, skip symlinks and keep realpath inside <dataDir>");
@@ -395,9 +396,9 @@ export async function run(ctx) {
   const ix = stripJsComments(idx);
   if (!dl) lay.push(`${DL}: the data folder layout is missing`);
   const rootFiles = (/export const ROOT_FILES = Object\.freeze\(\[([\s\S]*?)\]\);/.exec(dl) || [])[1] || "";
-  for (const n of ["hivemind.db", "hivemind.db-wal", "hivemind.db-shm", "state.json", "v2_migrated.marker", "rules.md", "pc_specs.md", "claude_rate_limits.json", "fable_rate_limits.json", "shell-settings.json", "window_state.json"]) if (!rootFiles.includes(`"${n}"`)) lay.push(`${DL}: ROOT_FILES must keep ${n} where it is`);
+  for (const n of ["RoyalSwarm.db", "RoyalSwarm.db-wal", "RoyalSwarm.db-shm", "RoyalSwarm.db-journal", "hivemind.db", "hivemind.db-wal", "hivemind.db-shm", "hivemind.db-journal", "state.json", "v2_migrated.marker", "rules.md", "pc_specs.md", "claude_rate_limits.json", "fable_rate_limits.json", "shell-settings.json", "window_state.json"]) if (!rootFiles.includes(`"${n}"`)) lay.push(`${DL}: ROOT_FILES must keep ${n} where it is`);
   const mig = bodyOf(dl, "export function migrateDataLayout(");
-  if (!/for \(const n of names\) \{\s*if \(ROOT_FILES\.includes\(n\.toLowerCase\(\)\)\) continue;/.test(mig) || !/fs\.lstatSync\(path\.join\(dataDir, n\)\); if \(st\.isFile\(\)\)/.test(mig)) lay.push(`${DL}: migrateDataLayout() must skip ROOT_FILES first and only look at regular files`);
+  if (!/for \(const n of names\) \{\s*if \(ROOT_FILES_LOWER\.includes\(n\.toLowerCase\(\)\)\) continue;/.test(mig) || !/const ROOT_FILES_LOWER = Object\.freeze\(ROOT_FILES\.map\(\(n\) => n\.toLowerCase\(\)\)\);/.test(dl) || !/fs\.lstatSync\(path\.join\(dataDir, n\)\); if \(st\.isFile\(\)\)/.test(mig)) lay.push(`${DL}: migrateDataLayout() must skip ROOT_FILES first and only look at regular files`);
   const all = bodyOf(dl, "function moveAll("); const place = bodyOf(dl, "function placeExclusive(");
   if ((dl.match(/unlinkSync\(|rmSync\(|\brm\(|unlink\(/g) || []).length !== 3 || (all.match(/unlinkSync\(/g) || []).length !== 2 || !/if \(!OWNED_TMP_RE\.test\(n\)\) continue;[\s\S]*< STALE_TMP_AGE_MS\) continue;\s*fs\.unlinkSync\(p\);/.test(mig) || !/export const STALE_TMP_AGE_MS = 60 \* 60 \* 1000;/.test(dl)) lay.push(`${DL}: the only delete is a stale write leftover of the app's own files, older than 1 hour`);
   if (!/fs\.linkSync\(from, to\); return; \} catch \(e\) \{ if \(e\?\.code === "EEXIST"\) throw e; \}/.test(place) || !/COPYFILE_EXCL/.test(place) || (dl.match(/\b(?:linkSync|copyFileSync|cpSync|writeFileSync)\(/g) || []).length !== 2) lay.push(`${DL}: every move goes through placeExclusive(), where the system itself refuses an existing target`);
@@ -409,7 +410,7 @@ export async function run(ctx) {
   const migAt = ix.indexOf("migrateDataLayout(dataDir");
   if (migAt < 0 || migAt > ix.indexOf("await applyStagedRestore(dataDir)") || migAt > ix.indexOf("new StateStore({")) lay.push("server/index.mjs: migrateDataLayout(dataDir) must run at startup before the staged restore and the state store open anything");
   const dm = stripJsComments(ctx.text("server/db_migrate.mjs") || "");
-  if (!/const quarantinedDbs = \(dataDir\) => listBackupNames\(dataDir, DB_QUARANTINE_RE\);/.test(dm) || !/findBackupFile\(dataDir, LAST_GOOD_DB_NAME\)/.test(dm)) lay.push("server/db_migrate.mjs: a quarantined database and the last-good copy must be looked up in every backup place");
+  if (!/const quarantinedDbs = \(dataDir\) => listBackupNames\(dataDir, DB_QUARANTINE_RE\);/.test(dm) || !/findBackupFile\(dataDir, LAST_GOOD_DB_NAME\)/.test(dm) || !/findBackupFile\(dataDir, LEGACY_LAST_GOOD_DB_NAME\)/.test(dm)) lay.push("server/db_migrate.mjs: a quarantined database and the last-good copy must be looked up in every backup place");
   for (const { rel, text } of ctx.list({ under: "server", ext: [".mjs"] })) {
     if (rel === DL) continue;
     const allowed = (BACKUP_NAME_ALLOWED.find(([f]) => rel === `server/${f}`) || [])[1];
@@ -425,7 +426,7 @@ export async function run(ctx) {
   const li = []; const LI = "server/legacy_import.mjs"; const legacySrc = stripJsComments(ctx.text(LI) || "");
   if (!/export const SKIPPED_FOLDERS = Object\.freeze\(\["worktrees", /.test(legacySrc)) li.push(`${LI}: worktrees/ must never be copied`);
   if (/(?:rename|unlink|rm|rmdir|writeFile|appendFile|truncate|utimes|mkdir|cp|open)(?:Sync)?\([^;\n]*(?:legacyDir|source|f\.from|\bfrom\b|good)\b/.test(legacySrc) || /new DatabaseSync\((?!file\))/.test(legacySrc) || /settleDatabase\((?!file\)|target\))/.test(legacySrc)) li.push(`${LI}: the older folder may only be read or copied from`);
-  if (!/has\(IMPORT_MARKER\) \|\| has\(DB_FILENAME\)\) return false;/.test(legacySrc) || !/if \(!dataDir \|\| !importDue\(dataDir, legacyDir\)\) return \(dataDir && \(await retryPending\(\{ dataDir, legacyDir, say \}\)\)\) \|\| \{ status: "not_due" \};/.test(legacySrc) || !/files\.filter\(\(x\) => waits\(x\.rel\)\)/.test(legacySrc)) li.push(`${LI}: a marker or a database in the new folder must end it before anything is copied, except the files marker.pending names`);
+  if (!/has\(IMPORT_MARKER\) \|\| has\(DB_FILENAME\) \|\| has\(LEGACY_DB_FILENAME\)\) return false;/.test(legacySrc) || !/if \(!dataDir \|\| !importDue\(dataDir, legacyDir\)\) return \(dataDir && \(await retryPending\(\{ dataDir, legacyDir, say \}\)\)\) \|\| \{ status: "not_due" \};/.test(legacySrc) || !/files\.filter\(\(x\) => waits\(x\.rel\)\)/.test(legacySrc)) li.push(`${LI}: a marker or a database in the new folder must end it before anything is copied, except the files marker.pending names`);
   if (!/if \(fs\.existsSync\(to\)\) return \{ how: \(await sameFile\(from, st, to\)\) \? "same" : "differs", \.\.\.seen \};/.test(legacySrc) || !/here\.size !== st\.size\) return false;/.test(legacySrc) || !/copyFile\(from, part\);[\s\S]*rename\(part, to\);/.test(legacySrc)) li.push(`${LI}: every file must be complete before it gets its name, and an existing one stays`);
   if (legacySrc.indexOf("PRAGMA quick_check") < 0 || legacySrc.indexOf("await stageDatabase(legacyDir, stage)") < legacySrc.indexOf("Promise.allSettled(") || legacySrc.indexOf("fs.renameSync(db.file") < legacySrc.indexOf("await stageDatabase(legacyDir, stage)")) li.push(`${LI}: the checked database must come last`);
   const liAt = ix.indexOf("await importLegacyData({ dataDir, legacyDir: legacyDataDir");

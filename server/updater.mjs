@@ -4,6 +4,7 @@
 // This module never downloads or runs anything: it only reports the newer version and its official Windows setup asset.
 // v1.2.34: the user's click on "Update to vX.Y.Z" hands that asset to update_installer.mjs.
 // Disabled under `node --test` (unless a fetch is injected) and whenever the user disables automatic updates.
+import { brandEnv } from "./brand_names.mjs"; // v1.1.9 (DAT-19)
 
 export const UPDATE_CACHE_MS = 5 * 60 * 1000;
 export const UPDATE_TIMEOUT_MS = 4000;
@@ -184,10 +185,10 @@ export function createUpdateChecker({ currentVersion, getSettings = () => DEFAUL
     let s = DEFAULT_UPDATE_SETTINGS;
     try { s = { ...DEFAULT_UPDATE_SETTINGS, ...(getSettings() || {}) }; } catch { /* defaults */ }
     const repo = parseRepo(repoOption) || (allowCustomRepo ? parseRepo(s.repo) : null) || DEFAULT_REPO;
-    const off = env.HIVEMIND_NO_UPDATE_CHECK === "1";
+    const off = brandEnv(env, "NO_UPDATE_CHECK") === "1";
     const on = Boolean(s.check) || (manualRepo !== null && manualRepo === repo);
     const enabled = on && !off && !underTest && typeof doFetch === "function";
-    const reason = underTest ? "disabled under tests" : off ? "disabled by HIVEMIND_NO_UPDATE_CHECK" : !on ? "automatic updates are disabled (Settings › Profile & Updates)" : !repo ? "update source unavailable" : null;
+    const reason = underTest ? "disabled under tests" : off ? "disabled by ROYALSWARM_NO_UPDATE_CHECK" : !on ? "automatic updates are disabled (Settings › Profile & Updates)" : !repo ? "update source unavailable" : null;
     return { enabled: enabled && Boolean(repo), configured: Boolean(repo), repo: repo || null, current: String(currentVersion || ""), reason };
   };
   const status = () => {

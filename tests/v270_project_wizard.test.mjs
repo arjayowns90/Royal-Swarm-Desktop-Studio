@@ -190,7 +190,7 @@ async function makeDemo({ seat = null, ...serverOptions } = {}) {
   const stops = new Map(); const stopRun = async (id) => { stops.get(id)?.(); return { ok: true }; };
   const demo = await startDemo({ port: 0, names: { user: "Demo", projects: ["acme-web-app", "billing-service"] }, serverOptions: { requireAuth: true, capabilityEnv: {}, runners: { ...runners, startRun, stopRun }, ...serverOptions } });
   const token = demo.app.accessToken; demo.app.orchestrator.launchStaggerMs = 0; demo.app.store.setPriority({ id: "gemini", prio: "normal" });
-  const call = async (p, body, { auth = true, signal } = {}) => { const r = await fetch(`${demo.url}${p}`, { method: body === undefined ? "GET" : "POST", signal, headers: { ...(auth ? { "x-hivemind-token": token } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); return { status: r.status, body: await r.json().catch(() => null) }; };
+  const call = async (p, body, { auth = true, signal } = {}) => { const r = await fetch(`${demo.url}${p}`, { method: body === undefined ? "GET" : "POST", signal, headers: { ...(auth ? { "x-royalswarm-token": token } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }); return { status: r.status, body: await r.json().catch(() => null) }; };
   const att = path.join(demo.dataDir, "attachments"); fs.mkdirSync(att, { recursive: true });
   return { demo, token, call, calls, hooks, att, store: demo.app.store, stages: () => fs.readdirSync(att).filter((f) => f.startsWith("wiz_stage_")), close: async () => { await demo.close(); await rmDirRetry(path.dirname(demo.dataDir)); } };
 }

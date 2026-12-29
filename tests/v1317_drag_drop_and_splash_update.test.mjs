@@ -78,7 +78,7 @@ test("v1.3.17 /api/updates/boot-status returns Content-Length (never chunked) so
   try {
     const raw = await new Promise((resolve, reject) => {
       const sock = net.createConnection({ host: "127.0.0.1", port: srv.port }, () => {
-        sock.write(`GET /api/updates/boot-status HTTP/1.1\r\nHost: 127.0.0.1:${srv.port}\r\nx-hivemind-token: tok123\r\nConnection: close\r\n\r\n`);
+        sock.write(`GET /api/updates/boot-status HTTP/1.1\r\nHost: 127.0.0.1:${srv.port}\r\nx-royalswarm-token: tok123\r\nConnection: close\r\n\r\n`);
       });
       let data = "";
       sock.setEncoding("utf8");

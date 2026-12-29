@@ -92,7 +92,7 @@ export function permissionBadgeHtml(permId, { esc = defaultEsc } = {}) {
 
 // ---- v2.4 Wave C2: the live plugin host (web/v2_options_panel.js "Open" on an ENABLED plugin).
 // The frame document comes from GET /api/plugins/frame (per-plugin HMAC token, CSP `default-src 'none'; sandbox
-// allow-scripts`), so the plugin runs in an opaque origin: no HIVEMIND_ACCESS_TOKEN, no vault, no parent DOM, no network.
+// allow-scripts`), so the plugin runs in an opaque origin: no ROYALSWARM_ACCESS_TOKEN, no vault, no parent DOM, no network.
 // It may only call the host methods below, and only those its APPROVED permissions cover.
 
 /** Host method -> the permission it needs. Anything else is refused by createPluginMessageBridge(). */

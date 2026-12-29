@@ -216,7 +216,7 @@ GPU-00 is a checklist to answer **before** writing code. If the answer is "a sec
 
 ## 7. Where data lives
 
-Everything is stored on this PC under `%APPDATA%\RoyalSwarmDesktop`. The main database is `hivemind.db` (SQLite); proof
+Everything is stored on this PC under `%APPDATA%\RoyalSwarmDesktop`. The main database is `RoyalSwarm.db` (SQLite); proof
 pictures, attachments and Browser data have their own files and folders there. A new persistent store must be registered for
 backup (DAT-03). A normal save writes only what changed (DAT-06).
 

@@ -82,18 +82,18 @@ describe("1. Windows 10 zero-flash subprocess helpers", () => {
     assert.equal(resolveDirectCommand(bat, [], { platform: "linux" }).viaCmd, false, "batch handling is Windows-only");
   });
 
-  test("execHidden / spawnHidden force windowsHide, resolve shims and strip HIVEMIND_ACCESS_TOKEN", () => {
+  test("execHidden / spawnHidden force windowsHide, resolve shims and strip ROYALSWARM_ACCESS_TOKEN", () => {
     const d = tmp("exechidden");
     const js = write(path.join(d, "node_modules", "fake-cli", "cli.js"), "");
     const shim = write(path.join(d, "fake.cmd"), NPM_SHIM);
     const calls = [];
-    const env = { PATH: "x", HIVEMIND_ACCESS_TOKEN: "leak", hivemind_access_token: "leak2" };
+    const env = { PATH: "x", ROYALSWARM_ACCESS_TOKEN: "leak", hivemind_access_token: "leak2" };
     execHidden(shim, ["--version"], { env, windowsHide: false, resolveOptions: { platform: "win32" }, execFileImpl: (f, a, o, cb) => { calls.push({ f, a, o }); cb?.(null, "1.0.0", ""); } }, () => {});
     spawnHidden(shim, ["-p"], { env, resolveOptions: { platform: "win32" }, spawnImpl: (f, a, o) => { calls.push({ f, a, o }); return {}; } });
     for (const c of calls) {
       assert.equal(c.f, process.execPath); assert.equal(c.a[0], js);
       assert.equal(c.o.windowsHide, true, "windowsHide always forced");
-      assert.ok(!Object.keys(c.o.env).some((k) => k.toUpperCase() === "HIVEMIND_ACCESS_TOKEN"));
+      assert.ok(!Object.keys(c.o.env).some((k) => k.toUpperCase() === "ROYALSWARM_ACCESS_TOKEN"));
       assert.ok(!("resolveOptions" in c.o) && !("execFileImpl" in c.o) && !("spawnImpl" in c.o));
     }
     assert.deepEqual(Object.keys(stripAccessToken(env)), ["PATH"]);
@@ -397,7 +397,7 @@ describe("2c. HMD UI plugins & themes", () => {
   test("HTTP: local install, token-protected CSS serve (text/css, <= 512 KB), traversal blocked, toggle, uninstall; GitHub install", async () => {
     const { home, data } = makeHome();
     const app = await boot({ home, data, requireAuth: true, pluginGitClone: async (url, dir) => { fs.cpSync(makePlugin("gh-theme"), dir, { recursive: true }); return { ok: true }; } });
-    const H = { "x-hivemind-token": app.accessToken };
+    const H = { "x-royalswarm-token": app.accessToken };
     try {
       assert.equal((await post(app, "/api/extensions/plugins/install", { source: "local", path: makePlugin() })).status, 401, "token required");
       let r = await post(app, "/api/extensions/plugins/install", { source: "local", path: makePlugin() }, H);
@@ -433,7 +433,7 @@ describe("2c. HMD UI plugins & themes", () => {
       assert.equal(r.status, 200); assert.ok(!fs.existsSync(dir));
       assert.equal((await fetch(`${app.url}/api/extensions/plugins/neon-theme`, { method: "DELETE", headers: H })).status, 404);
       assert.equal((await fetch(`${app.url}/api/extensions/plugins/..%2F..`, { method: "DELETE", headers: H })).status, 400);
-      assert.ok(fs.existsSync(path.join(data, "hivemind.db")) || fs.existsSync(path.join(data, "state.json")), "nothing outside plugins/ was touched");
+      assert.ok(fs.existsSync(path.join(data, "RoyalSwarm.db")) || fs.existsSync(path.join(data, "state.json")), "nothing outside plugins/ was touched");
       assert.equal((await fetch(`${app.url}/api/extensions/plugins/neon-theme/style.css`, { headers: H })).status, 404);
     } finally { await app.close(); }
   });
@@ -584,7 +584,7 @@ describe("3. 1-click CLI chat import", () => {
     const home = tmp("chome2"); makeChats(home);
     const data = tmp("cdata");
     const app = await boot({ home, data, requireAuth: true });
-    const H = { "x-hivemind-token": app.accessToken };
+    const H = { "x-royalswarm-token": app.accessToken };
     try {
       assert.equal((await fetch(`${app.url}/api/import/chats`)).status, 401);
       let list = (await (await fetch(`${app.url}/api/import/chats`, { headers: H })).json()).chats;
@@ -645,7 +645,7 @@ describe("Extensions UI + GET /api/extensions", () => {
   test("GET /api/extensions returns skills, rules, mcpServers, plugins, bridges with NO secret values; toggle + MCP endpoints", async () => {
     const { home, data, project } = makeHome();
     const app = await boot({ home, data, requireAuth: true });
-    const H = { "x-hivemind-token": app.accessToken };
+    const H = { "x-royalswarm-token": app.accessToken };
     try {
       assert.equal((await fetch(`${app.url}/api/extensions`)).status, 401);
       app.store.addProject({ name: "p", path: project });

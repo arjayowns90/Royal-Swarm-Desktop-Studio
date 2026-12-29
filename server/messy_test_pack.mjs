@@ -8,6 +8,7 @@ import path from "node:path";
 import { git } from "./checkpoints.mjs";
 import { cacheFile } from "./data_layout.mjs";
 import { StateStore } from "./state_store.mjs";
+import { bothBrandEnv } from "./brand_names.mjs"; // v1.1.9 (DAT-19)
 import { saveUsageCache, USAGE_CACHE_FILE } from "./telemetry.mjs";
 
 export const MESSY_SCENARIOS = Object.freeze([
@@ -21,7 +22,9 @@ export const MESSY_SCENARIOS = Object.freeze([
 const PREFIX = "hmd-messy-";
 /** The pack's own clock: the same input always gives the same content. */
 export const MESSY_NOW = Date.UTC(2026, 0, 15, 12, 0, 0);
-const MARKER = ".hivemind-messy-pack";
+const MARKER = ".royalswarm-messy-pack";
+/** A pack made before v1.1.9 has this one. */
+const LEGACY_MARKER = ".hivemind-messy-pack";
 const DAY = 86_400_000;
 
 const inside = (root, p) => { const r = path.relative(root, p); return Boolean(r) && !r.startsWith("..") && !path.isAbsolute(r); };
@@ -44,7 +47,7 @@ export async function createMessyPack({ parent = os.tmpdir(), now = MESSY_NOW } 
   const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); return file; };
   const cleanup = () => {
     if (!fs.existsSync(dir)) return;
-    if (!path.basename(dir).startsWith(PREFIX) || !fs.existsSync(at(MARKER))) throw new Error("This is not a messy test pack, so it is not deleted.");
+    if (!path.basename(dir).startsWith(PREFIX) || ![MARKER, LEGACY_MARKER].some((m) => fs.existsSync(at(m)))) throw new Error("This is not a messy test pack, so it is not deleted.");
     assertTempFolder(dir);
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   };
@@ -56,7 +59,7 @@ export async function createMessyPack({ parent = os.tmpdir(), now = MESSY_NOW } 
     // a test copy that gets this has no way back to the real profile
     const env = {
       ROYALSWARM_DATA_DIR: dataDir, HIVEMIND_DESKTOP_DATA_DIR: dataDir, CLI_SWARM_STATE: at("board.json"), HOME: home, USERPROFILE: home, APPDATA: at("home", "AppData", "Roaming"), LOCALAPPDATA: at("home", "AppData", "Local"),
-      XDG_CONFIG_HOME: at("home", ".config"), TEMP: at("temp"), TMP: at("temp"), TMPDIR: at("temp"), HIVEMIND_ACCESS_TOKEN: undefined,
+      XDG_CONFIG_HOME: at("home", ".config"), TEMP: at("temp"), TMP: at("temp"), TMPDIR: at("temp"), ...bothBrandEnv({ ACCESS_TOKEN: undefined }),
     };
 
     // 1. usage numbers from nine days ago whose windows have long ended

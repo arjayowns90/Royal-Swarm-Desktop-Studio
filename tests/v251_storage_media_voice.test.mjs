@@ -111,7 +111,7 @@ describe("#3 file streaming", () => {
     t.after(() => a.close());
     a.store.setActiveProject(a.store.addProject({ name: "p", path: proj }).id);
     a.store.updateSettings({ bgSlideshow: { folder: slides } });
-    const headers = a.accessToken ? { "x-hivemind-token": a.accessToken } : {};
+    const headers = a.accessToken ? { "x-royalswarm-token": a.accessToken } : {};
     const get = (p, h = {}, method = "GET") => fetch(a.url + p, { method, headers: { ...headers, ...h } });
     return { a, d, proj, slides, get };
   }
@@ -236,7 +236,7 @@ describe("#4 corrupt database auto-restore", () => {
     const before = fs.readFileSync(dbPath);
     const goodBytes = fs.readFileSync(path.join(d, "backups", LAST_GOOD_DB_NAME));
     const r = restoreFromLastGood(d, cause, { now: () => 1234 });
-    assert.equal(r.quarantinedDb, "backups/hivemind.db.corrupt.1234.bak");
+    assert.equal(r.quarantinedDb, "backups/RoyalSwarm.db.corrupt.1234.bak");
     assert.ok(fs.readFileSync(path.join(d, r.quarantinedDb)).equals(before), "the damaged file is kept byte for byte");
     assert.equal(fs.readFileSync(path.join(d, `${r.quarantinedDb}-wal`), "utf8"), "stale wal");
     assert.equal(fs.readFileSync(path.join(d, `${r.quarantinedDb}-shm`), "utf8"), "stale shm");
@@ -260,7 +260,7 @@ describe("#4 corrupt database auto-restore", () => {
       assert.equal(quarantined(d).length, 1);
     } finally { s.close(); }
 
-    const old = path.join(d, "hivemind.db.old.bak");
+    const old = path.join(d, "RoyalSwarm.db.old.bak");
     fs.writeFileSync(old, "junk"); fs.utimesSync(old, 1, 1);
     const t0 = Date.now() + 60 * 86400_000; // far enough ahead that the junk copy is prunable whatever its birth time
     s = open(d);
@@ -276,7 +276,7 @@ describe("#4 corrupt database auto-restore", () => {
       assert.ok((await h.summary()).recovery);
       assert.equal(h.setConfig({ acknowledgeRecovery: true }).recovery, null);
       assert.equal(pendingRecovery(d), null);
-      assert.deepEqual((await pruneBackups(d, { now: t0 })).pruned, ["hivemind.db.old.bak"]);
+      assert.deepEqual((await pruneBackups(d, { now: t0 })).pruned, ["RoyalSwarm.db.old.bak"]);
     } finally { s.close(); }
     s = open(d);
     try { assert.equal(s.recovery.restoredFromLastGood, undefined); assert.equal(s.bootProvenance.gcAllowed, true); } finally { s.close(); }
@@ -361,7 +361,7 @@ describe("#4 corrupt database auto-restore", () => {
     try { assert.equal(s.recovery.restoredFromLastGood, true, "the next start succeeds"); } finally { s.close(); }
   });
 
-  test("SQLite cleanup backups snapshot hivemind.db, not the stale state.json", () => {
+  test("SQLite cleanup backups snapshot RoyalSwarm.db, not the stale state.json", () => {
     const d = tmp("repair");
     fs.writeFileSync(path.join(d, "state.json"), JSON.stringify({ threads: [], settings: {} }));
     open(d).close();
@@ -374,8 +374,8 @@ describe("#4 corrupt database auto-restore", () => {
     const s = open(d);
     try {
       assert.ok(s.recovery.repaired >= 1);
-      assert.equal(path.basename(s.repairBackupPath), "hivemind.db.repair.bak");
-      assert.equal(path.basename(s.importBackupPath), "hivemind.db.import-v2.bak");
+      assert.equal(path.basename(s.repairBackupPath), "RoyalSwarm.db.repair.bak");
+      assert.equal(path.basename(s.importBackupPath), "RoyalSwarm.db.import-v2.bak");
       for (const p of [s.repairBackupPath, s.importBackupPath]) {
         const b = openDatabase(p, { readOnly: true }).db;
         try { assert.equal(canonicalJson(readFullState(b)), canonicalJson(st), "the untouched pre-cleanup data"); } finally { b.close(); }
@@ -466,7 +466,7 @@ describe("#6 backup export defaults", () => {
     const d = tmp("route");
     const a = await startServer({ dataDir: d, swarmStatePath: path.join(d, "swarm.json"), homeDir: tmp("home"), port: 0, updatePollMs: 0, storageHygiene: false });
     t.after(() => a.close());
-    const headers = { "content-type": "application/json", ...(a.accessToken ? { "x-hivemind-token": a.accessToken } : {}) };
+    const headers = { "content-type": "application/json", ...(a.accessToken ? { "x-royalswarm-token": a.accessToken } : {}) };
     const dir = tmp("x"); let n = 0;
     const run = async (extra) => {
       const outPath = path.join(dir, `${++n}.hmdbackup`);

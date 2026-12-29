@@ -318,10 +318,10 @@ describe("v1.2.4 maybe_exec_hidden: Job Object + zero-flash env", () => {
 
   test("execHidden passes the zero-flash env, windowsHide and no access token to every child", () => {
     let seen = null;
-    execHidden("agy.exe", ["usage", "--json"], { env: { PATH: "p", HIVEMIND_ACCESS_TOKEN: "t" }, execFileImpl: (f, a, o) => { seen = { f, a, o }; } });
+    execHidden("agy.exe", ["usage", "--json"], { env: { PATH: "p", ROYALSWARM_ACCESS_TOKEN: "t" }, execFileImpl: (f, a, o) => { seen = { f, a, o }; } });
     assert.equal(seen.o.windowsHide, true);
     assert.equal(seen.o.env.AGY_CLI_DISABLE_AUTO_UPDATE, "true");
-    assert.equal(seen.o.env.HIVEMIND_ACCESS_TOKEN, undefined);
+    assert.equal(seen.o.env.ROYALSWARM_ACCESS_TOKEN, undefined);
   });
 
   test("kill-on-close job is OPT-IN: only entered when --reap-tree follows --exec-hidden / --exec-hidden-cmd", () => {

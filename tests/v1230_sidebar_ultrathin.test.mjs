@@ -115,7 +115,7 @@ describe("v1.2.30 real headless Chrome 1440 x 900: sidebar pill cards + right-do
 
   test("sidebar: each group is one full-width rounded card whose (narrower, inset) chats sit INSIDE it", async () => {
     const gs = await cards();
-    assert.deepEqual(gs.map((g) => g.origin).sort(), ["antigravity", "claude", "codex", "hivemind"]);
+    assert.deepEqual(gs.map((g) => g.origin).sort(), ["antigravity", "claude", "codex", "royalswarm"]);
     for (const g of gs) {
       assert.ok(g.expanded && g.open, `${g.origin} expanded`);
       assert.ok(g.radius >= 10, `${g.origin} rounded pill (${g.radius})`);
@@ -130,7 +130,7 @@ describe("v1.2.30 real headless Chrome 1440 x 900: sidebar pill cards + right-do
       assert.equal(g.rows.filter((r) => r.last).length, 1, `${g.origin}: one closing row`);
       assert.ok(g.rows[g.rows.length - 1].last);
     }
-    assert.ok(gs.find((g) => g.origin === "hivemind").rows.some((r) => r.proj), "project folder rows live inside the Royal-Swarm card");
+    assert.ok(gs.find((g) => g.origin === "royalswarm").rows.some((r) => r.proj), "project folder rows live inside the Royal-Swarm card");
     assert.ok(await ev(`!!document.querySelector("#threadList li.tg-item.on[data-id]")`), "active thread highlight kept");
   });
 

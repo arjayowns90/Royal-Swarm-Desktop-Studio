@@ -125,9 +125,9 @@ describe("Kling: click to spend", () => {
 describe("Kling: bees never spend", () => {
   test("every Kling route answers 403 to a bee, to a server without the desktop sign-on and to a call without the window's token", async () => {
     const asked = []; const kling = Object.fromEntries(["saveKey", "clearKey", "offer", "submit"].map((n) => [n, () => { asked.push(n); return {}; }])); const media = () => ({ higgsfieldEnabled: true, kling, changed() {} });
-    const call = (p, headers, o = { authOn: true }) => createMediaRoutes({ media, readBody: async () => ({}), send() {}, sendFileStream() {}, ...o })({ method: "POST", headers }, { on() {} }, new URL(`http://x/api/v2/media/kling/${p}`)); const window_ = { "x-hivemind-token": "t" };
+    const call = (p, headers, o = { authOn: true }) => createMediaRoutes({ media, readBody: async () => ({}), send() {}, sendFileStream() {}, ...o })({ method: "POST", headers }, { on() {} }, new URL(`http://x/api/v2/media/kling/${p}`)); const window_ = { "x-royalswarm-token": "t" };
     for (const p of ["key", "key-clear", "offer", "submit"]) {
-      for (const h of ["x-hivemind-local-image-token", "x-hivemind-browser-token"]) await assert.rejects(call(p, { ...window_, [h]: "b" }), (e) => e.status === 403, `${p} ${h}`);
+      for (const h of ["x-royalswarm-local-image-token", "x-royalswarm-browser-token"]) await assert.rejects(call(p, { ...window_, [h]: "b" }), (e) => e.status === 403, `${p} ${h}`);
       for (const authOn of [undefined, false, null, 1]) await assert.rejects(call(p, window_, { authOn }), (e) => e.status === 403, `${p} ${authOn}`); await assert.rejects(call(p, {}), (e) => e.status === 403, p);
     }
     assert.deepEqual(asked, []); await call("submit", window_); assert.deepEqual(asked, ["submit"]);

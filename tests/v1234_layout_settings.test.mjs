@@ -325,7 +325,7 @@ describe("v1.2.34 Settings › About", () => {
     try {
       const base = `http://127.0.0.1:${app.port}`;
       assert.equal((await fetch(`${base}/api/about`)).status, 401, "needs the access token like every other /api route");
-      const r = await fetch(`${base}/api/about`, { headers: { "x-hivemind-token": "v1234-test-token" } });
+      const r = await fetch(`${base}/api/about`, { headers: { "x-royalswarm-token": "v1234-test-token" } });
       assert.equal(r.status, 200);
       const j = await r.json();
       assert.equal(j.version, PKG.version);

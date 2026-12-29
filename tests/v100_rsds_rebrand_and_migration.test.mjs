@@ -14,6 +14,7 @@ import { clientMetadataUrl } from "../server/mcp_oauth.mjs";
 import { DEFAULT_REPO } from "../server/updater.mjs";
 import { IMPORT_MARKER, IMPORT_STAGE, importDue, importLegacyData } from "../server/legacy_import.mjs";
 import { cleanUpLegacyData } from "../server/legacy_cleanup.mjs";
+import { DB_FILENAME, LEGACY_DB_FILENAME } from "../server/db_store.mjs";
 import { installCandidates } from "../server/local_image.mjs";
 import { LEGACY_BRIDGE_DOMAIN, RELEASE_DOMAIN, verifyReleaseSignature } from "../server/update_signing.mjs";
 import { commitLeaks, fileLeaks, personalLeaks, personalPatterns, releaseEnv, remapFlags } from "../scripts/build_release.mjs";
@@ -50,6 +51,7 @@ function oldApp() {
   const thread = store.addThread({ title: "An old chat", projectId: project.id });
   store.addMessage(thread.id, { role: "user", text: "hello from the older app" });
   store.close();
+  for (const s of ["", "-wal", "-shm"]) if (fs.existsSync(path.join(legacyDir, DB_FILENAME + s))) fs.renameSync(path.join(legacyDir, DB_FILENAME + s), path.join(legacyDir, LEGACY_DB_FILENAME + s)); // the older app's name for it
   put(legacyDir, "context/atlas_context.md", "# Atlas\nnotes");
   put(legacyDir, "keystore.json", '{"v":1,"keys":{"openai":"c2VhbGVk"}}');
   put(legacyDir, "desktop_settings.json", '{"startWithWindows":true}');
@@ -62,7 +64,7 @@ function oldApp() {
   return { root, legacyDir, dataDir, threadId: thread.id };
 }
 const chats = (dir) => {
-  const db = new DatabaseSync(path.join(dir, "hivemind.db"), { readOnly: true });
+  const db = new DatabaseSync([DB_FILENAME, LEGACY_DB_FILENAME].map((n) => path.join(dir, n)).find((f) => fs.existsSync(f)), { readOnly: true });
   try { return JSON.stringify(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => db.prepare(`SELECT * FROM "${t.name}"`).all())); } finally { db.close(); }
 };
 
@@ -126,7 +128,7 @@ describe("v1.0.0: the first start copies the older app's data", () => {
     put(legacyDir, "context/later.md", "written later");
     put(dataDir, "context/atlas_context.md", "edited in the new app");
     assert.deepEqual(await importLegacyData({ dataDir, legacyDir }), { status: "not_due" });
-    fs.rmSync(path.join(dataDir, "hivemind.db"));
+    fs.rmSync(path.join(dataDir, DB_FILENAME));
     assert.deepEqual(await importLegacyData({ dataDir, legacyDir }), { status: "not_due" });
     assert.ok(!fs.existsSync(path.join(dataDir, "context/later.md")));
     assert.equal(fs.readFileSync(path.join(dataDir, "context/atlas_context.md"), "utf8"), "edited in the new app");
@@ -134,7 +136,7 @@ describe("v1.0.0: the first start copies the older app's data", () => {
   test("a copy that was cut off goes on at the next start and replaces nothing", async () => {
     const { legacyDir, dataDir } = oldApp();
     await assert.rejects(importLegacyData({ dataDir, legacyDir, freeBytes: () => 1 }), /free space/);
-    assert.ok(!fs.existsSync(path.join(dataDir, "hivemind.db")) && !fs.existsSync(path.join(dataDir, IMPORT_MARKER)));
+    assert.ok(!fs.existsSync(path.join(dataDir, DB_FILENAME)) && !fs.existsSync(path.join(dataDir, IMPORT_MARKER)));
     put(dataDir, "context/atlas_context.md", "already here");
     put(dataDir, "keystore.json.importing", "half");
     assert.equal(importDue(dataDir, legacyDir), true);
@@ -150,7 +152,7 @@ describe("v1.0.0: the first start copies the older app's data", () => {
     const before = snapshot(legacyDir);
     await assert.rejects(importLegacyData({ dataDir, legacyDir }), /database could not be copied/);
     assert.deepEqual(snapshot(legacyDir), before);
-    assert.ok(!fs.existsSync(path.join(dataDir, "hivemind.db")));
+    assert.ok(!fs.existsSync(path.join(dataDir, DB_FILENAME)));
   });
   test("nothing to copy: no older folder, or a new folder already in use", async () => {
     const { root, legacyDir } = oldApp();
@@ -218,7 +220,7 @@ describe("v1.0.0: the older folder goes only after its copy is proven", () => {
     assert.deepEqual(await clean(o), { status: "done", stays: [] });
     assert.ok(!fs.existsSync(o.legacyDir));
     assert.equal(chats(o.dataDir), was);
-    const db = new DatabaseSync(path.join(o.dataDir, "hivemind.db"));
+    const db = new DatabaseSync(path.join(o.dataDir, DB_FILENAME));
     try { assert.equal(db.prepare("PRAGMA integrity_check").get().integrity_check, "ok"); } finally { db.close(); }
     for (const rel of ["context/atlas_context.md", "keystore.json", "desktop_settings.json", "attachments/a.png", "plugins-v2/p/plugin.json", "cache/models_catalog_cache.json"]) assert.ok(fs.statSync(path.join(o.dataDir, rel)).size > 0, rel);
     assert.deepEqual(await clean(o), { status: "not_due" }, "once");

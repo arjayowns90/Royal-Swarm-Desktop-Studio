@@ -1,7 +1,7 @@
 // v2.9.0 Phase 7: Self-contained plain-DOM "Audit & Upgrade Production Methods" panel/drawer module.
 // Strictly plain DOM (GPU-00/GPU-01/MNU-02/MNU-10): opened through the app's modal() as an overlay above the dialog it came
 // from, and never written into the shared modal backdrop. Zero OS popups, zero compositor layer churn,
-// zero file mutations on open. Exposes window.HivemindMethodsUpgrade.
+// zero file mutations on open. Exposes window.RoyalSwarmMethodsUpgrade.
 (function initMethodsUpgradeModule(root) {
   "use strict";
 
@@ -10,8 +10,8 @@
 
   function getAuthToken() {
     try {
-      if (typeof root !== "undefined" && typeof root.__HIVEMIND_TOKEN__ === "string" && root.__HIVEMIND_TOKEN__) {
-        return root.__HIVEMIND_TOKEN__;
+      if (typeof root !== "undefined" && typeof root.__ROYALSWARM_TOKEN__ === "string" && root.__ROYALSWARM_TOKEN__) {
+        return root.__ROYALSWARM_TOKEN__;
       }
       if (typeof sessionStorage !== "undefined") {
         const stored = sessionStorage.getItem("hmd_access_token");
@@ -25,7 +25,7 @@
     const fn = fetchImpl || (typeof fetch === "function" ? fetch : null);
     if (!fn) throw new Error("fetch is unavailable");
     const token = getAuthToken();
-    const headers = { "content-type": "application/json", ...(token ? { "x-hivemind-token": token } : {}) };
+    const headers = { "content-type": "application/json", ...(token ? { "x-royalswarm-token": token } : {}) };
     const res = await fn(url, { method: "POST", headers, body: JSON.stringify(body ?? {}) });
     let data = null;
     try { data = await res.json(); } catch { data = null; }
@@ -282,6 +282,6 @@
   });
 
   if (typeof root !== "undefined") {
-    root.HivemindMethodsUpgrade = api;
+    root.RoyalSwarmMethodsUpgrade = api;
   }
 })(typeof window !== "undefined" ? window : globalThis);

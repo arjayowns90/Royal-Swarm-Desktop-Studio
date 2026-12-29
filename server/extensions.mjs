@@ -412,7 +412,7 @@ export const RULES_TEXT_CAP = 32_000;
 export const RULE_SCOPE_PRIORITY = Object.freeze({ project: 0, global: 1, user: 2 });
 /** Room reserved per file for an explicit truncation marker. */
 const RULE_MARK_RESERVE = 200;
-const rulePriority = (r) => RULE_SCOPE_PRIORITY[r?.scope] ?? (r?.source === "project" ? 0 : r?.source === "hivemind" ? 1 : 2);
+const rulePriority = (r) => RULE_SCOPE_PRIORITY[r?.scope] ?? (r?.source === "project" ? 0 : r?.source === "royalswarm" ? 1 : 2);
 /** `…[rules truncated: N chars omitted from <file>]` */
 export const rulesTruncatedMarker = (n, file) => `…[rules truncated: ${Number(n).toLocaleString("en-US")} chars omitted from ${String(file || "rules").slice(0, 120)}]`;
 /** v1.2.15: biggest rule file ever read (bigger files are skipped, never half-parsed into a prompt). */
@@ -435,7 +435,7 @@ export function globalRuleSources(homeDir = os.homedir()) {
 export function discoverRules({ homeDir = os.homedir(), dataDir = null, projectPath = null, extensions = DEFAULT_EXTENSIONS } = {}) {
   const disabled = new Set(normalizeExtensions(extensions).disabledRules);
   const cands = [];
-  if (dataDir) cands.push({ id: "hmd:rules.md", source: "hivemind", scope: "global", label: "Royal-Swarm Desktop Studio Global Rules", file: path.join(dataDir, HMD_RULES_FILE) });
+  if (dataDir) cands.push({ id: "hmd:rules.md", source: "royalswarm", scope: "global", label: "Royal-Swarm Desktop Studio Global Rules", file: path.join(dataDir, HMD_RULES_FILE) });
   for (const g of globalRuleSources(homeDir)) cands.push({ ...g, scope: "user" });
   if (projectPath) {
     cands.push({ id: "project:AGENTS.md", source: "project", scope: "project", label: "Project AGENTS.md", file: path.join(projectPath, "AGENTS.md") });

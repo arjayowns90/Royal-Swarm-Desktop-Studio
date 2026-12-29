@@ -114,7 +114,7 @@ describe("2. from the scan to departments", () => {
   test("API: suggest-from-repo reports the scaffold and apply-preset stores the folders", async () => {
     const demo = await startDemo({ port: 0, names: { user: "Demo", projects: ["acme-web-app", "billing-service"] }, serverOptions: { requireAuth: true } });
     try {
-      const post = async (p, body) => { const r = await fetch(`${demo.url}/api/v2/studio/${p}`, { method: "POST", headers: { "content-type": "application/json", "x-hivemind-token": demo.app.accessToken }, body: JSON.stringify(body) }); assert.equal(r.status, 200, p); return r.json(); };
+      const post = async (p, body) => { const r = await fetch(`${demo.url}/api/v2/studio/${p}`, { method: "POST", headers: { "content-type": "application/json", "x-royalswarm-token": demo.app.accessToken }, body: JSON.stringify(body) }); assert.equal(r.status, 200, p); return r.json(); };
       const { id } = demo.app.store.addProject({ name: "Demo Game", path: gameScaffold() });
       const scan = await post("suggest-from-repo", { projectId: id }); assert.equal(scan.scaffoldOnly, true); assert.equal(scan.suggestions.length, MAX_REPO_SUGGESTIONS); assert.deepEqual(scan.warnings, []);
       const applied = await post("apply-preset", { projectId: id, presetId: "game_dev", selectedKeys: null, repoScan: scan }); assert.equal(applied.departments.length, 9); assert.deepEqual(applied.skipped, []);

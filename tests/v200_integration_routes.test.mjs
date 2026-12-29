@@ -34,7 +34,7 @@ const quietOpts = (root, extra = {}) => ({
 function client(app) {
   return async (method, p, body, { auth = true } = {}) => {
     const headers = {};
-    if (auth) headers["x-hivemind-token"] = app.accessToken;
+    if (auth) headers["x-royalswarm-token"] = app.accessToken;
     if (body !== undefined) headers["content-type"] = "application/json";
     const r = await fetch(`${app.url}${p}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
     const text = await r.text();
@@ -63,7 +63,7 @@ test("/api/v2/* is behind the token wall and every module round-trips through th
     for (const p of ["/api/v2/workflows", "/api/v2/plugins", "/api/v2/remote/status", "/api/v2/usage/ledger"]) {
       assert.equal((await api("GET", p, undefined, { auth: false })).status, 401, p);
     }
-    const xs = await fetch(`${app.url}/api/v2/workflows`, { headers: { "x-hivemind-token": app.accessToken, origin: "https://evil.example" } });
+    const xs = await fetch(`${app.url}/api/v2/workflows`, { headers: { "x-royalswarm-token": app.accessToken, origin: "https://evil.example" } });
     assert.equal(xs.status, 403);
     assert.equal((await api("GET", "/api/v2/does-not-exist")).status, 404);
 
@@ -180,7 +180,7 @@ test("/api/v2/* is behind the token wall and every module round-trips through th
     const companionJs = fs.readFileSync(new URL("../web/remote_companion.js", import.meta.url), "utf8");
     const metaCsp = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(companionHtml)[1];
     const scriptSrc = /<script[^>]*\ssrc="([^"]+)"/.exec(companionHtml)[1];
-    const htmlRes = await fetch(`${app.url}/api/v2/remote/companion`, { headers: { "x-hivemind-token": app.accessToken } });
+    const htmlRes = await fetch(`${app.url}/api/v2/remote/companion`, { headers: { "x-royalswarm-token": app.accessToken } });
     assert.equal(htmlRes.status, 200);
     assert.equal(htmlRes.headers.get("content-type"), "text/html; charset=utf-8");
     assert.equal(htmlRes.headers.get("x-content-type-options"), "nosniff");
@@ -190,7 +190,7 @@ test("/api/v2/* is behind the token wall and every module round-trips through th
     const resolvedJs = new URL(scriptSrc, `${app.url}/api/v2/remote/companion`);
     assert.equal(resolvedJs.pathname, "/api/v2/remote/remote_companion.js");
     for (const p of [resolvedJs.pathname, "/api/v2/remote/companion.js"]) {
-      const jsRes = await fetch(`${app.url}${p}`, { headers: { "x-hivemind-token": app.accessToken } });
+      const jsRes = await fetch(`${app.url}${p}`, { headers: { "x-royalswarm-token": app.accessToken } });
       assert.equal(jsRes.status, 200, p);
       assert.equal(jsRes.headers.get("content-type"), "text/javascript; charset=utf-8", p);
       assert.equal(jsRes.headers.get("x-content-type-options"), "nosniff", p);
@@ -339,7 +339,7 @@ test("Beta.2-1: /api/v2/remote/* starts, pairs, revokes and stops the live liste
     assert.ok(page.headers.get("content-security-policy"));
     await page.text();
     for (const p of ["api/v2/remote/status", "api/v2/previews/start", "api/state"]) {
-      const r = await fetch(new URL(p, gwUrl), { method: p.endsWith("start") ? "POST" : "GET", headers: { "x-hivemind-token": app.accessToken } });
+      const r = await fetch(new URL(p, gwUrl), { method: p.endsWith("start") ? "POST" : "GET", headers: { "x-royalswarm-token": app.accessToken } });
       assert.equal(r.status, 404, p);
       assert.deepEqual(await r.json(), { error: "not found" }, p);
     }

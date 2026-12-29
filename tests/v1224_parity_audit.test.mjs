@@ -314,7 +314,7 @@ test("8. Multi-folder projects (extraFolders): store, planned.md discovery, API,
       // HTTP PATCH /api/projects/:id updates extraFolders & auto-discovers planned.md in the companion folder.
       const res = await fetch(`${srv.url}/api/projects/${proj.id}`, {
         method: "PATCH",
-        headers: { "content-type": "application/json", "x-hivemind-token": "test-tok" },
+        headers: { "content-type": "application/json", "x-royalswarm-token": "test-tok" },
         body: JSON.stringify({ extraFolders: [notesDir, mainDir, notesDir] }),
       });
       assert.equal(res.status, 200);
@@ -324,7 +324,7 @@ test("8. Multi-folder projects (extraFolders): store, planned.md discovery, API,
 
       // GET /api/planned picks up the companion folder's planned.md cleanly.
       const planRes = await fetch(`${srv.url}/api/planned?projectId=${proj.id}`, {
-        headers: { "x-hivemind-token": "test-tok" },
+        headers: { "x-royalswarm-token": "test-tok" },
       });
       assert.equal(planRes.status, 200);
       const planBody = await planRes.json();

@@ -14,7 +14,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 describe("v2.6.1 Studio dialogs and Ledger (headless Chrome)", { skip: BROWSER ? false : "no Chrome / Edge on this machine", timeout: 180_000 }, () => {
   let demo; let page; let ev;
   const post = async (path, body) => {
-    const r = await fetch(`${demo.url}${path}`, { method: "POST", headers: { "content-type": "application/json", "x-hivemind-token": demo.app.accessToken }, body: JSON.stringify(body) });
+    const r = await fetch(`${demo.url}${path}`, { method: "POST", headers: { "content-type": "application/json", "x-royalswarm-token": demo.app.accessToken }, body: JSON.stringify(body) });
     assert.ok(r.ok, `${path}: ${r.status} ${r.ok ? "" : await r.text()}`); return r.json();
   };
   /** A real mouse click on the middle of the element (so an overlay or a dead ancestor handler is noticed). */

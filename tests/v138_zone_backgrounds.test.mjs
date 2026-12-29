@@ -97,7 +97,7 @@ describe("v1.3.8 (a) zone storage + API", () => {
   test("HTTP: zone uploads + settings patches; per-card targets refused; token required", async () => {
     const demo = await startDemo({ port: 0, names: { user: "Demo", projects: ["alpha-app"] }, serverOptions: { requireAuth: true } });
     try {
-      const H = { "x-hivemind-token": demo.app.accessToken, "content-type": "application/json" };
+      const H = { "x-royalswarm-token": demo.app.accessToken, "content-type": "application/json" };
       const post = (p, b) => fetch(`${demo.url}${p}`, { method: "POST", headers: H, body: JSON.stringify(b) });
       const dataUrl = `data:image/png;base64,${flatPng(8, 8, 0, 0, 255).toString("base64")}`;
       for (const zone of BG_ZONE_IDS) {
@@ -296,7 +296,7 @@ describe("v1.3.8 (d) Right Sidebar zone pixel proof incl. Auto-Hide (headless Ch
   before(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v138z-cdp-"));
     demo = await startDemo({ port: 0, names: { user: "Demo", projects: ["alpha-app"] }, serverOptions: { requireAuth: true } });
-    H = { "x-hivemind-token": demo.app.accessToken, "content-type": "application/json" };
+    H = { "x-royalswarm-token": demo.app.accessToken, "content-type": "application/json" };
     assert.equal((await post("/api/appearance/background", { dataUrl: `data:image/png;base64,${flatPng(16, 16, 255, 0, 0).toString("base64")}` })).status, 200);
     assert.equal((await post("/api/settings", { appearance: { surface: "image", panelAlpha: 84, bgDim: 0, panelBlur: 0, bgScope: "app" } })).status, 200);
     page = await openCdpPage(`${demo.url}/#token=${encodeURIComponent(demo.app.accessToken)}`, { width: 1440, height: 900 });

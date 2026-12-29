@@ -971,7 +971,7 @@
 
 ; ---- v1.2.26 audit R4: uninstall while the app is running ----
 ; CheckIfAppIsRunning (Restart Manager, RmForceShutdown) terminates royal-swarm-desktop-studio.exe hard, so the shell never runs its
-; exit path and its Node backend lives on for up to ~2 s (it watches HIVEMIND_PARENT_PID and then shuts down cleanly).
+; exit path and its Node backend lives on for up to ~2 s (it watches ROYALSWARM_PARENT_PID and then shuts down cleanly).
 ; That backend's working directory is $INSTDIR, which made the final non-recursive `RMDir "$INSTDIR"` fail and left an
 ; empty install folder behind. After the uninstall: while $INSTDIR still exists AND is empty (only "." / ".."), retry the
 ; same non-recursive RMDir for up to ~5 s. A folder that still holds any entry is never waited on and never removed.

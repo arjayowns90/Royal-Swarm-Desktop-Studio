@@ -30,6 +30,7 @@ import path from "node:path";
 import { spawn, execFile, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { startDemo } from "./demo_server.mjs";
+import { brandEnv } from "../server/brand_names.mjs";
 import { builtinTree, tabsNode, splitNode } from "../web/flex_tree.js";
 import { seedRichCodexChat, RICH_CODEX_TITLE } from "./rich_chat_fixture.mjs";
 
@@ -56,7 +57,7 @@ const errors = []; const results = []; const notes = [];
 let demo = null; let browser = null; let ws = null; let profile = null; let cleaned = null; let demoDataDir = null; let demoBaseDir = null;
 
 // ---------------------------------------------------------------- privacy guard (mirrors tests/milestone1 "privacy")
-const GENERIC_ACCOUNTS = new Set(["user", "users", "admin", "administrator", "root", "runner", "runneradmin", "test", "tester", "dev", "developer", "node", "build", "builder", "owner", "default", "guest", "public", "home", "desktop", "vagrant", "ubuntu", "docker", "app", "hivemind", "your", "name", "demo"]);
+const GENERIC_ACCOUNTS = new Set(["user", "users", "admin", "administrator", "root", "runner", "runneradmin", "test", "tester", "dev", "developer", "node", "build", "builder", "owner", "default", "guest", "public", "home", "desktop", "vagrant", "ubuntu", "docker", "app", "royalswarm", "your", "name", "demo"]);
 const reEsc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 function privacyRules() {
   const terms = new Set();
@@ -66,7 +67,7 @@ function privacyRules() {
   const git = (k) => { try { return execFileSync("git", ["config", "--get", k], { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000, windowsHide: true }).trim(); } catch { return ""; } };
   const name = git("user.name"); add(name); name.split(/[\s._-]+/).forEach(add);
   add(git("user.email").split("@")[0]);
-  for (const t of String(process.env.HIVEMIND_PRIVACY_TERMS || "").split(",")) add(t);
+  for (const t of String(brandEnv(process.env, "PRIVACY_TERMS") || "").split(",")) add(t);
   const rules = [
     { why: "user-profile path", re: /[A-Za-z]:[\\/]+Users[\\/]+(?!Public\b|Default\b|<|%|\$)[A-Za-z0-9]/i },
     { why: "macOS / Linux home path", re: /\/(?:Users|home)\/(?!Shared\b|Public\b|user\b|<|\$)[A-Za-z0-9]/ }, // Public = Windows' shared profile
@@ -255,7 +256,7 @@ try {
   check(leaks(demo.dataDir).length === 0, "throwaway data folder path contains no personal identifier");
   const fx = seedFixtures(demo);
   const rich = seedRichCodexChat(demo.homeDir, { cwd: DEMO_CWD.web }); // v1.2.7 rich Codex chat (pasted screenshot + chart + 3 new files)
-  const hdr = { "content-type": "application/json", "x-hivemind-token": token };
+  const hdr = { "content-type": "application/json", "x-royalswarm-token": token };
   const apiCall = async (p, body, method = body ? "POST" : "GET") => {
     const r = await fetch(`${demo.url}${p}`, { method, headers: hdr, body: body ? JSON.stringify(body) : undefined });
     const j = await r.json().catch(() => ({}));

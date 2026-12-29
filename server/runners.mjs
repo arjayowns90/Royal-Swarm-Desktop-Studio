@@ -21,6 +21,7 @@ import { getExtraCliSpec } from "./extra_clis.mjs"; // v2.4 Wave C2: Cursor CLI 
 import { ACCOUNT_PROVIDERS, accountEnvNames } from "./account_pool.mjs"; // v2.4 Wave C2: per-run pooled account config dir
 import { createActivityMonitor, createActivityTracker, createAwakeClock, createPollClassifier, deadlineError, pollError, sleepGap, watchTick } from "./run_watch.mjs"; // v2.8.3 (WRK-24)
 import { seatToCli, CLI_DISPLAY_NAMES, CLI_WAIT_TIMEOUT_MS } from "./cli_lock.mjs"; // v2.5.0 shared per-CLI safety lock
+import { brandEnv, brandEnvNames, dropBrandEnv } from "./brand_names.mjs"; // v1.1.9 (DAT-19)
 
 export { stripAccessToken, isValidModelId, MODEL_ID_RE };
 
@@ -206,7 +207,7 @@ let safety = { ...DEFAULT_SAFETY };
 let storedAnthropicKey = null;
 let storedOpenAiKey = null; // v1.2.26 audit: only ever used to scrub worker output
 /** v1.2.26 audit: env credentials a child process inherits; a worker running `env` must not persist them. */
-const SECRET_ENV_NAMES = Object.freeze(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", "HIVEMIND_ACCESS_TOKEN", "HIVEMIND_SKY_KEY"]);
+const SECRET_ENV_NAMES = Object.freeze(["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GH_TOKEN", "GITHUB_TOKEN", ...["ACCESS_TOKEN", "SKY_KEY"].flatMap(brandEnvNames)]);
 
 /** v2.8.4 (WRK-26): local image tokens. One of a running bee stays until it is revoked; of the ended ones the last 200 (late output is still scrubbed). */
 const liveImageTokens = new Set();
@@ -217,10 +218,10 @@ function retireImageToken(token) {
   retiredImageTokens.add(token);
   if (retiredImageTokens.size > IMAGE_TOKENS_KEPT) retiredImageTokens.delete(retiredImageTokens.values().next().value);
 }
-/** An environment without the image variables of an outer bee (Royal-Swarm started from a bee's own shell). */
+/** An environment without the image and browser variables of an outer bee (Royal-Swarm started from a bee's own shell). */
 function withoutImageEnv(env) {
   const out = { ...env };
-  for (const k of Object.keys(out)) if (/^HIVEMIND_IMAGE_/i.test(k)) delete out[k];
+  for (const k of Object.keys(out)) if (/^(?:ROYALSWARM|HIVEMIND)_(?:IMAGE|BROWSER)_/i.test(k)) delete out[k];
   return out;
 }
 
@@ -521,7 +522,7 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
   const r = wrapWithExecHelper(resolveDirectCommand(file, args), { reapTree: true });
   const extra = r.viaCmd ? { windowsVerbatimArguments: true } : {};
   const childEnv = withZeroFlashEnv(stripAccessToken(env));
-  delete childEnv.HIVEMIND_EXEC_HELPER;
+  dropBrandEnv(childEnv, "EXEC_HELPER");
   // Its own process group outside Windows, so a tree kill reaches the grandchildren too. On Windows the job object above does that.
   const child = spawn(r.file, r.args, { cwd, env: childEnv, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: !isWin, ...extra });
   const runId = givenRunId || `run_${crypto.randomBytes(6).toString("hex")}`;
@@ -776,21 +777,21 @@ export function configureMcp({ mcpConfig = null, disallow = [], dataDir = undefi
   return { ...mcpLaunch };
 }
 // v2.3 (BRW-04): per-run scoped browser token for the agent browser bridge (server/agent_browser.mjs). The hook mints a
-// short-lived HIVEMIND_BROWSER_TOKEN (accepted ONLY by /api/agent-browser/action + /snapshot, never the access token,
+// short-lived ROYALSWARM_BROWSER_TOKEN (accepted ONLY by /api/agent-browser/action + /snapshot, never the access token,
 // BG-02) before a CLI bee starts and revokes it as soon as that run ends, however it ends.
 let agentBrowserHook = null;
-/** hook: { mint({ scope, label, tabKey }) -> { env: { HIVEMIND_BROWSER_TOKEN, HIVEMIND_BROWSER_URL, ... }, revoke() } } | null. */
+/** hook: { mint({ scope, label, tabKey }) -> { env: { ROYALSWARM_BROWSER_TOKEN, ROYALSWARM_BROWSER_URL, ... and the same under the old names }, revoke() } } | null. */
 export function configureAgentBrowser(hook = null) {
   agentBrowserHook = hook && typeof hook.mint === "function" ? hook : null;
   return Boolean(agentBrowserHook);
 }
-/** Mint the run's browser env (never HIVEMIND_ACCESS_TOKEN). Returns { env, revoke } where revoke() is idempotent. */
+/** Mint the run's browser env (never ROYALSWARM_ACCESS_TOKEN). Returns { env, revoke } where revoke() is idempotent. */
 export function mintRunBrowserEnv({ scope = null, label = "", tabKey = null } = {}) {
   if (!agentBrowserHook) return { env: {}, revoke: () => {} };
   let minted = null;
   try { minted = agentBrowserHook.mint({ scope, label, ...(tabKey ? { tabKey } : {}) }); } catch { minted = null; }
   const env = {};
-  for (const [k, v] of Object.entries(minted?.env || {})) if (/^HIVEMIND_BROWSER_[A-Z_]+$/.test(k) && typeof v === "string") env[k] = v;
+  for (const [k, v] of Object.entries(minted?.env || {})) if (/^(?:ROYALSWARM|HIVEMIND)_BROWSER_[A-Z_]+$/.test(k) && typeof v === "string") env[k] = v;
   let done = false;
   return { env, revoke: () => {
     if (done) return;
@@ -801,19 +802,19 @@ export function mintRunBrowserEnv({ scope = null, label = "", tabKey = null } = 
 // v2.8.4 (WRK-25): the same pattern for the local image generator (server/local_image.mjs): a short-lived token that opens
 // POST /api/tools/local-image only. Never minted for a read-only run; revoking it also ends the picture the bee waits for.
 let localImageHook = null;
-/** hook: { mint({ workerId }) -> { env: { HIVEMIND_IMAGE_TOKEN, HIVEMIND_IMAGE_URL, ... }, revoke() } | null } | null. */
+/** hook: { mint({ workerId }) -> { env: { ROYALSWARM_IMAGE_TOKEN, ROYALSWARM_IMAGE_URL, ... and the same under the old names }, revoke() } | null } | null. */
 export function configureLocalImage(hook = null) {
   localImageHook = hook && typeof hook.mint === "function" ? hook : null;
   return Boolean(localImageHook);
 }
-/** Mint the run's image env (never HIVEMIND_ACCESS_TOKEN). Returns { env, revoke } where revoke() is idempotent. */
+/** Mint the run's image env (never ROYALSWARM_ACCESS_TOKEN). Returns { env, revoke } where revoke() is idempotent. */
 export function mintRunImageEnv({ workerId = null } = {}) {
   if (!localImageHook || !workerId) return { env: {}, revoke: () => {} };
   let minted = null;
   try { minted = localImageHook.mint({ workerId }); } catch { minted = null; }
   const env = {};
-  for (const [k, v] of Object.entries(minted?.env || {})) if (/^HIVEMIND_IMAGE_[A-Z_]+$/.test(k) && typeof v === "string") env[k] = v;
-  const token = env.HIVEMIND_IMAGE_TOKEN;
+  for (const [k, v] of Object.entries(minted?.env || {})) if (/^(?:ROYALSWARM|HIVEMIND)_IMAGE_[A-Z_]+$/.test(k) && typeof v === "string") env[k] = v;
+  const token = brandEnv(env, "IMAGE_TOKEN");
   if (token) liveImageTokens.add(token);
   let done = false;
   return { env, revoke: () => { if (done) return; done = true; if (token) retireImageToken(token); try { minted?.revoke?.(); } catch { /* already gone */ } } };
@@ -834,7 +835,7 @@ export function mcpLaunchOptions() { return { ...mcpLaunch, disallow: [...mcpLau
 
 // v1.2.5: read-only Claude runs (the Queen, Read-Only mode, END NOW) run under bypassPermissions, and `--tools` only
 // limits BUILT-IN tools, so they must never load an MCP server: `--strict-mcp-config` with an explicit empty config file.
-// v1.3.0: kept inside <dataDir> (never predictable %TEMP%\hivemind-mcp-none.json).
+// v1.3.0: kept inside <dataDir> (never predictable %TEMP%\RoyalSwarm-mcp-none.json).
 export const EMPTY_MCP_CONFIG = Object.freeze({ mcpServers: {} });
 /** v2.5.0 (PLG-03): read-only Claude runs pass `--settings` with every hook disabled (never `--bare`: it breaks Claude Max OAuth). */
 export const CLAUDE_READONLY_SETTINGS = Object.freeze({ disableAllHooks: true });
@@ -849,11 +850,13 @@ export function emptyMcpConfigPath(dir = null) {
     }
     targetDir = fallbackMcpDir;
   }
-  const file = path.join(targetDir, "hivemind-mcp-none.json");
+  const file = path.join(targetDir, "RoyalSwarm-mcp-none.json");
   const body = JSON.stringify(EMPTY_MCP_CONFIG);
   try {
     fs.mkdirSync(targetDir, { recursive: true, mode: 0o700 });
     if (!fs.existsSync(file) || fs.readFileSync(file, "utf8") !== body) fs.writeFileSync(file, body, { mode: 0o600 });
+    const old = path.join(targetDir, "hivemind-mcp-none.json"); // the name before v1.1.9; only our own empty file goes
+    if (fs.existsSync(old) && fs.readFileSync(old, "utf8") === body) fs.unlinkSync(old);
   } catch { /* fall back below */ }
   return file;
 }

@@ -12,8 +12,9 @@ import { sniffImage } from "./local_open.mjs";
 import { treeKiller } from "./runners.mjs";
 import { spawnHidden } from "./subprocess.mjs";
 import { isObj } from "./shared_utils.mjs";
+import { brandEnv } from "./brand_names.mjs"; // v1.1.9 (DAT-19)
 
-export const LOCAL_IMAGE_TOKEN_HEADER = "x-hivemind-local-image-token";
+export const LOCAL_IMAGE_TOKEN_HEADER = "x-royalswarm-local-image-token";
 export const LOCAL_IMAGE_ROUTE = "/api/tools/local-image";
 export const LOCAL_IMAGE_CONFIG_FILE = "config.json";
 /** The only program names that may be started. Never a batch file (cmd.exe would parse the prompt), never the server binary. */
@@ -157,7 +158,7 @@ export function installCandidates({ savedDir = null, dataDir, env = process.env,
   const add = (p, source) => { if (typeof p === "string" && p.trim() && !unsafeInstallPath(p, { platform }) && !out.some((c) => canon(c.dir) === canon(p))) out.push({ dir: p, source }); };
   add(savedDir, "saved");
   if (allowHostDetect) {
-    add(env.HIVEMIND_LOCAL_IMAGE_DIR, "environment");
+    add(brandEnv(env, "LOCAL_IMAGE_DIR"), "environment");
     for (const app of ["RoyalSwarmDesktop", "HivemindDesktop"]) if (env.LOCALAPPDATA) add(path.join(env.LOCALAPPDATA, app, "LocalImageGen"), "app folder"); // the second is an install of the older product
   }
   if (dataDir) add(path.join(dataDir, "LocalImageGen"), "data folder");

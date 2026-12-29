@@ -62,7 +62,7 @@ function fakeCli(dir, name) {
     "  const at = process.argv.indexOf('--prompt-file'); if (at > 0) console.log('FILE=' + readFileSync(process.argv[at + 1], 'utf8'));",
     "  console.log('CFG=' + (process.env.GROK_CONFIG_DIR || 'none'));",
     "  console.log('HOME2=' + (process.env.GROK_HOME || 'none'));",
-    "  console.log('TOKEN=' + (Object.keys(process.env).some((k) => k.toUpperCase() === 'HIVEMIND_ACCESS_TOKEN') ? 'leaked' : 'none'));",
+    "  console.log('TOKEN=' + (Object.keys(process.env).some((k) => k.toUpperCase() === 'ROYALSWARM_ACCESS_TOKEN') ? 'leaked' : 'none'));",
     "});",
   ].join("\n"));
   if (process.platform === "win32") {
@@ -108,15 +108,15 @@ test("multi-account: 0-1 accounts change nothing; 2+ use the primary, opt-in pic
   assert.ok(!JSON.stringify(JSON.parse(fs.readFileSync(pool.file, "utf8"))).includes("runs"), "usage stays in memory, never persisted");
 });
 
-test("runners.startRun merges ONLY the account config dir and still strips HIVEMIND_ACCESS_TOKEN (prompt in a private file)", async () => {
+test("runners.startRun merges ONLY the account config dir and still strips ROYALSWARM_ACCESS_TOKEN (prompt in a private file)", async () => {
   const dir = tmp("run");
   const bin = fakeCli(dir, "grok");
   const cfg = path.join(dir, "grok-account");
-  const prev = process.env.HIVEMIND_ACCESS_TOKEN;
-  process.env.HIVEMIND_ACCESS_TOKEN = "test-token-should-never-leak";
+  const prev = process.env.ROYALSWARM_ACCESS_TOKEN;
+  process.env.ROYALSWARM_ACCESS_TOKEN = "test-token-should-never-leak";
   try {
     const provider = { id: "grok", runner: "extra", cli: "grok", binPath: bin, label: "Grok Build" };
-    const h = runners.startRun({ provider, prompt: "hello from the file", cwd: dir, readOnly: false, accountEnv: { GROK_CONFIG_DIR: cfg, GROK_HOME: cfg, HIVEMIND_ACCESS_TOKEN: "x", PATH: "evil" } });
+    const h = runners.startRun({ provider, prompt: "hello from the file", cwd: dir, readOnly: false, accountEnv: { GROK_CONFIG_DIR: cfg, GROK_HOME: cfg, ROYALSWARM_ACCESS_TOKEN: "x", PATH: "evil" } });
     const r = await h.promise;
     assert.equal(r.ok, true, r.stderr || r.error || "run failed");
     assert.match(r.text, /STDIN=\s*FILE=hello from the file/, "v2.17.0: Grok's headless mode ignores stdin, so the prompt is in a private file");
@@ -127,9 +127,9 @@ test("runners.startRun merges ONLY the account config dir and still strips HIVEM
     assert.ok(r.text.includes(`HOME2=${cfg}`), "and under the other name Grok versions read");
     assert.match(r.text, /TOKEN=none/, "BG-02: the access token is stripped even when an account env is merged");
   } finally {
-    if (prev === undefined) delete process.env.HIVEMIND_ACCESS_TOKEN; else process.env.HIVEMIND_ACCESS_TOKEN = prev;
+    if (prev === undefined) delete process.env.ROYALSWARM_ACCESS_TOKEN; else process.env.ROYALSWARM_ACCESS_TOKEN = prev;
   }
-  assert.deepEqual(runners.sanitizeAccountEnv({ CLAUDE_CONFIG_DIR: "\\\\srv\\share", CODEX_HOME: "relative", PATH: "/x", HIVEMIND_ACCESS_TOKEN: "t" }), {});
+  assert.deepEqual(runners.sanitizeAccountEnv({ CLAUDE_CONFIG_DIR: "\\\\srv\\share", CODEX_HOME: "relative", PATH: "/x", ROYALSWARM_ACCESS_TOKEN: "t" }), {});
   const s = src("server/runners.mjs");
   assert.match(s, /\.\.\.sanitizeAccountEnv\(accountEnv\), \.\.\.browser\.env \}/);
   assert.match(s, /const childEnv = withZeroFlashEnv\(stripAccessToken\(env\)\);/, "spawnTracked still strips the token");

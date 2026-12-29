@@ -253,7 +253,7 @@ function realWorktreesDir(worktreesDir, platform) {
 }
 /**
  * Real path of a readable file inside worktreesDir. Throws 403 when it (or a link in it) leaves the folder, is a secret, is
- * not a regular file, or has a second hard link: that can be hivemind.db under a harmless name, and realpath cannot tell.
+ * not a regular file, or has a second hard link: that can be RoyalSwarm.db under a harmless name, and realpath cannot tell.
  */
 function containedWorktreeFile(abs, worktreesDir, platform) {
   const root = realWorktreesDir(worktreesDir, platform);

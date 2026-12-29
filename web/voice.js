@@ -997,7 +997,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
   async function synthServer(text, engine, signal) {
     // v2.4.3 (AUD-09): the streamer's per-sentence AbortSignal cancels the request on Stop / switch / fallback; the
     // server owns the single Edge retry budget, so a failed response is never re-requested for the same engine here
-    const res = await fetch("/api/voice/tts", { method: "POST", signal, headers: { ...(authToken() ? { "x-hivemind-token": authToken() } : {}), "content-type": "application/json" }, body: JSON.stringify({ text, engine }) });
+    const res = await fetch("/api/voice/tts", { method: "POST", signal, headers: { ...(authToken() ? { "x-royalswarm-token": authToken() } : {}), "content-type": "application/json" }, body: JSON.stringify({ text, engine }) });
     if (!res.ok) {
       let j = null;
       try { j = await res.json(); } catch { j = null; }

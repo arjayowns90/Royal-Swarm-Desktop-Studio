@@ -225,46 +225,46 @@ describe("2. P0: Standalone Auth & Origin / Sec-Fetch-Site Wall", () => {
 
     // Valid same-origin passes
     const ok = await fetch(`${app.url}/api/about`, {
-      headers: { "x-hivemind-token": TOKEN, origin: `http://127.0.0.1:${app.port}`, "sec-fetch-site": "same-origin" },
+      headers: { "x-royalswarm-token": TOKEN, origin: `http://127.0.0.1:${app.port}`, "sec-fetch-site": "same-origin" },
     });
     assert.equal(ok.status, 200);
 
     // Cross-site Origin -> 403
     const badOrigin = await fetch(`${app.url}/api/about`, {
-      headers: { "x-hivemind-token": TOKEN, origin: "https://evil.example" },
+      headers: { "x-royalswarm-token": TOKEN, origin: "https://evil.example" },
     });
     assert.equal(badOrigin.status, 403);
 
     // Null Origin (sandboxed iframe) -> 403
     const nullOrigin = await fetch(`${app.url}/api/about`, {
-      headers: { "x-hivemind-token": TOKEN, origin: "null" },
+      headers: { "x-royalswarm-token": TOKEN, origin: "null" },
     });
     assert.equal(nullOrigin.status, 403);
 
     // Wrong loopback port Origin -> 403
     const wrongPort = await fetch(`${app.url}/api/about`, {
-      headers: { "x-hivemind-token": TOKEN, origin: `http://127.0.0.1:${app.port + 1}` },
+      headers: { "x-royalswarm-token": TOKEN, origin: `http://127.0.0.1:${app.port + 1}` },
     });
     assert.equal(wrongPort.status, 403);
 
     // Sec-Fetch-Site: cross-site -> 403 even without Origin
     const crossSite = await fetch(`${app.url}/api/about`, {
-      headers: { "x-hivemind-token": TOKEN, "sec-fetch-site": "cross-site" },
+      headers: { "x-royalswarm-token": TOKEN, "sec-fetch-site": "cross-site" },
     });
     assert.equal(crossSite.status, 403);
 
     // Sec-Fetch-Site: same-site -> 403
     const sameSite = await fetch(`${app.url}/api/about`, {
-      headers: { "x-hivemind-token": TOKEN, "sec-fetch-site": "same-site" },
+      headers: { "x-royalswarm-token": TOKEN, "sec-fetch-site": "same-site" },
     });
     assert.equal(sameSite.status, 403);
   });
 
   test("standalone server/index.mjs defaults requireAuth: true and prints #token= launch URL", async () => {
     const root = tmp("standalone");
-    const env = { ...process.env, PORT: "0", HIVEMIND_DESKTOP_DATA_DIR: path.join(root, "data") };
-    delete env.HIVEMIND_ACCESS_TOKEN;
-    delete env.HIVEMIND_PARENT_PID;
+    const env = { ...process.env, PORT: "0", ROYALSWARM_DATA_DIR: path.join(root, "data") };
+    delete env.ROYALSWARM_ACCESS_TOKEN;
+    delete env.ROYALSWARM_PARENT_PID;
     delete env.NODE_TEST_CONTEXT;
     const child = spawn(process.execPath, [path.join(ROOT, "server", "index.mjs")], { env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     let stdout = "";
@@ -282,7 +282,7 @@ describe("2. P0: Standalone Auth & Origin / Sec-Fetch-Site Wall", () => {
       const unauth = await fetch(`${urlWithToken.base}/api/about`);
       assert.equal(unauth.status, 401);
       // With printed token -> 200
-      const authed = await fetch(`${urlWithToken.base}/api/about`, { headers: { "x-hivemind-token": urlWithToken.token } });
+      const authed = await fetch(`${urlWithToken.base}/api/about`, { headers: { "x-royalswarm-token": urlWithToken.token } });
       assert.equal(authed.status, 200);
     } finally {
       child.kill("SIGTERM");

@@ -7,6 +7,7 @@
 // synchronous tick as their spawn: an update is refused while one is open, and one is refused while an update runs.
 import { execFile } from "node:child_process";
 import { execHidden } from "./subprocess.mjs";
+import { brandEnv } from "./brand_names.mjs"; // v1.1.9 (DAT-19)
 
 /** The single provider-seat -> CLI binary map (an `:account` suffix is stripped by seatToCli()). */
 export const SEAT_TO_CLI = Object.freeze({
@@ -124,7 +125,7 @@ export async function execWithTreeKill(execImpl, file, args, opts = {}, { killIm
   let child = null; let timer = null; let backstop = null;
   const run = Promise.resolve(execImpl(file, args, {
     ...opts,
-    execHelper: opts.execHelper !== undefined ? opts.execHelper : (process.env.HIVEMIND_EXEC_HELPER || null),
+    execHelper: opts.execHelper !== undefined ? opts.execHelper : (brandEnv(process.env, "EXEC_HELPER") ?? null),
     execFileImpl: (f, a, o, cb) => { child = execFile(f, a, { ...o, windowsHide: true, timeout: ms ? ms + graceMs : 0 }, cb); return child; },
   }));
   if (!ms) return run;

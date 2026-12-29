@@ -2,8 +2,8 @@
 // v2.3 (BRW-04) Zero-dependency CLI that lets ANY bee (Claude, Codex, Antigravity, Qwen, Copilot, Aider, OpenCode, ...)
 // drive the user's real, signed-in Royal-Swarm Browser through Royal-Swarm's own local server.
 //
-//   PowerShell: & $env:HIVEMIND_BROWSER_NODE $env:HIVEMIND_BROWSER_CLI navigate 'https://example.com/page'
-//   Bash:       "$HIVEMIND_BROWSER_NODE" "$HIVEMIND_BROWSER_CLI" navigate 'https://example.com/page'
+//   PowerShell: & $env:ROYALSWARM_BROWSER_NODE $env:ROYALSWARM_BROWSER_CLI navigate 'https://example.com/page'
+//   Bash:       "$ROYALSWARM_BROWSER_NODE" "$ROYALSWARM_BROWSER_CLI" navigate 'https://example.com/page'
 //
 //   node agent_browser_cli.mjs navigate <url>
 //   node agent_browser_cli.mjs snapshot [--no-screenshot]
@@ -14,13 +14,14 @@
 //   node agent_browser_cli.mjs wait <ms> [selector]
 //   node agent_browser_cli.mjs --json '{"action":"click","selector":"#go"}'      (or: --json - < body.json)
 //
-// It reads HIVEMIND_BROWSER_URL (http://127.0.0.1:<port>/api/agent-browser) and HIVEMIND_BROWSER_TOKEN (a short-lived,
+// It reads ROYALSWARM_BROWSER_URL (http://127.0.0.1:<port>/api/agent-browser) and ROYALSWARM_BROWSER_TOKEN (a short-lived,
 // per-run token accepted ONLY by /api/agent-browser/action and /api/agent-browser/snapshot) from its environment, prints
 // the JSON result on stdout and exits 0, or prints the error on stderr and exits 1. New sites, password fields, downloads
 // and purchases wait for the user's approval in Royal-Swarm's chat, so a call can take a while.
 
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { brandEnv } from "./brand_names.mjs"; // ships in the same folder
 
 export const CLI_FETCH_TIMEOUT_MS = 450_000;
 export const USAGE = "usage: agent_browser_cli <navigate <url> | snapshot [--no-screenshot] | click <selector|ref> | type <selector|ref> <text|-> | press_key <key> | scroll <dy> [dx] | wait <ms> [selector] | --json <json|->>";
@@ -54,14 +55,14 @@ export function parseCliArgs(argv, stdin = "") {
 
 /** POST the body to the scoped endpoint. Returns the parsed JSON answer or throws an Error with the server's message. */
 export async function runCli(body, { env = process.env, fetchImpl = globalThis.fetch } = {}) {
-  const base = String(env.HIVEMIND_BROWSER_URL || "").replace(/\/+$/, "");
-  const token = String(env.HIVEMIND_BROWSER_TOKEN || "");
-  if (!/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/api\/agent-browser$/.test(base)) throw new Error("HIVEMIND_BROWSER_URL is missing (run this from a Royal-Swarm bee)");
-  if (!token) throw new Error("HIVEMIND_BROWSER_TOKEN is missing (run this from a Royal-Swarm bee)");
+  const base = String(brandEnv(env, "BROWSER_URL") ?? "").replace(/\/+$/, "");
+  const token = String(brandEnv(env, "BROWSER_TOKEN") ?? "");
+  if (!/^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/api\/agent-browser$/.test(base)) throw new Error("ROYALSWARM_BROWSER_URL is missing (run this from a Royal-Swarm bee)");
+  if (!token) throw new Error("ROYALSWARM_BROWSER_TOKEN is missing (run this from a Royal-Swarm bee)");
   const route = body.action === "snapshot" ? "snapshot" : "action";
   let res;
   try {
-    res = await fetchImpl(`${base}/${route}`, { method: "POST", headers: { "content-type": "application/json", "x-hivemind-browser-token": token }, body: JSON.stringify(body), signal: AbortSignal.timeout(CLI_FETCH_TIMEOUT_MS) });
+    res = await fetchImpl(`${base}/${route}`, { method: "POST", headers: { "content-type": "application/json", "x-royalswarm-browser-token": token }, body: JSON.stringify(body), signal: AbortSignal.timeout(CLI_FETCH_TIMEOUT_MS) });
   } catch (e) {
     if (e?.name === "TimeoutError" || e?.name === "AbortError") throw new Error("timed out waiting for the Royal-Swarm Browser (an approval card may still be waiting in chat)");
     throw e;

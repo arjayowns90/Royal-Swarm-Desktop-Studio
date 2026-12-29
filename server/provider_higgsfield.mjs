@@ -7,11 +7,12 @@
 import dns from "node:dns";
 import https from "node:https";
 import net from "node:net";
+import { brandEnv } from "./brand_names.mjs"; // v1.1.9 (DAT-19)
 
 /** The one switch for the Higgsfield connection (sign-in card, higgsfield/* routes, the release check of the client file). */
 export const HIGGSFIELD_CONNECT_ENABLED = true;
-/** HIVEMIND_HIGGSFIELD_CONNECT=0 or =1 beats the constant for one start. */
-export const higgsfieldConnectEnabled = (env = process.env) => { const v = String(env.HIVEMIND_HIGGSFIELD_CONNECT ?? "").trim(); return v ? !/^(?:0|false|off|no)$/i.test(v) : HIGGSFIELD_CONNECT_ENABLED; };
+/** ROYALSWARM_HIGGSFIELD_CONNECT=0 or =1 beats the constant for one start. */
+export const higgsfieldConnectEnabled = (env = process.env) => { const v = String(brandEnv(env, "HIGGSFIELD_CONNECT") ?? "").trim(); return v ? !/^(?:0|false|off|no)$/i.test(v) : HIGGSFIELD_CONNECT_ENABLED; };
 export const HIGGSFIELD_MCP_URL = "https://mcp.higgsfield.ai/mcp";
 export const HIGGSFIELD_RESOURCE_METADATA = "https://mcp.higgsfield.ai/.well-known/oauth-protected-resource/mcp";
 export const HIGGSFIELD_HOSTS = Object.freeze(["higgsfield.ai"]);

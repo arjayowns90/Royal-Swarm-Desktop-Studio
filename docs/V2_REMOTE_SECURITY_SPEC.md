@@ -98,7 +98,7 @@ trailing `/`, and **rejects** any path containing `..`, `%2e`, `%2f`, `%5c`,
 ### Explicitly denied remotely (no route, no flag, no exceptions)
 
 - Password vault (any read, unlock, or write).
-- Raw `state.json` / `hivemind.db` access.
+- Raw `state.json` / `RoyalSwarm.db` access.
 - Backup export / restore.
 - Plugin install / uninstall.
 - Settings mutation.
@@ -160,7 +160,7 @@ where `binding = SHA-256(canonical JSON of { command, args, cwd })`
 ### Permission cards mirror as tickets (v2.4)
 
 Every pending desktop permission card is registered as a ticket with
-`command: "hivemind-permission"`, `args: [kind, label, "thread:<id>", "card:<messageId>"]`
+`command: "royalswarm-permission"`, `args: [kind, label, "thread:<id>", "card:<messageId>"]`
 and `cwd` = the project **name** (or `chat`) — never a local path. Approving or
 denying it from a paired phone (or with the desktop Approve / Deny buttons on
 the Remote card) first `consume`s the ticket with its exact bound spec and only

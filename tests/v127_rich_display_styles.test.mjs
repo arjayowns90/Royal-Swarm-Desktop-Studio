@@ -19,6 +19,7 @@ import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import * as CI from "../server/chat_import.mjs";
 import { startServer } from "../server/index.mjs";
+import { DB_FILENAME } from "../server/db_store.mjs";
 import { StateStore, migrateImportCleanupV3, IMPORT_SCHEMA, STYLES, normalizeUiSettings, cleanFileChanges, cleanVisualizations } from "../server/state_store.mjs";
 import { STYLES as APPEARANCE_STYLES, cleanStyle } from "../server/appearance.mjs";
 import { uiBootstrap } from "../server/chat_export.mjs";
@@ -309,7 +310,7 @@ function writeClaudeLog(home) {
 
 describe("4. GET /api/file/viz + import endpoints (server)", () => {
   let app; let root; let vizFile;
-  const req = (m, u, body, { token = TOKEN } = {}) => fetch(app.url + u, { method: m, headers: { ...(token ? { "x-hivemind-token": token } : {}), ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const req = (m, u, body, { token = TOKEN } = {}) => fetch(app.url + u, { method: m, headers: { ...(token ? { "x-royalswarm-token": token } : {}), ...(body ? { "content-type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
   before(async () => {
     root = tmp("srv");
     const vdir = path.join(root, ".codex", "visualizations", "2026", "11", "01", "x"); fs.mkdirSync(vdir, { recursive: true });
@@ -353,8 +354,8 @@ describe("4. GET /api/file/viz + import endpoints (server)", () => {
     assert.ok(msgs[1].meta.steps.some((s) => s.kind === "note"));
     const img = await req("GET", url);
     assert.equal(img.status, 200); assert.equal(img.headers.get("content-type"), "image/png"); assert.deepEqual(Buffer.from(await img.arrayBuffer()), PNG);
-    await waitFor(() => fs.existsSync(path.join(root, "data", "hivemind.db")) || fs.existsSync(path.join(root, "data", "state.json")), { what: "state db" });
-    for (const fname of ["state.json", "hivemind.db", "hivemind.db-wal"]) {
+    await waitFor(() => fs.existsSync(path.join(root, "data", DB_FILENAME)), { what: "state db" });
+    for (const fname of ["state.json", DB_FILENAME, `${DB_FILENAME}-wal`]) {
       const fp = path.join(root, "data", fname);
       if (fs.existsSync(fp)) assert.ok(!fs.readFileSync(fp, "latin1").includes(PNG_B64.slice(0, 24)), `no raw base64 in ${fname}`);
     }
@@ -443,12 +444,12 @@ describe("6. style presets: minimal, command, codex, claude", () => {
     const root = tmp("styles"); let app = await startServer(quietServer(root));
     try {
       for (const style of ["codex", "claude", "command", "minimal", "claude"]) {
-        const r = await fetch(`${app.url}/api/settings`, { method: "POST", headers: { "x-hivemind-token": TOKEN, "content-type": "application/json" }, body: JSON.stringify({ style }) });
+        const r = await fetch(`${app.url}/api/settings`, { method: "POST", headers: { "x-royalswarm-token": TOKEN, "content-type": "application/json" }, body: JSON.stringify({ style }) });
         assert.equal(r.status, 200, style);
         const html = await (await fetch(`${app.url}/`)).text();
         assert.ok(html.includes(`<script id="hmdBootstrap" type="application/json">{"v":1,"style":"${style}"`), style);
       }
-      assert.equal((await fetch(`${app.url}/api/settings`, { method: "POST", headers: { "x-hivemind-token": TOKEN, "content-type": "application/json" }, body: JSON.stringify({ style: "bogus" }) })).status, 400);
+      assert.equal((await fetch(`${app.url}/api/settings`, { method: "POST", headers: { "x-royalswarm-token": TOKEN, "content-type": "application/json" }, body: JSON.stringify({ style: "bogus" }) })).status, 400);
     } finally { await app.close(); }
     app = await startServer(quietServer(root));
     try { assert.equal(app.store.state.settings.style, "claude", "survives a restart"); } finally { await app.close(); }
