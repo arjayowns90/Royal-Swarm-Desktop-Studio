@@ -21,11 +21,12 @@ export const ALLOWED_PREVIEW_COMMANDS = Object.freeze(new Set([
 
 // Inline code-execution flags per interpreter. `short` = single-dash letters (also inside clusters like -pe / -Bc),
 // `stop` = short flags that take the rest of the cluster as a value, `long` = --flags (also --flag=value),
-// `words` = positional sub-commands that evaluate code.
+// `words` = positional sub-commands that evaluate code, `load` (v1.1.10) = flags that load more code before the script. What stands
+// behind the script's own name belongs to the script.
 const INLINE_EVAL = Object.freeze({
-  node: { short: "ep", stop: "r", long: ["--eval", "--print"], words: [] },
-  bun: { short: "ep", stop: "r", long: ["--eval", "--print"], words: [] },
-  deno: { short: "", stop: "", long: ["--eval"], words: ["eval"] },
+  node: { short: "ep", stop: "r", long: ["--eval", "--print"], words: [], load: ["-r", "--require", "--import", "--loader", "--experimental-loader"] },
+  bun: { short: "ep", stop: "r", long: ["--eval", "--print"], words: [], load: ["-r", "--require", "--import", "--preload"] },
+  deno: { short: "", stop: "", long: ["--eval"], words: ["eval"], load: ["--import", "--preload", "--require"] },
   python: { short: "c", stop: "WXm", long: [], words: [] },
   python3: { short: "c", stop: "WXm", long: [], words: [] },
   ruby: { short: "e", stop: "rIx", long: [], words: [] },
@@ -55,6 +56,35 @@ function inlineEvalHit(spec, arg) {
   return null;
 }
 
+/** v1.1.10: a flag that loads code in front of the script ("--import data:...", "-r x", "--loader=x"), or an address that is code itself. */
+function loadHit(spec, arg, next) {
+  if (/^data:/i.test(arg)) return "data:";
+  const name = arg.startsWith("--") ? arg.split("=", 1)[0].replace(/_/g, "-") : arg.slice(0, 2);
+  if (!spec.load?.includes(name)) return null;
+  const what = arg.startsWith("--") ? (arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : next) : arg.slice(2) || next;
+  return what === "dotenv/config" ? null : name; // the usual way to read a project's .env file: the one module that may load first
+}
+
+/**
+ * v1.1.10: npm, npx and pnpm can run a line of code themselves: "npx -c <code>", "npm exec --call=<code>", "pnpm exec -c <code>".
+ * Their own flags end at "--", and for npx and pnpm at the command they start: "npx vite -c my.config.js" stays allowed.
+ */
+const RUNNER_WORDS = Object.freeze({ npm: null, npx: [], pnpm: ["exec", "dlx", "x", "run", "run-script"] });
+const NO_VALUE_FLAGS = new Set(["-y", "--yes", "--no", "--no-install", "-q", "--quiet", "-s", "--silent", "--prefer-offline", "--prefer-online", "--offline", "--ignore-existing"]);
+function runnerCallHit(name, args) {
+  if (!Object.hasOwn(RUNNER_WORDS, name)) return null;
+  const words = RUNNER_WORDS[name];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--") return null;
+    if (arg.startsWith("-")) {
+      const flag = arg.replace(/^-+/, "").split("=", 1)[0];
+      if (["c", "cal", "call", "shell-mode"].includes(flag) || (/^-[A-Za-z]{2,4}$/.test(arg) && arg.includes("c"))) return arg.split("=", 1)[0].slice(0, 20);
+    } else if (words && !words.includes(arg) && (i === 0 || !args[i - 1].startsWith("-") || NO_VALUE_FLAGS.has(args[i - 1]))) return null;
+  }
+  return null;
+}
+
 /**
  * Validate a preview launch. Returns null when allowed, otherwise a human-readable reason. Rules: the executable
  * basename must be in ALLOWED_PREVIEW_COMMANDS; no shell metacharacters in cmd or any arg; no inline code-execution
@@ -66,14 +96,18 @@ export function validatePreviewCommand(cmd, args = []) {
   if (SHELL_META_RE.test(cmd)) return "cmd contains shell metacharacters";
   const name = previewCommandName(cmd);
   if (!ALLOWED_PREVIEW_COMMANDS.has(name)) return `command not allowed for previews: ${name.slice(0, 40) || "(empty)"}`;
+  const argv = args.map(String);
+  const call = runnerCallHit(name, argv);
+  if (call) return `inline code execution flag not allowed for previews: ${call}`;
   let spec = INLINE_EVAL[name] || null;
-  for (const raw of args) {
-    const arg = String(raw);
+  let script = false; // the script's own name was seen
+  for (const [i, arg] of argv.entries()) {
     if (SHELL_META_RE.test(arg)) return "args contain shell metacharacters";
-    const nested = INLINE_EVAL[previewCommandName(arg)];
-    if (nested && !arg.startsWith("-")) { spec = nested; continue; }
-    const hit = spec && inlineEvalHit(spec, arg);
+    const nested = Object.hasOwn(INLINE_EVAL, previewCommandName(arg)) ? INLINE_EVAL[previewCommandName(arg)] : null;
+    if (nested && !arg.startsWith("-")) { spec = nested; script = false; continue; }
+    const hit = spec && (inlineEvalHit(spec, arg) || (script ? null : loadHit(spec, arg, argv[i + 1])));
     if (hit) return `inline code execution flag not allowed for previews: ${hit}`;
+    if (!arg.startsWith("-") && !["run", "x"].includes(arg) && !(argv[i - 1] || "").startsWith("-")) script = true; // behind a flag it may be that flag's value
   }
   return null;
 }
@@ -92,7 +126,7 @@ export function detectPreviewCommand(worktreePath, { readFile = (f) => fs.readFi
   try {
     const text = readFile(path.join(worktreePath, "package.json"));
     if (typeof text !== "string" || text.length > 1024 * 1024) return null;
-    pkg = JSON.parse(text);
+    pkg = JSON.parse(text.replace(/^\uFEFF/, "")); // v1.1.10: some editors save a byte mark; the file itself is not changed
   } catch { return null; }
   const scripts = pkg && typeof pkg === "object" && pkg.scripts && typeof pkg.scripts === "object" ? pkg.scripts : null;
   if (!scripts) return null;
@@ -251,7 +285,7 @@ function waitForExit(child, timeoutMs) {
 /**
  * Preview manager. spawnImpl(file, args, opts) defaults to spawnHidden; killImpl(pid) defaults to killPreviewTree.
  */
-export function createPreviewManager({ spawnImpl = spawnHidden, killImpl = killPreviewTree, maxPreviews = 6 } = {}) {
+export function createPreviewManager({ spawnImpl = spawnHidden, killImpl = killPreviewTree, allocatePort = allocateFreePort, maxPreviews = 6 } = {}) {
   const active = new Map();
 
   const snapshot = (r) => ({
@@ -320,7 +354,8 @@ export function createPreviewManager({ spawnImpl = spawnHidden, killImpl = killP
       return { ...snapshot(rec), reason };
     };
 
-    try { rec.port = await allocateFreePort(); } catch (e) { return fail(`port allocation failed: ${e?.message || e}`); }
+    try { rec.port = await allocatePort(); } catch (e) { return fail(`port allocation failed: ${e?.message || e}`); }
+    if (rec.stopping) return { ...snapshot(rec), status: "failed", reason: "stopped" }; // v1.1.10: Stop came while the port was looked for, and its slot is free already
     rec.url = `http://127.0.0.1:${rec.port}/`;
     const childEnv = { ...process.env, ...env, [portEnvVar]: String(rec.port), HOST: "127.0.0.1" };
     const spawnOpts = { cwd: worktreePath, env: childEnv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true };

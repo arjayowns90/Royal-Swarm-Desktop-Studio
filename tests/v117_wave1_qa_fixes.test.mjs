@@ -395,7 +395,7 @@ describe("23 + 24: which CLI is ready", () => {
     const entry = { cli: "claude", found: true, path: "claude" }; const hang = 'console.log("v1.2.3"); setInterval(() => {}, 1000)';
     const cut = await verifyCli(entry, { timeoutMs: 700, execImpl: node(hang) }); assert.deepEqual([cut.status, cut.available, cut.verified], ["version_check_failed", false, false]);
     const ok = await verifyCli(entry, { timeoutMs: 20_000, execImpl: node('console.log("v1.2.3")') }); assert.deepEqual([ok.status, ok.version], ["ok", "1.2.3"]);
-    const odd = await verifyCli(entry, { timeoutMs: 20_000, execImpl: node('console.log("v1.2.3"); process.exitCode = 1') }); assert.equal(odd.available, true, "a CLI that only ends with a code still counts");
+    const odd = await verifyCli(entry, { timeoutMs: 20_000, execImpl: node('console.log("v1.2.3"); process.exitCode = 1') }); assert.deepEqual([odd.available, odd.status], [false, "version_check_failed"], "v1.1.10 (B-59): a version counts only with exit code 0");
     const extra = await probeExtraCli({ cli: "grok", found: true, path: "grok" }, { timeoutMs: 700, execImpl: (_f, _a, o) => realExecAsync(process.execPath, ["-e", hang], o) }); assert.equal(extra.available, false);
   });
   test("24: an empty Copilot record is no login", () => {

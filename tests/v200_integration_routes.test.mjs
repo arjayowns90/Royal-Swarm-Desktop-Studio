@@ -184,7 +184,7 @@ test("/api/v2/* is behind the token wall and every module round-trips through th
     assert.equal(htmlRes.status, 200);
     assert.equal(htmlRes.headers.get("content-type"), "text/html; charset=utf-8");
     assert.equal(htmlRes.headers.get("x-content-type-options"), "nosniff");
-    assert.equal(htmlRes.headers.get("content-security-policy"), metaCsp);
+    assert.equal(htmlRes.headers.get("content-security-policy"), `${metaCsp}; frame-ancestors 'none'`); // v1.1.10 (BUG-06): a browser ignores that one in the page
     assert.equal(await htmlRes.text(), companionHtml);
     // The page's relative <script src> must resolve to a route that serves the companion JS.
     const resolvedJs = new URL(scriptSrc, `${app.url}/api/v2/remote/companion`);

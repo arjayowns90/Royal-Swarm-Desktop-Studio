@@ -7,7 +7,7 @@ import { PROTOCOLS } from "./router.mjs";
 import crypto from "node:crypto";
 import { REALTIME_MODELS, TTS_ENGINES, READ_ALOUD_ENGINES, STT_ENGINES, migrateVoice } from "./state_store.mjs";
 import { redactSecrets } from "./keystore.mjs";
-import { edgeSynthesize, EDGE_VOICES, EDGE_ATTEMPT_TIMEOUT_MS } from "./edge_tts.mjs";
+import { edgeSynthesize, stripXmlIllegal, EDGE_VOICES, EDGE_ATTEMPT_TIMEOUT_MS } from "./edge_tts.mjs";
 import { OFFLINE_TTS, OFFLINE_STT, STREAMING_STT } from "./voice_models.mjs";
 import { pcmToWav, pcm16ToFloat } from "./sherpa_host.mjs";
 
@@ -370,7 +370,7 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
 
   async function tts(body = {}, { signal = null } = {}) {
     if (signal?.aborted) throw abortedError();
-    const text = typeof body.text === "string" ? body.text.replace(/\s+/g, " ").trim() : "";
+    const text = typeof body.text === "string" ? stripXmlIllegal(body.text).replace(/\s+/g, " ").trim() : "";
     if (!text) throw httpError(400, "text is required");
     if (text.length > TTS_MAX_CHARS) throw httpError(400, `text too long (max ${TTS_MAX_CHARS} characters per sentence)`);
     onSpoken(text); // v1.1.0: Royal-Sky must not hear this sentence as a command
@@ -449,7 +449,11 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
     try { setup = models.engineSetup(engine); } catch (e) { throw Object.assign(e, { fallback: "windows" }); }
     const b64 = typeof body.pcm === "string" ? body.pcm : "";
     if (b64.length > Math.ceil(STT_MAX_PUSH_BYTES / 3) * 4) throw httpError(413, "audio too long");
-    const samples = pcm16ToFloat(Buffer.from(b64, "base64"));
+    // v1.1.10 (V3): Buffer.from() skips what it cannot read, so its result is written back and compared. An empty push stays valid.
+    const bytes = Buffer.from(b64, "base64"); const again = bytes.toString("base64");
+    if ((body.pcm != null && typeof body.pcm !== "string") || (b64 !== again && b64 !== again.replace(/=+$/, ""))) throw httpError(400, "pcm is not valid base64");
+    if (bytes.length % 2) throw httpError(400, "pcm ends in the middle of a sample (16-bit audio needs an even number of bytes)");
+    const samples = pcm16ToFloat(bytes);
     const final = body.final === true;
     let session = typeof body.session === "string" && /^[\w-]{8,64}$/.test(body.session) ? body.session : null;
     if (!session && final) {

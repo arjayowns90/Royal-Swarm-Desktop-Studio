@@ -61,10 +61,29 @@ export function parseNodeShim(text, shimPath) {
   return path.resolve(path.dirname(shimPath), rel);
 }
 
+const EXE_SHIM_LINE_RE = /^@?"%~?dp0%?\\?([^"%&|<>^!]+?\.exe)"\s+%\*$/i;
+/** Every other line npm writes into such a shim. A line that is not here may set something the program needs: then cmd.exe runs the file. */
+const SHIM_LINE_RE = /^(?:@?echo off|goto start|:find_dp0|set dp0=%~dp0|exit \/b(?: %errorlevel%)?|:start|@?setlocal|@?endlocal|call :find_dp0)?$/i;
+/**
+ * v1.1.10: the program an npm shim starts when the package brings a real .exe:  "%dp0%\node_modules\pkg\bin\tool.exe" %*
+ * Returns the absolute path, or null for every other batch file (also when it does anything else besides).
+ */
+export function parseExeShim(text, shimPath) {
+  let rel = null;
+  for (const raw of String(text || "").replace(/^\ufeff/, "").split(/\r?\n/)) {
+    const line = raw.trim();
+    const m = EXE_SHIM_LINE_RE.exec(line);
+    if (m && rel === null) rel = m[1];
+    else if (m || !SHIM_LINE_RE.test(line)) return null;
+  }
+  if (!rel || /^node\.exe$/i.test(rel.split(/[\\/]/).pop())) return null;
+  return path.resolve(path.dirname(shimPath), rel.replace(/[\\/]+/g, path.sep));
+}
+
 /**
  * Resolve how to launch `file args` without a console window.
  * Returns { file, args, direct, viaCmd, windowsVerbatimArguments? }:
- *  - direct: true  -> a Node `.cmd` shim resolved to { file: node, args: [script, ...args] } (cmd.exe NEVER spawned)
+ *  - direct: true  -> a Node `.cmd` shim resolved to { file: node, args: [script, ...args] }, or the .exe an npm shim starts (cmd.exe NEVER spawned)
  *  - viaCmd: true  -> non-Node batch file, run through cmd.exe /d /s /c (verbatim, safely quoted)
  *  - otherwise     -> unchanged (a real .exe or a POSIX binary)
  */
@@ -72,13 +91,15 @@ export function resolveDirectCommand(file, args = [], { platform = process.platf
   const list = Array.isArray(args) ? args.map(String) : [];
   const f = String(file || "");
   if (platform !== "win32" || !/\.(cmd|bat)$/i.test(f)) return { file, args: list, direct: false, viaCmd: false };
-  if (/[\r\n"%^&|<>!]/.test(f)) throw new Error("unsafe .cmd/.bat path (shell metacharacters not allowed)");
-  let script = null;
+  let script = null; let exe = null;
   try {
     const text = readFile(f);
-    if (typeof text === "string" && text.length <= SHIM_MAX_BYTES) script = parseNodeShim(text, f);
+    if (typeof text === "string" && text.length <= SHIM_MAX_BYTES) { script = parseNodeShim(text, f); exe = script ? null : parseExeShim(text, f); }
   } catch { script = null; }
   if (script && exists(script)) return { file: nodePath, args: [script, ...list], direct: true, viaCmd: false };
+  if (exe && exists(exe)) return { file: exe, args: list, direct: true, viaCmd: false };
+  // v1.1.10: only cmd.exe reads these characters. A folder such as "Tom & Jerry" is fine as long as no shell is started.
+  if (/[\r\n"%^&|<>!]/.test(f)) throw new Error("unsafe .cmd/.bat path (shell metacharacters not allowed)");
   return {
     file: comspec || "cmd.exe",
     args: ["/d", "/s", "/c", `"${[`"${f}"`, ...list.map(cmdQuote)].join(" ")}"`],

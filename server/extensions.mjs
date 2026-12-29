@@ -55,7 +55,7 @@ const KIND_LIST = { skill: ["disabledSkills", false], rule: ["disabledRules", fa
 
 /** Return a new extensions settings object with one item toggled. Throws on a bad kind / id. */
 export function toggleExtension(ext, { kind, id, enabled } = {}) {
-  const spec = KIND_LIST[kind];
+  const spec = typeof kind === "string" && Object.hasOwn(KIND_LIST, kind) ? KIND_LIST[kind] : null;
   if (!spec) throw new Error("kind must be one of skill, rule, mcp, plugin");
   if (typeof id !== "string" || !EXT_ID_RE.test(id)) throw new Error("invalid id");
   if (typeof enabled !== "boolean") throw new Error("enabled must be true or false");
@@ -999,10 +999,10 @@ export function upsertCustomMcp(dataDir, body = {}) {
   if (typeof name !== "string" || !MCP_NAME_RE.test(name))
     throw new Error("name must be 1-64 letters, digits, dot, dash or underscore");
   if (action === "delete") {
-    if (!servers[name]) throw new Error("unknown custom MCP server");
+    if (!Object.hasOwn(servers, name)) throw new Error("unknown custom MCP server");
     delete servers[name];
   } else if (action === "upsert") {
-    const prev = servers[name] || {};
+    const prev = (Object.hasOwn(servers, name) && servers[name]) || {};
     const def = {};
     const command = typeof body.command === "string" ? body.command.trim() : "";
     const url = typeof body.url === "string" ? body.url.trim() : "";

@@ -2,7 +2,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import {
   readCodexRateLimits, readClaudeRateLimits, mergeClaudeReadings, normalizeReading, rollWeeklyReset, buildTelemetry, fillFromCache,
@@ -10,9 +9,10 @@ import {
 } from "../server/telemetry.mjs";
 import { parseCodexOauthUsage, fetchCodexOauthUsage } from "../server/codex_oauth_usage.mjs";
 import { paceOf } from "../web/usage_chart.js";
+import { tempDir } from "./temp_dirs.mjs";
 
 const H = 3.6e6; const WEEK = 168 * H;
-const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "hm-v1234-"));
+const tmpDir = () => tempDir("hm-v1234-"); // removed again after the tests of this file
 const now = Date.parse("2026-12-15T12:00:00Z");
 const sec = (ms) => Math.floor(ms / 1000);
 const writeOv = (dir, obj) => { const p = path.join(dir, "codex_rate_limits.json"); fs.writeFileSync(p, JSON.stringify(obj)); return p; };

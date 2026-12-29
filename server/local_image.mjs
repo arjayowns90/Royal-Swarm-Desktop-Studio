@@ -9,6 +9,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { sniffImage } from "./local_open.mjs";
+import { mediaProblem } from "./media_shape.mjs";
 import { treeKiller } from "./runners.mjs";
 import { spawnHidden } from "./subprocess.mjs";
 import { isObj } from "./shared_utils.mjs";
@@ -414,6 +415,7 @@ export function createLocalImageService({
       if (!st.isFile() || !st.size || st.size > OUTPUT_MAX_BYTES) return { ok: false, error: "the local generator saved no usable picture" };
       const buf = fs.readFileSync(output);
       if (!sniffImage(buf, ".png")) return { ok: false, error: "the local generator saved a file that is not a PNG picture" };
+      const why = mediaProblem(buf, "image/png"); if (why) return { ok: false, error: `the local generator saved a picture that cannot be opened: ${why}` }; // v1.1.10 (M1)
       if (job.workerId) { madeBy.set(job.workerId, (madeBy.get(job.workerId) || 0) + 1); if (madeBy.size > 500) madeBy.delete(madeBy.keys().next().value); }
       return { ok: true, mime: "image/png", base64: buf.toString("base64"), width: job.options.width, height: job.options.height, seed: job.seed, durationMs: Math.max(1, now() - startedAt), modelLabel: i.config.label };
     } finally {

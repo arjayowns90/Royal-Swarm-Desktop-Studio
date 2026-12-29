@@ -86,7 +86,7 @@ export function createUpdateUi({ button, api, toast, confirmStart = async () => 
   function pending(v) {
     if (!v || typeof v !== "object") return;
     if (v.pending && v.phase === "waiting") { progress({ stage: "pending", version: v.version || status?.latest || null, active: v.active }); return; }
-    if (!v.pending && last.stage === "pending") { progress({ stage: "idle" }); toast("Update cancelled — paused work resumed", { ms: 2200 }); }
+    if (!v.pending && last.stage === "pending") { progress({ stage: "idle" }); if (v.error) toast(`The update did not start: ${v.error}. The paused work goes on.`, { ms: 6000 }); else toast("Update cancelled — paused work resumed", { ms: 2200 }); }
   }
   button.addEventListener("click", start);
   return {

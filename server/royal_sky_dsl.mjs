@@ -4,6 +4,8 @@
 // Does NOT own: risk (royal_sky_safety.mjs), plans and approvals (royal_sky.mjs), the mouse (src-tauri/src/royal_sky.rs).
 // Rebuilt after ideas of SkyStrike (MIT, see THIRD_PARTY_LICENSES.md).
 
+import { safeSlice } from "./context_meter.mjs";
+
 export const MAX_TYPE_CHARS = 2000;
 export const MAX_WAIT_MS = 30_000;
 export const MAX_LINE_CHARS = 4000;
@@ -45,6 +47,8 @@ export function normalizeCombo(raw, verb = "press") {
 // ==== Coordinates ====
 /** One point in frame pixels. Pixels outside the frame are refused, never moved to its edge. */
 export function toPixels(x, y, { coords = "pixels", width, height } = {}) {
+  if (!Number.isFinite(x) || !Number.isFinite(y)) throw bad("point", "x and y must be numbers");
+  for (const side of [width, height]) if (side != null && !(Number.isFinite(side) && side > 0)) throw bad("point", "the size of the picture is not known");
   let px = Math.round(x); let py = Math.round(y);
   if (coords === "norm1000") {
     if (!(width > 0 && height > 0)) throw bad("point", "take a picture of the screen first");
@@ -65,6 +69,8 @@ function num(verb, token) {
 }
 /** "#12" -> 12, else null. */
 const badgeOf = (s) => { const m = /^#(\d{1,3})$/.exec(stripMarkup(s)); return m && Number(m[1]) > 0 ? Number(m[1]) : null; };
+/** Control characters that are no key: the shell refuses a text with one of them (typed_text() in royal_sky.rs). Tab and line ends become steps of their own. */
+export const UNTYPABLE_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 const ESCAPES = Object.freeze({ n: "\n", t: "\t", '"': '"', "'": "'", "\\": "\\" });
 function unquote(s) {
   const t = String(s ?? "").trim();
@@ -76,7 +82,7 @@ function textArg(verb, rest, what) {
   const text = unquote(rest);
   if (!text) throw bad(verb, `${what} is missing`);
   if (text.length > MAX_TYPE_CHARS) throw bad(verb, `the text is longer than ${MAX_TYPE_CHARS} characters`);
-  if (/\u0000/.test(text)) throw bad(verb, "the text contains a character that cannot be typed");
+  if (UNTYPABLE_RE.test(text)) throw bad(verb, "the text contains a character that cannot be typed");
   return text;
 }
 const clampNotch = (v) => Math.max(-MAX_NOTCHES * NOTCH, Math.min(MAX_NOTCHES * NOTCH, Math.round(v)));
@@ -151,8 +157,8 @@ export function parseLine(line, opts = {}) {
       const size = (v, d) => (v === undefined ? d : Math.max(32, Math.min(16384, Math.round(num(verb, v))))); return { type: "zoom", ...at(t[0], t[1]), w: size(t[2], 640), h: size(t[3], 360) };
     }
     case "show_numbers": { const on = !/^(?:off|false|0)$/i.test(rest); return { type: "show_numbers", on }; }
-    case "done": return { type: "done", summary: unquote(rest).slice(0, 500) };
-    case "ask": return { type: "ask", question: textArg(verb, rest, "the question").slice(0, 500) };
+    case "done": return { type: "done", summary: safeSlice(unquote(rest), 0, 500) };
+    case "ask": return { type: "ask", question: safeSlice(textArg(verb, rest, "the question"), 0, 500) };
     default: throw new DslError("unknown_command", `unknown command "${verb.slice(0, 30)}"`);
   }
 }
@@ -197,6 +203,7 @@ export function parseText(text, opts) { const p = new LineParser(opts); return [
  * asked for alone. The shell refuses a text that still holds one. */
 export const MAX_SPLIT_STEPS = 40;
 export function splitTyped(a) {
+  if (a?.type === "type" && UNTYPABLE_RE.test(a.text)) throw bad("type", "the text contains a character that cannot be typed");
   if (a?.type === "type" && a.n) {
     const parts = splitTyped({ type: "type", text: a.text });
     if (parts.length >= MAX_SPLIT_STEPS) throw bad("type", "too many steps with the click");

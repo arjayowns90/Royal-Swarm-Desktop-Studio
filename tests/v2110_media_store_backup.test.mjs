@@ -13,9 +13,10 @@ import { DB_SCHEMA_VERSION } from "../server/db_store.mjs";
 import { createMediaRoutes } from "../server/media_routes.mjs";
 import { MEDIA_STORE_FILE, MEDIA_TABLES, STAGING_TTL_MS, createMediaStore, sniffMedia, stripImageMetadata } from "../server/media_store.mjs";
 import { StateStore } from "../server/state_store.mjs";
+import { mp4Bytes } from "./media_fixtures.mjs";
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
-const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypisom\0\0\x02\0isomiso2", "latin1"), Buffer.alloc(400, 7)]);
+const MP4 = mp4Bytes(400);
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v2110-store-")); const closers = []; let seq = 0;
 const tmp = (tag) => { const d = path.join(root, `${tag}-${++seq}`); fs.mkdirSync(d, { recursive: true }); return d; };
 after(async () => { for (const c of closers) { try { await c(); } catch { /* closed */ } } fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });

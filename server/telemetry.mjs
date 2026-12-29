@@ -116,12 +116,23 @@ export function runAgyUsage(agyPath, { timeoutMs = 20_000, execImpl = execHidden
  *   google_gemini: { ... } } -> { gclaude, gemini } readings (either may be absent). Used only to fill a window the
  * live `agy usage` probe did not report (agy missing / signed out / timed out). Never throws.
  * v1.1.9: a list of files is allowed (the old name hivemind_browser_usage.json is still written by other tools): each seat
- * takes its own freshest reading, the first on a tie, so a newer file without a seat never drops it.
+ * takes its own freshest reading, the first on a tie, so a newer file without a seat never drops it. v1.1.10: so does each of
+ * its two windows, with its own time and reset.
  */
-export function readBrowserUsage(files) {
-  const stamp = (x) => Math.max(x.weeklyAt, x.fiveHAt) || x.at; // the time of the file only when the seat has none
-  const out = {};
-  for (const r of [files].flat().map(readBrowserUsageFile)) for (const [seat, x] of Object.entries(r ?? {})) if (!out[seat] || stamp(x) > stamp(out[seat])) out[seat] = x;
+export function readBrowserUsage(files, now = Date.now()) {
+  const out = {}; const stamps = {};
+  for (const r of [files].flat().map(readBrowserUsageFile)) for (const [seat, x] of Object.entries(r ?? {})) {
+    for (const w of ["weekly", "fiveH"]) {
+      const at = x[`${w}At`] || x.at; // the time of the file only when the window has none
+      const key = `${seat} ${w}`;
+      if (x[`${w}Pct`] == null || at > now) continue; // v1.1.10: a reading from the future is wrong and would win for ever
+      const o = (out[seat] ||= { source: "browser", weeklyPct: null, weeklyResetsAt: null, weeklyAt: 0, fiveHPct: null, fiveHResetsAt: null, fiveHAt: 0, at: 0 });
+      if (key in stamps && at <= stamps[key]) continue;
+      for (const k of ["Pct", "ResetsAt", "At"]) o[w + k] = x[w + k];
+      stamps[key] = at;
+      o.at = Math.max(stamps[`${seat} weekly`] ?? 0, stamps[`${seat} fiveH`] ?? 0);
+    }
+  }
   return Object.keys(out).length ? out : null;
 }
 function readBrowserUsageFile(filePath) {

@@ -348,7 +348,7 @@ describe("the server", () => {
     const d = tmp(); crashed(at(d, OLD), "Which one?"); fs.linkSync(at(d, OLD), at(d, NEW)); fs.copyFileSync(at(d, `${OLD}-wal`), at(d, `${NEW}-wal`)); const was = snapshot(d);
     const child = spawn(process.execPath, [at(ROOT, "server", "index.mjs")], { env: { ...saved, PORT: "0", APPDATA: at(d, "..", "appdata"), ROYALSWARM_DATA_DIR: d, CLI_SWARM_STATE: at(d, "swarm.json") }, stdio: ["ignore", "ignore", "pipe"], windowsHide: true, timeout: 45_000 });
     let err = ""; child.stderr.on("data", (x) => { err += x; }); const code = await new Promise((r) => child.once("exit", r));
-    assert.equal(code, 76, err); assert.ok(err.includes(DB_CHECK_TEXT)); assert.deepEqual(snapshot(d), was);
+    assert.equal(code, 76, err); assert.ok(err.includes(DB_CHECK_TEXT)); const now = snapshot(d); delete now["server.lock"]; assert.deepEqual(now, was); // the lock of v1.1.10 (DAT-20) is the only new file
   });
 });
 

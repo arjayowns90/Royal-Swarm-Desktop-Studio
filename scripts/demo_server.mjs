@@ -131,7 +131,15 @@ export async function startDemo({ port = 0, metricsOptions = {}, serverOptions =
     // generic demo hardware specs for screenshots (live RAM / CPU readings stay real)
     hardwareOptions: { probe: async () => ({ cpuModel: "Demo 16-Core CPU", cpuCores: 16, totalRamGb: Math.round(os.totalmem() / 1024 ** 3 * 10) / 10, gpuModel: "Demo GPU 16 GB", vramTotalGb: 16, platform: process.platform, detectedAt: Date.now() }) },
     ...serverOptions,
-  });
+  }).catch((e) => { removeBase(); throw e; });
+  const close = async () => { try { await app.close(); } finally { for (let i = 0; i < 20 && !removeBase(); i++) await new Promise((r) => setTimeout(r, 100)); } };
+  // v1.1.10 (BUG-02): from here on a server is running. If the seeding fails, it is closed again and the first error is what the caller sees.
+  try { return { app, url: app.url, dataDir, homeDir, ...seedDemo({ app, baseDir, mainName, otherNames, N }), close }; }
+  catch (e) { try { await close(); } catch { /* the first error counts */ } throw e; }
+}
+
+/** Projects, chats, bees and tasks of the demo. Returns { projectDir, projectId, threadId }. */
+function seedDemo({ app, baseDir, mainName, otherNames, N }) {
   const { store } = app;
 
   // projects (the main one is a throwaway demo git repo, so the Diffs tab / git indicator show a real code diff)
@@ -192,8 +200,7 @@ export async function startDemo({ port = 0, metricsOptions = {}, serverOptions =
   app.scheduler.create({ title: "Daily Repo Digest", prompt: "Summarize yesterday's commits, open diffs, and next priorities every morning.", schedule: { kind: "daily", timeHHMM: "09:00" }, projectId: atlas.id, permissionMode: "readonly" });
   app.scheduler.create({ title: "Nightly Test Sweep", prompt: "Run the project test suite and flag regressions every night.", schedule: { kind: "daily", timeHHMM: "23:00" }, target: "/a", projectId: atlas.id, permissionMode: "review" });
 
-  const close = async () => { try { await app.close(); } finally { for (let i = 0; i < 20 && !removeBase(); i++) await new Promise((r) => setTimeout(r, 100)); } };
-  return { app, url: app.url, dataDir, homeDir, projectDir: atlasPath, projectId: atlas.id, threadId: t1.id, close };
+  return { projectDir: atlasPath, projectId: atlas.id, threadId: t1.id };
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;

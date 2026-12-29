@@ -266,7 +266,7 @@ function proposeArt({ files, allImages, detected, projectDir }) {
   const names = namesFor(candidates, engineRoot);
   const consumers = engineRoot ? [`${engineRoot}/**`] : [];
   const { found } = findConsumers(projectDir, candidates.map((f) => ({ key: f, file: f, names: names(f), consumers })), { skip: isScratch });
-  const problem = (f) => (RASTER.has(extOf(f)) ? inspectImageFile(projectDir, f).problem : null);
+  const problem = (f) => { const r = RASTER.has(extOf(f)) ? inspectImageFile(projectDir, f) : null; return r?.problem === "flat" && r.sure !== true ? null : r?.problem || null; }; // a guess is no reason to leave real art out
   const real = (list) => {
     const out = [];
     for (const f of list) {

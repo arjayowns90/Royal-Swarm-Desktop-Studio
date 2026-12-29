@@ -175,14 +175,19 @@ export function pathMatchesGlob(p, glob) {
   return false;
 }
 
-const PATH_TOKEN_RE = /(?<![\w])(?:[A-Za-z]:)?[\w.\-]*(?:[\\/][\w.\-*]+)+|[\w\-]+\.(?:mjs|cjs|js|rs|css|html|json|md|nsh|nsi|toml|ps1)\b/g;
+// v1.1.10: "(?=(x*))\1" takes a whole name at once and never gives a part of it back, and a name is only started at its first character. So the
+// time grows with the length of the text, also for 40,000 characters without a space.
+const URL_TOKEN_RE = /(?<![a-z0-9+.-])(?=([a-z0-9+.-]+))\1:\/\/\S+/gi;
+const PATH_TOKEN_RE = /(?:(?<!\w)[A-Za-z]:|(?<![\w.\-]))(?=([\w.\-]*))\1(?:[\\/][\w.\-*]+)+|(?<![\w\-])(?=([\w\-]+))\2\.(?:mjs|cjs|js|rs|css|html|json|md|nsh|nsi|toml|ps1)\b/g;
+/** No path is longer than this. */
+const MAX_PATH_CHARS = 4096;
 /** File / folder paths mentioned in free text (relative, absolute or a bare file name with a code extension). */
 export function extractPaths(text) {
   const out = new Set();
-  const noUrls = String(text || "").replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, " "); // URLs are never project files
+  const noUrls = String(text || "").replace(URL_TOKEN_RE, " "); // URLs are never project files
   for (const m of noUrls.matchAll(PATH_TOKEN_RE)) {
     const t = m[0].replace(/[.,;:)]+$/, "");
-    if (t.length > 1) out.add(t);
+    if (t.length > 1 && t.length <= MAX_PATH_CHARS) out.add(t);
   }
   return [...out];
 }

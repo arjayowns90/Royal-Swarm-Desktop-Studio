@@ -272,28 +272,54 @@ const readFrame = (file) => {
   const st = fs.statSync(file);
   return st.size > 0 && st.size <= MAX_FRAME_BYTES ? { name: path.basename(file), buffer: fs.readFileSync(file), mtimeMs: st.mtimeMs } : null;
 };
-/** "shot.png" itself, or the numbered pictures "shot0001.png" an engine writes for it, oldest number first. */
-function sequenceOf(file) {
+/** The numbered pictures "shot0001.png" an engine writes for "shot.png", oldest number first. */
+function numberedOf(file, { strict = false } = {}) {
   const ext = path.extname(file);
   const stem = path.basename(file, ext).toLowerCase();
   const dir = path.dirname(file);
-  if (isFile(file)) return [file];
   return (() => {
-    try { return fs.readdirSync(dir); } catch { return []; }
+    try { return fs.readdirSync(dir); } catch (e) { if (strict && e?.code !== "ENOENT") throw e; return []; }
   })().filter((n) => n.toLowerCase().startsWith(stem) && n.toLowerCase().endsWith(ext.toLowerCase()) && /^\d+$/.test(n.slice(stem.length, n.length - ext.length))).sort((a, b) => a.localeCompare(b, "en", { numeric: true })).map((n) => path.join(dir, n));
+}
+/** "shot.png" itself, or its numbered pictures. */
+const sequenceOf = (file) => (isFile(file) ? [file] : numberedOf(file));
+const notAFolder = (p, strict) => { try { return !fs.lstatSync(p).isDirectory(); } catch (e) { if (strict && e?.code !== "ENOENT") throw e; return false; } };
+/**
+ * v1.1.10 (B-03): every file a capture command may write over or leave behind: the picture itself AND its numbered siblings.
+ * strict: for the list made BEFORE a capture. Only ENOENT means "not there"; any other error throws, because a file that is missing in
+ * that list would be deleted afterwards as a picture of the run.
+ */
+const familyOf = (file, { strict = false } = {}) => [file, ...numberedOf(file, { strict })].filter((p) => notAFolder(p, strict));
+/** Move one file whole or not at all. Another drive cannot rename, so there it is a checked copy first. A link moves as a link. */
+function moveFile(from, to) {
+  try { fs.renameSync(from, to); return; } catch (e) { if (e?.code !== "EXDEV") throw e; }
+  const temp = path.join(path.dirname(to), `.rsds-move-${crypto.randomBytes(8).toString("hex")}.tmp`);
+  try {
+    const st = fs.lstatSync(from);
+    if (st.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(from), temp);
+    else {
+      fs.copyFileSync(from, temp, fs.constants.COPYFILE_EXCL);
+      if (sha256(fs.readFileSync(temp)) !== sha256(fs.readFileSync(from))) throw new Error("the copy is not the same as the file");
+      fs.utimesSync(temp, st.atime, st.mtime);
+    }
+    fs.renameSync(temp, to);
+  } catch (e) { fs.rmSync(temp, { force: true }); throw e; }
+  try { fs.unlinkSync(from); } catch (e) { fs.rmSync(to, { force: true }); throw e; } // still in its old place, so it did not move
 }
 const framesOf = (files) => pickEvenly(files, SAMPLED_FRAMES).map(readFrame).filter(Boolean);
 const failed = (r) => (r.aborted ? no("aborted") : no("capture_failed", oneLine(r.error || "the capture command failed", 200)));
 
 /** Godot's own side files next to assets and scripts. Our import may only add them for as long as the picture is taken. */
 const SIDE_FILE = /\.(?:import|uid)$/i;
-function sideFiles(dir) {
+const SIDE_FILES_MAX = 50_000;
+/** strict: for the list made before the import. A folder that cannot be read throws, so its side files are never taken for ours. */
+function sideFiles(dir, { strict = false } = {}) {
   const out = new Set();
   const todo = [dir];
-  while (todo.length && out.size < 50_000) {
+  while (todo.length && out.size < SIDE_FILES_MAX) {
     const at = todo.pop();
     let entries = [];
-    try { entries = fs.readdirSync(at, { withFileTypes: true }); } catch { continue; }
+    try { entries = fs.readdirSync(at, { withFileTypes: true }); } catch (e) { if (strict && e?.code !== "ENOENT") throw e; continue; }
     for (const e of entries) {
       if (e.isDirectory() && ![".godot", ".git", "node_modules"].includes(e.name)) todo.push(path.join(at, e.name));
       else if (e.isFile() && SIDE_FILE.test(e.name)) out.add(path.join(at, e.name));
@@ -315,8 +341,14 @@ async function captureGodot({ capture, cwd, outDir, godotPath, runCmd, signal, o
   const built = buildGodotCaptureCommand({ godotPath, projectDir, outDir, ...size, fps: capture?.fps, frames: capture?.frames, scene: pick.scene });
   if (!built.ok) return no("invalid_capture", built.reason);
   const cache = path.join(projectDir, ".godot");
-  const hadCache = fs.existsSync(cache);
-  const before = sideFiles(projectDir);
+  let hadCache = true;
+  let before;
+  try {
+    try { fs.lstatSync(cache); } catch (e) { if (e?.code !== "ENOENT") throw e; hadCache = false; }
+    before = sideFiles(projectDir, { strict: true });
+  } catch (e) {
+    return no("capture_failed", `the project folder could not be read completely (${oneLine(e?.code || e?.message || e, 80)}), so nothing was started`);
+  }
   try {
     // The switch is joined from two parts because a guard bans its plain text (BRW-03). Here it only runs Godot's importer.
     const imp = await runCheckCommand({ cmd: godotPath, args: [`--${["head", "less"].join("")}`, "--path", projectDir, "--import"], timeoutSec: 600 }, { cwd: projectDir, signal, runCmd: (c, o) => runCmd(c, { ...o, onRun, env: CAPTURE_ENV }) });
@@ -332,7 +364,8 @@ async function captureGodot({ capture, cwd, outDir, godotPath, runCmd, signal, o
     return { ok: true, rung: 1, startedAt, ...size, frames: framesOf(files), files, log: engineLog([r, imp.result], { projectDir, scrub: scrubWorkerText }) };
   } finally {
     // Runs on Stop and on errors too. The work is hashed again right after this, so a leftover file would read as changed work.
-    for (const f of sideFiles(projectDir))
+    // A list that was cut off at its limit cannot tell which files are new, so nothing is removed then.
+    if (before.size < SIDE_FILES_MAX) for (const f of sideFiles(projectDir))
       if (!before.has(f)) { try { fs.rmSync(f, { force: true }); } catch { /* the work check names it */ } }
     if (!hadCache) {
       try {
@@ -354,6 +387,10 @@ function godotCommandRisk(command, cwd) {
   return risk.ok ? null : no(risk.reason, risk.detail, { hits: risk.hits });
 }
 
+/** Where a project's own pictures wait while its capture command runs. A capture folder that still holds some is never removed. */
+const KEPT_DIR = "kept_files";
+const holdsKept = (dir) => { try { return fs.readdirSync(path.join(dir, "raw", KEPT_DIR)).length > 0; } catch (e) { return !["ENOENT", "ENOTDIR"].includes(e?.code); } };
+
 /** Rung 2 and 3: the project's own capture command from the approved contract. It runs hidden; only the grant differs. The project is left as it was. */
 async function captureCommand({ capture, cwd, outDir, rung, runCmd, signal, onRun }) {
   const { adapter: _adapter, output, width, height, ...cmd } = capture;
@@ -363,23 +400,47 @@ async function captureCommand({ capture, cwd, outDir, rung, runCmd, signal, onRu
   if (!v.ok) return no("invalid_capture", v.reason);
   const risk = godotCommandRisk(v.command, cwd);
   if (risk) return risk;
-  // The project's own picture waits outside the project. That way an old file never passes as new, and finally puts it back.
-  const kept = sequenceOf(file).map((from, i) => {
-    const to = path.join(outDir, `kept_${i}`);
-    fs.copyFileSync(from, to);
-    fs.rmSync(from, { force: true });
-    return { from, to };
-  });
+  // The project's own pictures wait outside the project. That way an old file never passes as new, and finally puts them back.
+  const backup = path.join(outDir, KEPT_DIR);
+  const kept = [];
+  let aside = false;
+  let result;
   try {
+    for (const from of familyOf(file, { strict: true })) {
+      fs.mkdirSync(backup, { recursive: true });
+      const to = path.join(backup, path.basename(from));
+      moveFile(from, to);
+      kept.push({ from, to }); // noted at once: a later file that cannot move must not cost this one
+    }
+    aside = true;
+    result = await run();
+  } catch (e) {
+    result = no("capture_failed", aside ? oneLine(e?.message || e, 200) : `the project's own picture could not be set aside (${oneLine(e?.code || e?.message || e, 80)}), so nothing was started`);
+  } finally {
+    // The folder is checked again: the command may have turned it into a link, and nothing outside the project is removed or written.
+    const folder = path.dirname(path.relative(path.resolve(cwd), file));
+    const inside = () => folder === "." || projectFile(cwd, folder.replace(/\\/g, "/")) !== null;
+    // Before everything was set aside the command never ran: what still lies there is the user's own.
+    if (aside && inside()) for (const f of familyOf(file)) { try { fs.rmSync(f, { force: true }); } catch { /* the work check names it */ } }
+    const lost = [];
+    for (const k of kept) {
+      try {
+        if (!inside()) throw new Error("the folder is now a link to another place");
+        fs.mkdirSync(path.dirname(k.from), { recursive: true });
+        moveFile(k.to, k.from);
+      } catch { lost.push(path.basename(k.from)); }
+    }
+    if (lost.length) result = no("restore_failed", `${lost.length === 1 ? "a picture" : `${lost.length} pictures`} of the project could not be put back (${lost.slice(0, 3).map((n) => oneLine(n, 80)).join(", ")})`, { keptFiles: lost });
+  }
+  return result;
+
+  async function run() {
     const startedAt = Date.now();
     const r = await runCmd(v.command, { cwd, signal, onRun, env: CAPTURE_ENV });
     if (!r.ok || signal?.aborted) return failed(signal?.aborted ? { aborted: true } : r);
     // Checked again after the run, and links are skipped: the command could have pointed the path at any picture on this PC.
     if (!projectFile(cwd, output)) return no("invalid_capture", "the picture left the project folder");
     return { ok: true, rung, startedAt, width, height, frames: framesOf(sequenceOf(file).filter((f) => !fs.lstatSync(f).isSymbolicLink())) };
-  } finally {
-    for (const f of sequenceOf(file)) { try { fs.rmSync(f, { force: true }); } catch { /* the work check names it */ } }
-    for (const k of kept) fs.copyFileSync(k.to, k.from);
   }
 }
 
@@ -483,11 +544,13 @@ export function createCaptureStore({ dataDir }) {
       return files.map((from, i) => { const buffer = fs.readFileSync(from); const file = `frame_${PROOF_FRAMES_SHOWN + i + 1}.png`; fs.writeFileSync(path.join(slot.dir, file), buffer, { flag: "wx" }); return { file, hash: sha256(buffer) }; });
     },
     dropRaw(slot) {
+      if (holdsKept(slot.dir)) return;
       try {
         fs.rmSync(slot.raw, { recursive: true, force: true, maxRetries: 3 });
       } catch { /* pruned with its folder */ }
     },
     drop(slot) {
+      if (holdsKept(slot.dir)) return;
       try { fs.rmSync(slot.dir, { recursive: true, force: true, maxRetries: 3 }); } catch { /* pruned later */ }
     },
     /** The stored bytes, or null when the file is gone or is no longer what was judged. */
@@ -508,7 +571,7 @@ export function createCaptureStore({ dataDir }) {
       } catch {
         return 0;
       }
-      const old = names.slice(0, -KEEP_CAPTURES).filter((n) => !keep.includes(n));
+      const old = names.slice(0, -KEEP_CAPTURES).filter((n) => !keep.includes(n) && !holdsKept(dirOf(projectId, n))); // v1.1.10: pictures that could not go back are the only copy
       for (const n of old) {
         try {
           fs.rmSync(dirOf(projectId, n), { recursive: true, force: true, maxRetries: 3 });
@@ -559,7 +622,7 @@ export function createProofService({ store, gate, dataDir, localImage = null, br
     try {
       const before = await integrationHash();
       const shot = await captureFrames({ pillar, cwd, outDir: place.raw, toolchain: adapter === "godot" ? toolchain(cwd) : null, holds: grants, runCmd, browserShot, signal, onRun });
-      if (!shot.ok) return shot;
+      if (!shot.ok) return shot.keptFiles ? { ...shot, detail: `${shot.detail}. Nothing is lost: copy ${shot.keptFiles.length === 1 ? "it" : "them"} back from the folder ${[PROOF_DIR, projectId, place.id, "raw", KEPT_DIR].join("/")} in the data folder of this app` } : shot;
       const proof = verifyCaptureProvenance({ frames: shot.frames, startedAt: shot.startedAt, width: shot.width, height: shot.height, hasMotion: pillar.hasMotion === true, references: references(pillar, cwd), integrationHash: { before, after: await integrationHash() }, recipeHash, contractRevision: revision, evidenceGrade: "captured" });
       if (!proof.ok) return no(proof.reason, proof.detail);
       const frames = captures.save(place, proof.shown);
@@ -601,7 +664,8 @@ export function createProofService({ store, gate, dataDir, localImage = null, br
       if (!output.ok || !same) facts.note = same ? output.detail : "the work changed while it was checked";
     } else {
       taken = await takePictures({ projectId, pillar, revision: st.revision, cwd, integrationHash, signal, onRun });
-      if (taken.reason === "aborted" || signal?.aborted) return { cancelled: true };
+      if (taken.keptFiles) notes.push(`The picture run did not end cleanly: ${taken.detail}.`);
+      if (taken.reason === "aborted" || signal?.aborted) return { cancelled: true, ...(notes.length ? { notes } : {}) };
       if (taken.reason === "busy") return { skipped: true, reason: `${taken.detail}. Run the Wax Seal again later.` }; // nothing was judged, so nothing changes
       const hash = await integrationHash();
       facts.integrationHash = hash;
@@ -700,6 +764,7 @@ export function createProofService({ store, gate, dataDir, localImage = null, br
 /** Hash of a Checkpointed project's changed files, the counterpart of a commit id. Order never matters. */
 export function hashFiles(root, files) {
   return hashInputs(Object.fromEntries([...new Set(files)].sort().map((f) => {
-    try { return [f, sha256(fs.readFileSync(path.join(root, f)))]; } catch { return [f, null]; }
+    const abs = path.join(root, f);
+    try { return [f, sha256(fs.lstatSync(abs).isSymbolicLink() ? Buffer.from(`link\0${fs.readlinkSync(abs)}`) : fs.readFileSync(abs))]; } catch { return [f, null]; } // a link counts as itself, never followed
   })));
 }

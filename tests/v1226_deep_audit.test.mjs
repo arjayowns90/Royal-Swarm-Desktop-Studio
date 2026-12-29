@@ -27,6 +27,7 @@ const { blockedRequestPatterns } = browserHelpers;
 import { extractYoutubeUrls } from "../server/capabilities.mjs";
 import { buildRouterState } from "../server/router.mjs";
 import { createPlanPanel } from "../web/plan_panel.js";
+import { workDir } from "./work_dirs.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), "utf8");
@@ -35,7 +36,7 @@ const cleanup = [];
 after(() => { for (const d of cleanup) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ } } });
 const tmpDir = (prefix = "hmd-v1226-") => { const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); cleanup.push(d); return d; };
 // project / extra folders outside AppData (cleanPermissionPath blocks AppData on Windows, like the parity suite)
-const wsDir = (prefix = "hmd-v1226-ws-") => { const d = fs.mkdtempSync(path.join(ROOT, prefix)); cleanup.push(d); return d; };
+const wsDir = (prefix = "hmd-v1226-ws-") => workDir(prefix);
 const makeStore = (dir = tmpDir()) => new StateStore({ dataDir: path.join(dir, "data"), swarmStatePath: path.join(dir, "swarm_state.json") });
 async function waitFor(fn, { timeout = 5000, step = 10, what = "condition" } = {}) {
   const t0 = Date.now();

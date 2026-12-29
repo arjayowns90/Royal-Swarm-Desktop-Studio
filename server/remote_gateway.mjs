@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { scrubWorkerText } from "./keystore.mjs";
+import { createSafeJson, wrongShape } from "./safe_json_store.mjs";
 
 // ---------------------------------------------------------------------------
 // Route allowlist (deny by default)
@@ -219,23 +220,24 @@ export function createDeviceTokenStore({ dataDir, now = Date.now } = {}) {
   if (typeof dataDir !== "string" || !dataDir) throw new Error("dataDir is required");
   const file = path.join(dataDir, "remote_devices.json");
   let devices = [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (parsed && Array.isArray(parsed.devices)) {
-      devices = parsed.devices.filter(
-        (d) => d && typeof d.deviceId === "string" && /^[0-9a-f]{64}$/.test(d.tokenHash || ""),
-      );
-    }
-  } catch {
-    devices = []; // missing or corrupt -> fail closed (no devices authorized)
-  }
+  const revokedNow = new Map(); // deviceId -> when. A revoke holds for this run, even when it could not be saved and the file is read again
 
   // R2-M3: lastSeenAt bumps from polls are coalesced. `savedSeen` remembers what is on disk per device; verify() only
   // writes when lastSeenAt moved >= DEVICE_LAST_SEEN_SAVE_MS, and flush() (pair / revoke / listener stop) writes the rest.
-  const savedSeen = new Map(devices.map((d) => [d.deviceId, d.lastSeenAt ?? null]));
+  const savedSeen = new Map();
   let seenDirty = false;
-  const save = () => {
-    writeJsonAtomic(file, { version: 1, devices });
+  // v1.1.10 (DAT-21): missing, busy or damaged -> fail closed (no device is let in). Busy or damaged is never saved over as "no devices".
+  const disk = createSafeJson({
+    file, dataDir, what: "Your paired phones", now,
+    decode: (j, lost) => (Array.isArray(j?.devices) ? j.devices : wrongShape()).filter((d) => (d && typeof d.deviceId === "string" && Array.isArray(d.scopes) && /^[0-9a-f]{64}$/.test(d.tokenHash || "")) || lost()),
+    adopt(rows) {
+      devices = rows || []; savedSeen.clear();
+      for (const d of devices) { savedSeen.set(d.deviceId, d.lastSeenAt ?? null); if (!d.revokedAt && revokedNow.has(d.deviceId)) d.revokedAt = revokedNow.get(d.deviceId); }
+    },
+    write: (rows) => writeJsonAtomic(file, { version: 1, devices: rows }),
+  });
+  const save = () => { // every caller asked disk.ready() before it changed anything
+    disk.save(devices);
     for (const d of devices) savedSeen.set(d.deviceId, d.lastSeenAt ?? null);
     seenDirty = false;
   };
@@ -245,10 +247,14 @@ export function createDeviceTokenStore({ dataDir, now = Date.now } = {}) {
     /** Persist any coalesced lastSeenAt bumps now (explicit pair / revoke / shutdown). */
     flush() {
       if (!seenDirty) return false;
+      disk.ready();
       save();
       return true;
     },
+    /** Throws 409 while a new device could not be saved. */
+    ready: () => disk.ready(),
     issue({ label = "Remote device", scopes = ["read", "approve"], ttlMs } = {}) {
+      disk.ready();
       const cleanScopes = [...new Set((Array.isArray(scopes) ? scopes : []).filter((s) => VALID_SCOPES.has(s)))];
       const token = crypto.randomBytes(32).toString("base64url");
       const t = now();
@@ -268,6 +274,7 @@ export function createDeviceTokenStore({ dataDir, now = Date.now } = {}) {
     },
     verify(token) {
       if (typeof token !== "string" || token.length < 16 || token.length > 256) return null;
+      disk.fresh();
       const hash = Buffer.from(sha256Hex(token), "hex");
       const t = now();
       let match = null;
@@ -277,25 +284,29 @@ export function createDeviceTokenStore({ dataDir, now = Date.now } = {}) {
         if (eq && !match) match = d;
       }
       if (!match || match.revokedAt || (match.expiresAt && match.expiresAt <= t)) return null;
+      let savable = true;
+      try { disk.ready(); } catch { savable = false; } // a phone that is allowed in stays allowed in; only the time is written later
       match.lastSeenAt = t;
       const onDisk = savedSeen.get(match.deviceId);
-      if (!Number.isFinite(onDisk) || t - onDisk >= DEVICE_LAST_SEEN_SAVE_MS) save();
+      if (savable && (!Number.isFinite(onDisk) || t - onDisk >= DEVICE_LAST_SEEN_SAVE_MS)) save();
       else seenDirty = true;
       return publicRecord(match);
     },
     revoke(deviceId) {
+      disk.ready();
       const d = devices.find((x) => x.deviceId === deviceId);
       if (!d || d.revokedAt) return false;
-      d.revokedAt = now();
+      d.revokedAt = now(); revokedNow.set(deviceId, d.revokedAt);
       save();
       return true;
     },
     revokeAll() {
+      disk.ready();
       const t = now();
       let n = 0;
       for (const d of devices) {
         if (!d.revokedAt) {
-          d.revokedAt = t;
+          d.revokedAt = t; revokedNow.set(d.deviceId, t);
           n += 1;
         }
       }
@@ -303,6 +314,7 @@ export function createDeviceTokenStore({ dataDir, now = Date.now } = {}) {
       return n;
     },
     list() {
+      disk.fresh();
       return devices.map(publicRecord);
     },
   };
@@ -482,6 +494,10 @@ export function handleRemotePair({ pairing, devices, body, clientIp = "unknown",
     audit?.log("pairing_attempt", { clientIp, ok: false, reason: "forbidden_fetch_site" });
     return { status: 403, body: { ok: false, reason: "forbidden" } };
   }
+  try { devices.ready?.(); } catch { // before the code is used up: a new phone could not be saved now
+    audit?.log("pairing_attempt", { clientIp, ok: false, reason: "store_unavailable" });
+    return { status: 409, body: { ok: false, reason: "store_unavailable" } };
+  }
   const pin = body && typeof body === "object" && typeof body.pin === "string" ? body.pin.trim() : "";
   const r = pairing.verifyPin(pin, { clientIp });
   if (!r.ok) {
@@ -555,7 +571,7 @@ export function createAuditLogger(logPath, { now = Date.now } = {}) {
 // ---------------------------------------------------------------------------
 
 const DEFAULT_WEB_DIR = fileURLToPath(new URL("../web/", import.meta.url));
-/** Mirrors the `<meta http-equiv="Content-Security-Policy">` tag in web/remote_companion.html exactly. */
+/** The `<meta http-equiv="Content-Security-Policy">` tag in web/remote_companion.html plus frame-ancestors, which counts only in a header. */
 export const REMOTE_GATEWAY_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 export const REMOTE_GATEWAY_MAX_BODY = 16 * 1024;

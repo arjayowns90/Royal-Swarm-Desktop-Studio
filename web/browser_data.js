@@ -606,7 +606,7 @@ export function createBrowserData(root, {
     }
     if (act === "clear-downloads") {
       try {
-        await reqDelete("/api/browser-data/downloads");
+        await reqDelete("/api/browser-data/downloads?all=1");
         downloads = []; renderDrawer();
       } catch (err) { toast(err.message || "Failed to clear downloads", { error: true }); }
       return;
@@ -681,16 +681,17 @@ export function createBrowserData(root, {
       const range = f.range.value;
       const now = Date.now();
       const sinceMs = range === "hour" ? now - 3_600_000 : range === "day" ? now - 86_400_000 : range === "week" ? now - 7 * 86_400_000 : 0;
+      const which = sinceMs ? `sinceMs=${sinceMs}` : "all=1"; // v1.1.10 (DAT-07): "everything" is always said, never the lack of a time
       const kinds = [];
       for (const k of ["history", "downloads", "cache", "cookies", "storage"]) if (f[k]?.checked) kinds.push(k);
       if (!kinds.length) { toast("Select at least one data type to clear", { ms: 1800 }); return; }
       try {
         if (kinds.includes("history")) {
-          await reqDelete(`/api/browser-data/history?sinceMs=${sinceMs}`);
+          await reqDelete(`/api/browser-data/history?${which}`);
           history = sinceMs === 0 ? [] : history.filter((h) => (h.visitedAt || 0) < sinceMs);
         }
         if (kinds.includes("downloads")) {
-          await reqDelete(`/api/browser-data/downloads?sinceMs=${sinceMs}`);
+          await reqDelete(`/api/browser-data/downloads?${which}`);
           downloads = sinceMs === 0 ? [] : downloads.filter((d) => (d.startedAt || 0) < sinceMs);
         }
         let nativeCleared = false;

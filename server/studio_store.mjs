@@ -10,6 +10,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { endOpenRecords } from "./council_end.mjs";
 import { inTransaction, recordUsageEvent } from "./db_store.mjs";
 import { defaultCaseInsensitive, normalizeDeptPath, validateOwnership } from "./studio_ownership.mjs";
 
@@ -533,7 +534,12 @@ export function createStudioStore(db, { dataDir = null, now = Date.now, exists =
       const hillRuns = park("hill_runs");
       // The worker that held each claim died with the app, so the claim is cleared; the task waits for Resume.
       const tasks = Number(q(`UPDATE studio_tasks SET status = ?, claim_token = NULL, updated_at = ? WHERE status IN (${active})`).run(PAUSED_ON_RESTART, at, ...ACTIVE_STUDIO_STATUSES).changes);
-      const councils = Number(q("UPDATE council_runs SET status = 'interrupted', updated_at = ? WHERE status = 'running'").run(at).changes);
+      const open = all("council_runs", "status = 'running'");
+      for (const run of open) { // v1.1.10: its seats and checkers died with the app too
+        endOpenRecords(run.result, "interrupted", "the app was closed");
+        update("council_runs", run.id, { status: "interrupted", ...(run.result ? { result: run.result } : {}), updatedAt: at });
+      }
+      const councils = open.length;
       return { jobs, hillRuns, tasks, councils };
     });
   }

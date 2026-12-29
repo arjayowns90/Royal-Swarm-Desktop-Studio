@@ -5,7 +5,7 @@
 //   backups/legacy/  copies that older versions left at the top level, moved here once
 //   cache/           internal, per-machine state that is rebuilt when missing (CACHE_FILES)
 // RoyalSwarm.db (+ -wal / -shm; hivemind.db before v1.1.9), rules.md, pc_specs.md, claude_rate_limits.json, fable_rate_limits.json,
-// shell-settings.json, window_state.json, ui_memory.json, browser_data.json and v2_migrated.marker stay at the top level:
+// shell-settings.json, window_state.json, ui_memory.json, browser_data.json, server.lock (v1.1.10) and v2_migrated.marker stay at the top level:
 // the Rust shell, external plugins or the user's own rules read them there.
 //
 // Readers never assume the move succeeded: findBackupFile() and readableCacheFile() still look at the old place, so a
@@ -28,7 +28,7 @@ export const ROOT_FILES = Object.freeze([
   "RoyalSwarm.db", "RoyalSwarm.db-wal", "RoyalSwarm.db-shm", "RoyalSwarm.db-journal",
   "hivemind.db", "hivemind.db-wal", "hivemind.db-shm", "hivemind.db-journal", "state.json", "v2_migrated.marker",
   "rules.md", "pc_specs.md", "claude_rate_limits.json", "fable_rate_limits.json",
-  "shell-settings.json", "window_state.json", "ui_memory.json", "browser_data.json",
+  "shell-settings.json", "window_state.json", "ui_memory.json", "browser_data.json", "server.lock",
 ]);
 /** ROOT_FILES for a look-up that ignores upper and lower case. */
 const ROOT_FILES_LOWER = Object.freeze(ROOT_FILES.map((n) => n.toLowerCase()));

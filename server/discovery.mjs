@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execHidden } from "./subprocess.mjs";
-import { execHiddenAsync, wasCut } from "./subprocess.mjs";
+import { execHiddenAsync } from "./subprocess.mjs";
 import { PROVIDER_SHORT, PROVIDER_NAMES } from "./providers_meta.mjs"; // v2.2.2 SET-05 single provider label source
 import { getExtraCliSpec } from "./extra_clis.mjs"; // v2.4 Wave C2: Cursor CLI / Grok Build adapters
 import { brandEnv } from "./brand_names.mjs"; // v1.1.9 (DAT-19)
@@ -411,14 +411,27 @@ export function discoverExtraCli(id, { overrides = {}, env = process.env, platfo
   return { cli: id, found: false, path: null, source: "not_found" };
 }
 
+/**
+ * v1.1.10: the version a CLI prints about itself, or null. A CLI that crashes at its start leaves Node's own "Node.js v24.1.0" and stack
+ * lines behind, and that is no version of the CLI.
+ */
+export function cliVersionOf(text) {
+  for (const line of String(text || "").split(/\r?\n/)) {
+    if (/^\s*(?:at\s|(?:node(?:\.js)?|npm|python|deno|bun)\b[\s@/]*v?\d)/i.test(line)) continue;
+    const m = /\d+\.\d+(?:\.\d+)?[^\s]*/.exec(line);
+    if (m) return m[0];
+  }
+  return null;
+}
+
 /** Hidden `--version` probe (`cursor agent --version` for the IDE launcher). Not installed -> no process at all. */
 export async function probeExtraCli(entry, { execImpl = execHiddenAsync, timeoutMs = 6000 } = {}) {
   const spec = getExtraCliSpec(entry?.cli);
   if (!entry?.found || !spec) return { ...entry, available: false, status: "not_installed", version: null };
   const r = await execImpl(entry.path, [...spec.subcommandFor(entry.path), "--version"], { timeout: timeoutMs, windowsHide: true });
   const text = `${r?.stdout || ""}\n${r?.stderr || ""}`.trim();
-  const version = (text.match(/\d+\.\d+(?:\.\d+)?[^\s]*/) || [null])[0];
-  if (!r?.ok && (!version || r?.cut === true)) return { ...entry, available: false, status: "version_check_failed", version: null, note: String(r?.error || "").slice(0, 160) };
+  const version = cliVersionOf(text);
+  if (!r?.ok || !version) return { ...entry, available: false, status: "version_check_failed", version: null, note: String(r?.error || "").slice(0, 160) };
   return { ...entry, available: true, status: "ok", version };
 }
 
@@ -495,9 +508,9 @@ export function verifyCli(entry, { timeoutMs = 6000, execImpl = execHidden } = {
       if (/not found|not installed|run .* to install/i.test(text) && entry.shim) {
         return resolve({ ...entry, verified: false, available: false, status: "shim_cli_not_installed", version: null, note: text.split(/\r?\n/)[0].slice(0, 160) });
       }
-      const version = (text.match(/\d+\.\d+(?:\.\d+)?[^\s]*/) || [null])[0];
-      if (err && (!version || wasCut(err))) {
-        return resolve({ ...entry, verified: false, available: false, status: "version_check_failed", version: null, note: String(err.message || "").slice(0, 160) });
+      const version = cliVersionOf(text);
+      if (err || (entry.cli && !version)) { // v1.1.10: exit code 0 and a version of its own
+        return resolve({ ...entry, verified: false, available: false, status: "version_check_failed", version: null, note: String(err?.message || "it printed no version").slice(0, 160) });
       }
       resolve({ ...entry, verified: true, available: true, status: "ok", version });
     });

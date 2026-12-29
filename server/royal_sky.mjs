@@ -6,11 +6,11 @@
 // Flow: observe() what is on the screen -> command() makes a plan -> approve() signs ONE step -> the shell does it ->
 // result() -> observe() again. No step is signed on an old look at the screen, and every new look classifies again.
 import crypto from "node:crypto";
-import fs from "node:fs";
 import path from "node:path";
-import { backupFile } from "./data_layout.mjs";
+import { safeSlice } from "./context_meter.mjs";
 import { computeUiaDelta, formatAction, indexBadges, instantMatch, linkRequest, matchTarget, normalizeElements, parseLine, parseText, splitTyped } from "./royal_sky_dsl.mjs";
 import { createEchoGuard, DEFAULT_MODE, MODES, resolveOpenUrl, SafetyGate, validateOpenUrl } from "./royal_sky_safety.mjs";
+import { createSafeJson, isPlainObject, wrongShape } from "./safe_json_store.mjs";
 import { writeJsonAtomic } from "./state_store.mjs";
 
 export const ROYAL_SKY_FILE = "royal_sky.json";
@@ -32,7 +32,7 @@ const BADGE_TYPES = Object.freeze(["click_badge", "move_badge", "drag_badge"]);
 const OPEN = Object.freeze(["pending", "preview", "approved", "running", "blocked"]);
 const err = (status, message, code) => Object.assign(new Error(message), { status, code });
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const text = (v, max) => String(v ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max);
+const text = (v, max) => safeSlice(String(v ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim(), 0, max);
 const int = (v) => (Number.isFinite(v) && Math.abs(v) < 1e6 ? Math.round(v) : null);
 const rectOf = (r) => (Array.isArray(r) && r.length === 4 && r.every((v) => int(v) !== null) ? r.map(int) : null);
 
@@ -53,7 +53,7 @@ function bindLine(line, values, opts) {
   const valueOf = (name) => {
     if (!Object.hasOwn(values, name) || !String(values[name] ?? "").trim()) throw err(400, `Please fill in "${name}"`, "missing_field");
     const v = String(values[name]); if (v.length > 2000) throw err(400, `"${name}" is too long`);
-    if (/\{\{|\}\}|[\uE000\uE001\u0000-\u0008\u000b-\u001f\u007f]/.test(v) || (/[\n\t]/.test(v) && verb !== "type")) throw err(400, `"${name}" contains characters that are not allowed`);
+    if (/\{\{|\}\}|[\uE000\uE001\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(v) || (/[\n\t]/.test(v) && verb !== "type")) throw err(400, `"${name}" contains characters that are not allowed`);
     if (!asText && !/^#?[\w+.-]{1,40}$/.test(v)) throw err(400, `"${name}" may only hold a number or a key here`);
     return v;
   };
@@ -111,20 +111,27 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
   let promoting = null; // The list whose first entry still owns a place while planning.
   let lastResult = null;
   const fresh = () => !stale && look && now() - look.at <= LOOK_MAX_AGE_MS;
-  let saved = load();
-
-  function load() {
-    const base = { speakBack: true, showNumbers: false, workflows: [] }; let raw;
-    try { raw = JSON.parse(fs.readFileSync(file, "utf8")); } catch (e) {
-      if (e?.code !== "ENOENT") { try { fs.copyFileSync(file, backupFile(dataDir, `${ROYAL_SKY_FILE}.corrupt-${now()}`)); } catch { /* unreadable: nothing to keep */ } } // a damaged file is kept in backups/, never silently replaced
-      return base;
-    }
-    if (!isObj(raw)) return base;
-    const workflows = [];
-    for (const w of Array.isArray(raw.workflows) ? raw.workflows.slice(0, MAX_WORKFLOWS) : []) { try { workflows.push({ id: String(w.id).replace(/[^\w-]/g, "").slice(0, 60) || crypto.randomUUID(), name: text(w.name, 80) || "Workflow", ...compileWorkflow(w.lines.join("\n")), createdAt: Number(w.createdAt) || 0 }); } catch { /* a line this version cannot read: the entry is skipped */ } }
-    return { speakBack: raw.speakBack !== false, showNumbers: raw.showNumbers === true, workflows };
-  }
-  const persist = () => writeJsonAtomic(file, { version: 1, ...saved });
+  let saved = { speakBack: true, showNumbers: false, workflows: [] }; // the defaults also count while the file is busy at the start
+  let kept = []; // workflows this version cannot read, exactly as they were saved. They are not shown, and written back with every save
+  // v1.1.10 (DAT-21): a damaged file is kept in backups/, a busy one is never saved over
+  const disk = createSafeJson({
+    file, dataDir, what: "The Royal-Sky settings and workflows", now,
+    decode(raw) {
+      if (!isPlainObject(raw) || (raw.workflows !== undefined && !Array.isArray(raw.workflows))) wrongShape();
+      const workflows = []; const unknown = [];
+      for (const w of raw.workflows || []) {
+        try {
+          if (workflows.length >= MAX_WORKFLOWS) throw new Error("over the limit");
+          workflows.push({ id: String(w.id).replace(/[^\w-]/g, "").slice(0, 60) || crypto.randomUUID(), name: text(w.name, 80) || "Workflow", ...compileWorkflow(w.lines.join("\n")), createdAt: Number(w.createdAt) || 0 });
+        } catch { unknown.push(w); }
+      }
+      return { saved: { speakBack: raw.speakBack !== false, showNumbers: raw.showNumbers === true, workflows }, unknown };
+    },
+    adopt: (v) => { saved = v?.saved || { speakBack: true, showNumbers: false, workflows: [] }; kept = v?.unknown || []; },
+    write: (next) => writeJsonAtomic(file, { version: 1, ...next, workflows: [...next.workflows, ...kept] }),
+  });
+  /** Saves first and shows it after that: a change that could not be saved did not happen. */
+  function keep(make) { disk.ready(); const next = make(saved); disk.save(next); saved = next; }
   const changed = () => { if (!closed) emit("royal_sky", { at: now() }); };
   const note = (kind, message, extra = {}) => {
     if (plan?.queued && ["approved", "run", "done", "failed", "rejected"].includes(kind)) {
@@ -235,7 +242,7 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
     for (let s = current(); s && s.risk === "safe_read" && s.state === "pending"; s = current()) {
       const a = s.action;
       if (a.type === "wait") { s.state = "running"; s.at = now(); const mine = epoch; const planId = plan.id; timer = setTimer(() => { timer = null; if (mine !== epoch || plan?.id !== planId || s.state !== "running") return; s.state = "done"; advance(); changed(); }, a.ms); timer?.unref?.(); return; }
-      if (a.type === "show_numbers" && saved.showNumbers !== a.on) { saved = { ...saved, showNumbers: a.on }; try { persist(); } catch { note("failed", "This setting could not be saved"); } }
+      if (a.type === "show_numbers" && saved.showNumbers !== a.on) { try { keep((was) => ({ ...was, showNumbers: a.on })); } catch { saved = { ...saved, showNumbers: a.on }; note("failed", "This setting could not be saved"); } }
       if (a.type === "zoom") zoom = { x: a.x, y: a.y, w: a.w, h: a.h, n: ++seq }; // the page enlarges this part of its picture
       if (a.type === "ask") { s.state = "done"; plan.question = a.question; closePlan("cancelled", "Waiting for your answer"); return; }
       if (a.type === "done") { s.state = "done"; plan.summary = a.summary || "Done"; closePlan("cancelled"); note("done", "Plan finished"); return; }
@@ -286,7 +293,7 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
 
   // ==== View ====
   const view = (s) => ({ id: s.id, content: s.action.text ?? s.action.url ?? null, points: s.action.points?.map((p) => [...p]), effect: s.effect || null, hint: s.hint || null, line: s.broken ? s.line : s.badge && !s.pin ? formatAction(s.badge) : formatAction(s.action) || s.line, type: s.action.type, label: s.action.label || null, badge: s.badge?.n ?? null, state: s.state, risk: s.risk, lock: s.lock, reasons: s.reasons || [], codes: s.codes || [], window: s.window ? { title: s.window.title, process: s.window.process } : null, at: s.action.x === undefined ? null : { x: s.action.x, y: s.action.y, x2: s.action.x2, y2: s.action.y2 }, error: s.error || null, sig: s.sig });
-  const snapshot = () => (expire(), {
+  const snapshot = () => (expire(), disk.fresh(), {
     queue: waiting.map((item) => ({ ...item })),
     mode, stopped, executor: Boolean(key), speakBack: saved.speakBack, showNumbers: saved.showNumbers, planning: planning ? { text: planning.text, steps: planning.steps } : null, lookNeeded: stale || !look,
     plan: plan && { id: plan.id, title: plan.title, source: plan.source, by: plan.by, question: plan.question, summary: plan.summary, steps: plan.steps.map(view), currentId: current()?.id || null },
@@ -294,18 +301,22 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
     badges: badges.map(({ n, name, role, x, y, rect }) => ({ n, name, role, x, y, rect })), delta, log: log.slice(0, 60), workflows: saved.workflows.map(({ id, name, lines, fields }) => ({ id, name, lines, fields })),
   });
   const coordsOpts = (coords) => ({ coords: coords === "norm1000" ? "norm1000" : "pixels", width: look?.width, height: look?.height });
-  const findWf = (id) => { const w = saved.workflows.find((x) => x.id === id); if (!w) throw err(404, "This workflow does not exist any more"); return w; };
+  const findWf = (id) => { disk.fresh(); const w = saved.workflows.find((x) => x.id === id); if (!w) throw err(404, "This workflow does not exist any more"); return w; };
 
   return {
     snapshot, emergencyStop,
+    /** v1.1.10 (SKY-03): the whole request is checked, then saved, and only then the mode, the plan and the queue change. */
     settings(b = {}) {
+      const prefs = {};
+      for (const k of ["speakBack", "showNumbers"]) if (b[k] !== undefined) { if (typeof b[k] !== "boolean") throw err(400, `${k} must be true or false`); prefs[k] = b[k]; }
+      if (b.zoom !== undefined && b.zoom !== null) throw err(400, "zoom can only be ended here");
       if (b.mode !== undefined) {
         if (!MODES.includes(b.mode)) throw err(400, `mode must be one of: ${MODES.join(", ")}`);
         if (b.mode === "approve_each") { if (stopped) throw err(409, "Royal-Sky is stopped. Click Resume first.", "stopped"); if (!key) throw err(409, "Only the Royal-Swarm desktop window can control other programs.", "no_shell"); }
-        if (b.mode !== mode) { waiting = []; lastResult = null; epoch++; if (plan?.steps.some((s) => s.state === "running")) closePlan("cancelled", "The mode was changed"); mode = b.mode; for (const s of plan?.steps || []) if (s.state === "approved") { s.state = "pending"; s.batch = false; } reclassify(); note("mode", mode === "dry_run" ? "Dry-Run is on" : "Approve Each is on"); advance(); }
       }
-      if (b.zoom !== undefined) { if (b.zoom !== null) throw err(400, "zoom can only be ended here"); zoom = null; }
-      for (const k of ["speakBack", "showNumbers"]) if (b[k] !== undefined) { if (typeof b[k] !== "boolean") throw err(400, `${k} must be true or false`); saved = { ...saved, [k]: b[k] }; persist(); }
+      if (Object.keys(prefs).length) keep((was) => ({ ...was, ...prefs }));
+      if (b.mode !== undefined && b.mode !== mode) { waiting = []; lastResult = null; epoch++; if (plan?.steps.some((s) => s.state === "running")) closePlan("cancelled", "The mode was changed"); mode = b.mode; for (const s of plan?.steps || []) if (s.state === "approved") { s.state = "pending"; s.batch = false; } reclassify(); note("mode", mode === "dry_run" ? "Dry-Run is on" : "Approve Each is on"); advance(); }
+      if (b.zoom === null) zoom = null;
       changed(); return snapshot();
     },
     /** `full`: a new picture came with it. Without one only windows and controls are looked at again, the shown picture stays. */
@@ -420,12 +431,12 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
     resume() { waiting = []; lastResult = null; planning?.abort.abort(); planning = null; if (stopped || mode !== DEFAULT_MODE) { epoch++; closePlan("cancelled", "Stopped"); note("resume", "Ready again, in Dry-Run"); } stopped = null; mode = DEFAULT_MODE; stale = true; reclassify(); changed(); return { state: snapshot(), ticket: key ? ticket("resume", {}) : null }; },
     workflows: {
       save({ id, name, steps } = {}) {
-        const n = text(name, 80); if (!n) throw err(400, "Please give the workflow a name"); const c = compileWorkflow(steps); const was = id ? findWf(id) : null;
+        const n = text(name, 80); if (!n) throw err(400, "Please give the workflow a name"); const c = compileWorkflow(steps); disk.ready(); const was = id ? findWf(id) : null;
         if (saved.workflows.some((w) => w !== was && w.name.toLowerCase() === n.toLowerCase())) throw err(409, "There is already a workflow with this name");
         if (!was && saved.workflows.length >= MAX_WORKFLOWS) throw err(409, `At most ${MAX_WORKFLOWS} workflows`);
-        const w = { id: was?.id || crypto.randomUUID(), name: n, ...c, createdAt: was?.createdAt || now() }; saved = { ...saved, workflows: was ? saved.workflows.map((x) => (x === was ? w : x)) : [...saved.workflows, w] }; persist(); changed(); return { workflow: w };
+        const w = { id: was?.id || crypto.randomUUID(), name: n, ...c, createdAt: was?.createdAt || now() }; keep((all) => ({ ...all, workflows: was ? all.workflows.map((x) => (x === was ? w : x)) : [...all.workflows, w] })); changed(); return { workflow: w };
       },
-      remove(id) { const w = findWf(id); saved = { ...saved, workflows: saved.workflows.filter((x) => x !== w) }; persist(); changed(); return { removed: w.id }; },
+      remove(id) { disk.ready(); const w = findWf(id); keep((all) => ({ ...all, workflows: all.workflows.filter((x) => x !== w) })); changed(); return { removed: w.id }; },
       preview({ id, values } = {}) { const gate = new SafetyGate(); return { steps: bindWorkflow(findWf(id), values, coordsOpts()).flatMap(splitTyped).map((a) => { const s = { action: a, badge: BADGE_TYPES.includes(a.type) ? a : null, pin: null, pin2: null }; const miss = s.badge ? pin(s) : ""; const d = gate.decide(s.action, contextOf(s)); return { line: formatAction(a), risk: d.risk, lock: d.lock, reasons: d.reasons, error: miss || d.blocked || null }; }) }; },
       run({ id, values } = {}) { if (stopped) throw err(409, "Royal-Sky is stopped. Click Resume first.", "stopped"); const w = findWf(id); const actions = bindWorkflow(w, values, coordsOpts()); planning?.abort.abort(); planning = null; newPlan(actions.map((action) => ({ action })), { source: "workflow", title: w.name }); return { state: snapshot() }; },
     },

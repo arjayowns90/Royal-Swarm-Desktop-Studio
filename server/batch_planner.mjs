@@ -16,7 +16,8 @@ export function parseBatchCommand(text) {
   const m = BATCH_RE.exec(text);
   if (!m) return null;
   const body = m[1];
-  const sep = body.indexOf("::");
+  const spaced = /\s::(?=\s|$)/.exec(body); // v1.1.10: "std::string" in the task is no separator when a " :: " stands behind it
+  const sep = spaced ? spaced.index + 1 : body.indexOf("::");
   if (sep < 0) return { template: body.trim(), targets: [] };
   const template = body.slice(0, sep).trim();
   const rest = body.slice(sep + 2);

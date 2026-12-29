@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { safeSlice } from "./context_meter.mjs";
 import { backupFile } from "./data_layout.mjs";
 import { writeFileAtomic } from "./state_store.mjs";
 import { DEFAULT_HOMEPAGE } from "../web/address_bar.js";
@@ -16,6 +17,7 @@ export const DOWNLOADS_MAX = 500;
 export const BROWSER_SAVE_DEBOUNCE_MS = 500;
 /** Download states that reach disk; live "progress" ticks stay in memory only. */
 export const DOWNLOAD_PERSIST_STATES = Object.freeze(["started", "paused", "resumed", "done", "failed", "canceled"]);
+const DOWNLOAD_STATES = Object.freeze(["started", "progress", "paused", "resumed", "done", "failed", "canceled"]);
 export const SEARCH_ENGINE_IDS = Object.freeze(["google", "duckduckgo", "bing", "brave", "perplexity", "custom"]);
 export const TRACKING_LEVELS = Object.freeze(["none", "basic", "balanced", "strict"]);
 export const POPUP_POLICIES = Object.freeze(["signin_only", "allow", "block"]);
@@ -37,7 +39,7 @@ export const DEFAULT_BROWSER_SETTINGS = Object.freeze({
 });
 
 const httpErr = (msg, status = 400) => Object.assign(new Error(msg), { status });
-const cleanText = (v, max = 300) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max) : "");
+const cleanText = (v, max = 300) => (typeof v === "string" ? safeSlice(v.replace(/[\u0000-\u001f\u007f]/g, " ").trim(), 0, max) : "");
 const newId = (prefix) => `${prefix}_${crypto.randomBytes(6).toString("hex")}`;
 
 export function cleanHttpUrl(raw, max = 8192) {
@@ -173,7 +175,7 @@ export function parseBookmarksImport(rawText) {
         const url = cleanHttpUrl(node.url);
         if (!url) return;
         const title = cleanText(node.name || node.title || url, 200) || url;
-        const folder = folderParts.filter(Boolean).join("/").slice(0, 120);
+        const folder = safeSlice(folderParts.filter(Boolean).join("/"), 0, 120);
         out.push({ title, url, folder, createdAt: Date.now() });
         return;
       }
@@ -219,7 +221,7 @@ export function parseBookmarksImport(rawText) {
       const url = cleanHttpUrl(rawUrl);
       if (!url) continue;
       const title = cleanText(decodeHtmlEntities(inner), 200) || url;
-      const folder = folderStack.filter(Boolean).join("/").slice(0, 120);
+      const folder = safeSlice(folderStack.filter(Boolean).join("/"), 0, 120);
       out.push({ title, url, folder, createdAt: Date.now() });
     }
   }
@@ -268,6 +270,72 @@ function defaultData() {
   };
 }
 
+// ---- v1.1.10 (DAT-21): one wrong value in the file (a number as a title, a list as a folder) made every later search or list fail.
+// Each field of a saved row has one kind. A row without its main field is left out, any other wrong field gets an empty value.
+const str = (v) => typeof v === "string"; const num = (v) => Number.isFinite(v) && v >= 0;
+const field = (ok, empty) => Object.freeze({ ok, empty });
+const NEEDED = (ok) => Object.freeze({ ok, needed: true });
+const TEXT = field(str, () => ""); const WHEN = field(num, () => 0); const WHEN_OR_NULL = field((v) => v === null || num(v), () => null);
+const HISTORY_ROW = Object.freeze({ id: field((v) => str(v) && v, () => newId("h")), url: NEEDED(cleanHttpUrl), title: TEXT, favicon: TEXT, visitedAt: WHEN, visitCount: field(num, () => 1) });
+const BOOKMARK_ROW = Object.freeze({ id: field((v) => str(v) && v, () => newId("bm")), url: NEEDED(cleanHttpUrl), title: TEXT, folder: TEXT, favicon: TEXT, createdAt: WHEN });
+const DOWNLOAD_ROW = Object.freeze({ id: field((v) => str(v) && v, () => newId("dl")), name: NEEDED(str), url: TEXT, path: TEXT, state: field((v) => DOWNLOAD_STATES.includes(v), () => "failed"), receivedBytes: WHEN, totalBytes: WHEN, dangerous: field((v) => typeof v === "boolean", () => false), startedAt: WHEN, finishedAt: WHEN_OR_NULL });
+function cleanRow(row, fields, onRepair) {
+  if (!row || typeof row !== "object" || Array.isArray(row)) { onRepair(); return null; }
+  const out = { ...row };
+  for (const [key, f] of Object.entries(fields)) {
+    if (f.ok(row[key])) continue;
+    if (f.needed) { onRepair(); return null; }
+    out[key] = f.empty();
+    if (row[key] !== undefined) onRepair(); // a field an older version did not have yet is no damage
+  }
+  for (const key of ["conflict", "conflictSource"]) if (key in out && !str(out[key])) { delete out[key]; onRepair(); }
+  return out;
+}
+
+/**
+ * v1.1.10 (DAT-07): what a DELETE of the history or the downloads names: exactly one of id, sinceMs (a time above 0) and all.
+ * In the address `all` is "1", in the body the boolean true. Nothing, two at once or anything unclear is a 400, never "delete everything".
+ */
+export function deleteSelector(query, body = {}) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw httpErr("a JSON object is required");
+  const picked = {};
+  for (const name of ["id", "sinceMs", "all"]) {
+    const asked = query.getAll(name); const inBody = Object.hasOwn(body, name) && body[name] !== null && !(name === "all" && body.all === false);
+    if (asked.length + (inBody ? 1 : 0) > 1) throw httpErr(`${name} was given more than once`);
+    if (!asked.length && !inBody) continue;
+    const raw = inBody ? body[name] : asked[0];
+    if (name === "id") { if (typeof raw !== "string" || !raw.trim()) throw httpErr("id must be the id of one entry"); picked.id = raw; }
+    else if (name === "all") { if (raw !== (inBody ? true : "1")) throw httpErr("all must be 1 in the address or true in the body"); picked.all = true; }
+    else {
+      const n = inBody ? raw : /^\d{1,16}$/.test(raw) ? Number(raw) : NaN;
+      if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) throw httpErr("sinceMs must be a time in milliseconds above 0");
+      picked.sinceMs = n;
+    }
+  }
+  if (Object.keys(picked).length !== 1) throw httpErr("name exactly one of id, sinceMs or all");
+  return picked;
+}
+/** Which rows a checked selector removes. Refuses an unclear one here too, so no caller can empty a list by accident. */
+function removedBy({ id = null, sinceMs = null, all = false } = {}, when) {
+  if ((id !== null) + (sinceMs !== null) + (all !== false) !== 1 || (id !== null && (typeof id !== "string" || !id)) || (sinceMs !== null && !(Number.isFinite(sinceMs) && sinceMs > 0)) || (all !== false && all !== true)) throw httpErr("name exactly one of id, sinceMs or all");
+  return (row) => all || (id !== null ? row.id === id : (row[when] || 0) >= sinceMs);
+}
+
+const RESERVED_NAME_RE = /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9]|lpt[0-9]) *(?:\.|$)/i;
+const SAME_NAME_MAX = 500;
+/** v1.1.10 (DAT-07): saves a page as a new file and never over an older one: "Page.mhtml", "Page (2).mhtml", ... Returns { name, path }. */
+export function savePageFile(folder, title, content) {
+  let stem = String(title || "page").replace(/[^\w .-]/g, "_").trim().slice(0, 80).replace(/\.mhtml$/i, "").replace(/[ .]+$/, "") || "page";
+  if (RESERVED_NAME_RE.test(stem)) stem = `_${stem}`; // Windows takes "con.mhtml" for a device
+  for (let n = 1; n <= SAME_NAME_MAX; n++) {
+    const name = `${stem}${n > 1 ? ` (${n})` : ""}.mhtml`; const dest = path.join(folder, name);
+    let fd; try { fd = fs.openSync(dest, "wx"); } catch (e) { if (e?.code === "EEXIST" || e?.code === "EISDIR") continue; throw e; }
+    try { fs.writeFileSync(fd, content, "utf8"); } catch (e) { try { fs.closeSync(fd); } catch { /* the first error counts */ } fd = null; try { fs.unlinkSync(dest); } catch { /* same */ } throw e; } finally { if (fd !== null) fs.closeSync(fd); }
+    return { name, path: dest };
+  }
+  throw httpErr(`there are already ${SAME_NAME_MAX} saved pages with this name`, 409);
+}
+
 /**
  * Create the persistent browser store backed by `<dataDir>/browser_data.json`.
  */
@@ -275,18 +343,29 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
   const dir = path.resolve(String(dataDir || "."));
   const dataPath = path.join(dir, "browser_data.json");
 
-  /** The saved text as data, or null when it is damaged. */
+  /** The saved text as data, or null when it is damaged. v1.1.10 (DAT-21): `repaired` says that a row was left out or got a wrong field replaced. */
+  let repaired = false;
   function parse(text) {
     let raw;
-    try { raw = JSON.parse(text); } catch { return null; }
+    try { raw = JSON.parse(text.replace(/^\uFEFF/, "")); } catch { return null; }
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
     const out = defaultData();
-    out.history = Array.isArray(raw.history) ? raw.history.filter((h) => h && cleanHttpUrl(h.url)).slice(0, HISTORY_MAX) : [];
-    out.bookmarks = Array.isArray(raw.bookmarks) ? raw.bookmarks.filter((b) => b && cleanHttpUrl(b.url)).slice(0, BOOKMARKS_MAX) : [];
-    out.downloads = Array.isArray(raw.downloads) ? raw.downloads.filter((d) => d && typeof d.name === "string").slice(0, DOWNLOADS_MAX) : [];
+    const rows = (key, clean, max) => {
+      if (raw[key] === undefined) return [];
+      if (!Array.isArray(raw[key])) { repaired = true; return []; }
+      return raw[key].map((row) => cleanRow(row, clean, () => { repaired = true; })).filter(Boolean).slice(0, max);
+    };
+    out.history = rows("history", HISTORY_ROW, HISTORY_MAX);
+    out.bookmarks = rows("bookmarks", BOOKMARK_ROW, BOOKMARKS_MAX);
+    out.downloads = rows("downloads", DOWNLOAD_ROW, DOWNLOADS_MAX);
     out.siteZoom = normalizeSiteZoom(raw.siteZoom, {});
     out.sitePermissions = normalizeSitePermissions(raw.sitePermissions, {});
-    try { out.settings = normalizeBrowserSettings(raw.settings, DEFAULT_BROWSER_SETTINGS); } catch { out.settings = { ...DEFAULT_BROWSER_SETTINGS }; }
+    const settings = raw.settings && typeof raw.settings === "object" && !Array.isArray(raw.settings) ? raw.settings : {};
+    for (const k of Object.keys(DEFAULT_BROWSER_SETTINGS)) { // one bad value costs that setting only
+      if (!Object.hasOwn(settings, k)) continue;
+      if (typeof settings[k] !== typeof DEFAULT_BROWSER_SETTINGS[k]) { repaired = true; continue; }
+      try { out.settings = normalizeBrowserSettings({ [k]: settings[k] }, out.settings); } catch { repaired = true; }
+    }
     out.googleProfile = normalizeGoogleProfile(raw.googleProfile);
     return out;
   }
@@ -309,18 +388,20 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
       try { text = readSaved(); break; } catch (e) { if (left <= 1) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40); }
     }
     const saved = text.trim() ? parse(text) : data;
-    if (saved) data = saved; else { damaged = true; try { keepDamaged(); } catch { /* tried again before the first save */ } }
+    if (saved) data = saved;
+    if (!saved || repaired) { damaged = true; try { keepDamaged(); } catch { /* tried again before the first save */ } }
   } catch { unread = true; }
   function keepDamaged() {
-    fs.copyFileSync(dataPath, backupFile(dir, `browser_data.json.corrupt.${Date.now()}`));
-    damaged = false;
+    fs.copyFileSync(dataPath, backupFile(dir, `browser_data.json.corrupt-${Date.now()}`));
+    damaged = false; repaired = false;
   }
   /** Before anything is written: what could not be read or copied at the start. Throws while it still cannot. */
   function settleSaved() {
     if (unread) {
       const text = readSaved();
       const saved = text.trim() ? parse(text) : defaultData();
-      if (saved) { for (const make of later) make(saved); data = joined(data, saved); } else damaged = true;
+      if (saved) { for (const make of later) make(saved); data = joined(data, saved); }
+      if (!saved || repaired) damaged = true;
       later.length = 0;
       unread = false;
     }
@@ -333,7 +414,7 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
     const plus = (key, id, max) => [...mine[key], ...saved[key].filter((x) => !mine[key].some((y) => id(y) === id(x)))].slice(0, max);
     return {
       ...saved,
-      history: plus("history", (h) => h.url, HISTORY_MAX), bookmarks: plus("bookmarks", (b) => b.url, BOOKMARKS_MAX), downloads: plus("downloads", (d) => d.id ?? d.name, DOWNLOADS_MAX),
+      history: plus("history", (h) => h.url, HISTORY_MAX), bookmarks: plus("bookmarks", (b) => `${b.folder}\0${b.url}`, BOOKMARKS_MAX), downloads: plus("downloads", (d) => d.id ?? d.name, DOWNLOADS_MAX),
     };
   }
 
@@ -410,10 +491,10 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
       return item;
     },
 
-    deleteHistory({ id = null, sinceMs = null, all = false } = {}) {
+    deleteHistory(which) {
+      const gone = removedBy(which, "visitedAt");
       const before = data.history.length;
-      const cut = !id && !all && Number(sinceMs) > 0 && Number.isFinite(Number(sinceMs)) ? Number(sinceMs) : null;
-      change((d) => { d.history = d.history.filter((h) => (id ? h.id !== id : cut !== null && (h.visitedAt || 0) < cut)); });
+      change((d) => { d.history = d.history.filter((h) => !gone(h)); });
       if (data.history.length !== before || unread) save();
       return { removed: before - data.history.length, remaining: data.history.length };
     },
@@ -623,7 +704,7 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
       const id = cleanText(entry?.id || "", 64) || newId("dl");
       const url = cleanHttpUrl(entry?.url || "", 8192);
       const filePath = cleanText(entry?.path || "", 1024);
-      const state = ["started", "progress", "paused", "resumed", "done", "failed", "canceled"].includes(entry?.state) ? entry.state : "started";
+      const state = DOWNLOAD_STATES.includes(entry?.state) ? entry.state : "started";
       const receivedBytes = Math.max(0, Number(entry?.receivedBytes) || 0);
       const totalBytes = Math.max(0, Number(entry?.totalBytes) || 0);
       const dangerous = Boolean(entry?.dangerous);
@@ -658,10 +739,10 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
       return item;
     },
 
-    deleteDownloads({ id = null, sinceMs = null, all = false } = {}) {
+    deleteDownloads(which) {
+      const gone = removedBy(which, "startedAt");
       const before = data.downloads.length;
-      const cut = !id && !all && Number(sinceMs) > 0 && Number.isFinite(Number(sinceMs)) ? Number(sinceMs) : null;
-      change((x) => { x.downloads = x.downloads.filter((d) => (id ? d.id !== id : cut !== null && (d.startedAt || 0) < cut)); });
+      change((x) => { x.downloads = x.downloads.filter((d) => !gone(d)); });
       if (data.downloads.length !== before || unread) save();
       return { removed: before - data.downloads.length, remaining: data.downloads.length };
     },

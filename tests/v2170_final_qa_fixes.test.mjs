@@ -43,6 +43,7 @@ import { beePlacer } from "../web/bees_panel.js";
 import { createCouncilLauncher } from "../web/council_start.js";
 import { createPlanTemplates as createPlanForm } from "../web/plan_templates.js";
 import { councilDecisionHtml, createCouncilPane } from "../web/studio_council_view.js";
+import { mp4Bytes } from "./media_fixtures.mjs";
 
 const made = [];
 const tmp = (name) => { const d = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), `hmd-final-${name}-`))); made.push(d); return d; };
@@ -404,7 +405,7 @@ describe("items 13 and 20: Studio, stop orders and efforts", { concurrency: 3 },
 
 describe("items 16 and 17: Kling, the graphics card and batches", () => {
   const KEY = "kling-test-key-0123456789abcdefghij"; let n = 0; const open = []; after(async () => { for (const c of open.reverse()) await c().catch?.(() => {}); });
-  const PIC = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"); const png = (w, h) => { const b = Buffer.alloc(64, 1); PIC.copy(b, 0, 0, 24); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return b; }; const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypisom", "latin1"), Buffer.alloc(200, 7)]);
+  const PIC = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"); const png = (w, h) => { const b = Buffer.alloc(64, 1); PIC.copy(b, 0, 0, 24); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return b; }; const MP4 = mp4Bytes();
   async function studio(extra = {}) {
     const dataDir = tmp(`media${++n}`); const proj = tmp("proj"); const store = new StateStore({ dataDir, storage: "json", swarmStatePath: path.join(dataDir, "s.json") }); const pid = store.addProject({ name: "Demo", path: proj }).id; const o = { heavyWorkers: new Set(), updateHold: null, heavyActive() { return this.heavyWorkers.size; }, wakeGuardWaiters() {} };
     const m = createMediaStudio({ store, dataDir, homeDir: proj, keystore: createKeyStore({ dataDir, protector: "aes" }), orchestrator: () => o, listRuns: () => [], checkHardware: async () => ({ ok: true }), getProtocol: () => "normal", refreshSecrets: async () => {}, openOutput: async () => Object.assign(Readable.from([MP4]), { headers: {} }), ...extra }); open.push(async () => { await m.close(); await store.close?.(); });

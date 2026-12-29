@@ -4,7 +4,7 @@ import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { findBrowser, rmDirRetry } from "../scripts/boot_probe.mjs";
+import { findBrowser, rmDirRetry } from "../scripts/boot_probe.mjs"; import { workDir } from "./work_dirs.mjs";
 import { startDemo } from "../scripts/demo_server.mjs";
 import { openCdpPage } from "../scripts/v1210_scrubber_proof.mjs";
 import { drawMediaArt, mediaDemoOptions, seedMediaDemo } from "../scripts/media_demo.mjs";
@@ -18,7 +18,7 @@ describe("v2.16.0 in the window", { skip: chrome ? false : "no Chrome / Edge", t
   const shot = async (name) => { if (!process.env.MEDIA_UI_SHOT) return; fs.mkdirSync(process.env.MEDIA_UI_SHOT, { recursive: true }); await page.screenshot(path.join(process.env.MEDIA_UI_SHOT, `${name}.png`)); };
   const fits = async (sel, what) => { const o = await ev(`(() => { const b = document.querySelector(${J(sel)}); const r = b.getBoundingClientRect(); return { w: b.scrollWidth - b.clientWidth, out: [...b.querySelectorAll("*")].filter((e) => e.getBoundingClientRect().right > r.right + 1 && !e.closest(".med-stage, .med-card-in, option, pre")).map((e) => e.className || e.tagName).slice(0, 4) }; })()`); assert.deepEqual(o, { w: 0, out: [] }, what); };
   before(async () => {
-    demo = await startDemo({ serverOptions: { requireAuth: true, mediaOptions: { ...mediaDemoOptions(), upscaleOptions: { platform: "win32", fetchImpl: async (u) => { downloads.push(u); return new Promise(() => {}); } } } } }); pid = demo.projectId; dir = demo.app.store.getProject(pid).path;
+    demo = await startDemo({ tmpRoot: workDir("rsds-v2160-"), serverOptions: { requireAuth: true, mediaOptions: { ...mediaDemoOptions(), upscaleOptions: { platform: "win32", fetchImpl: async (u) => { downloads.push(u); return new Promise(() => {}); } } } } }); pid = demo.projectId; dir = demo.app.store.getProject(pid).path;
     page = await openCdpPage(`${demo.url}/?noReveal=1#token=${encodeURIComponent(demo.app.accessToken)}`); await page.viewport(1440, 900); await page.openThread(demo.threadId); seeded = await seedMediaDemo({ call, projectId: pid, art: await drawMediaArt(page.evaluate), tmpDir: demo.dataDir });
     fs.writeFileSync(path.join(dir, "story.md"), "## Characters\n- Mara: a sailor with a red scarf\n- Old Finn: the harbor master, white beard\n\n## Scenes\n### The last boat\nThe harbor is empty and the lamp goes out.\n"); await click('#tabs .tab[data-tab="media"]'); await see(`document.querySelectorAll(".med-card").length === 6`);
   });

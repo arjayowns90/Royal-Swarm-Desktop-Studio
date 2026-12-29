@@ -10,7 +10,9 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
-import { SERVICE_TOKENS_ALL, SERVICE_TOKEN_STARTS } from "./secret_patterns.mjs";
+import { KEY_SHAPES_ALL, KEY_SHAPE_STARTS, SERVICE_TOKENS_ALL, SERVICE_TOKEN_STARTS, createKeyBlockFilter, maskKeyBlocks } from "./secret_patterns.mjs";
+import { backupFile } from "./data_layout.mjs";
+import { createSafeJson, isPlainObject, isStoreUnavailable, STORE_UNAVAILABLE, wrongShape } from "./safe_json_store.mjs";
 import { writeFileAtomic } from "./state_store.mjs";
 import { psHiddenArgs, spawnHidden } from "./subprocess.mjs";
 
@@ -66,6 +68,8 @@ export function scrubWorkerText(text, secrets = []) {
   // a lowercase, word-bounded sk-ant-... was caught: SK-ANT-..., xsk-ant-..., OpenAI, GitHub, Google keys, Bearer
   // tokens and ?key= URL parameters all reached saved logs untouched.
   for (const re of SERVICE_TOKENS_ALL) s = s.replace(re, "[redacted]"); // GitLab, Slack, npm, Hugging Face (DAT-16)
+  s = maskKeyBlocks(s); // v1.1.10: a private key, from its first line to its last
+  for (const [re, as] of KEY_SHAPES_ALL) s = s.replace(re, as); // v1.1.10: AWS, Stripe, OpenAI, sign-in tokens, passwords in addresses and npm lines
   return s
     .replace(/sk-ant-[A-Za-z0-9_-]{8,}/gi, "[redacted]")
     .replace(/\bsk-(?:proj-|svcacct-|admin-)[A-Za-z0-9_-]{20,}/g, "[redacted]")
@@ -92,7 +96,11 @@ export function scrubWorkerText(text, secrets = []) {
  */
 const CRED_CHAR = /[A-Za-z0-9._~+/=\-?&:%]/;
 /** Well-known credential prefixes (lower-case; compared case-insensitively). */
-const CRED_PREFIXES = Object.freeze(["bearer", "sk-", "xsk-", "ek-", "rk-", "pk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "aiza", ...SERVICE_TOKEN_STARTS]);
+const CRED_PREFIXES = Object.freeze(["bearer", "sk-", "xsk-", "ek-", "rk-", "pk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "aiza", ...KEY_SHAPE_STARTS, ...SERVICE_TOKEN_STARTS]);
+/** v1.1.10: these two may hold signs that end a run of credential characters: a password in an address, and an npm line. */
+const OPEN_VALUE = /(?::\/\/[^\s/@"'<>${}]{1,1024}|(?<![.\w])_auth(?:Token)?(?:\s{0,8}|\s{0,8}=\s{0,8}["']?[^\s"']{0,1024}))$/;
+/** The same before a stop: the first half of "://" too, behind the name of a protocol. */
+const OPEN_ADDRESS = /\b(?:(?:https?|wss?|ftps?|sftp|ssh|git|smtps?|imaps?|ldaps?|amqps?|rediss?|mysql|mariadb|mssql|postgres(?:ql)?|mongodb(?:\+srv)?):|[A-Za-z][\w+.-]{1,20}:\/{1,2})$/i;
 const URL_SECRET_PARAM = /[?&](?:key|api_key|apikey|access_token|token)=?$|[?&](?:key|api_key|apikey|access_token|token)=[^&\s"'<>#]*$/i;
 /**
  * v1.2.26 audit R3: does this held tail look like the beginning of a credential? true when a "Bearer" is held, a
@@ -103,7 +111,7 @@ export function looksLikeCredentialStart(tail, secrets = []) {
   const t = String(tail || "");
   if (!t) return false;
   if (/^\s*bearer\b/i.test(t) || /\bbearer\s*$/i.test(t)) return true;
-  if (URL_SECRET_PARAM.test(t)) return true;
+  if (URL_SECRET_PARAM.test(t) || OPEN_VALUE.test(t) || OPEN_ADDRESS.test(t)) return true;
   const low = t.toLowerCase();
   const secs = (Array.isArray(secrets) ? secrets : []).filter((k) => typeof k === "string" && k.length >= 8);
   for (let k = 0; k < t.length; k++) {
@@ -124,6 +132,7 @@ export function createStreamScrubber(scrub = (s) => s, { maxHold = 8192, overflo
   const fn = typeof scrub === "function" ? scrub : (s) => s;
   const secretList = () => { try { const v = typeof secrets === "function" ? secrets() : secrets; return Array.isArray(v) ? v : []; } catch { return []; } };
   let pending = "";
+  const keys = createKeyBlockFilter(); // v1.1.10 (DAT-16): what is inside a private key never reaches `pending`
   const safeCut = (s) => {
     // hold the trailing run of credential characters (a credential is made only of these) ...
     let i = s.length;
@@ -131,6 +140,8 @@ export function createStreamScrubber(scrub = (s) => s, { maxHold = 8192, overflo
     // ... and a "Bearer " right before it, so the Bearer pattern still sees its token in the same piece
     const m = /\bbearer\s+$/i.exec(s.slice(0, i));
     if (m) i = m.index;
+    const open = OPEN_VALUE.exec(s.slice(-2100));
+    if (open) i = Math.min(i, s.length - open[0].length);
     if (s.length - i > maxHold) {
       // giant credential-character run: release all but <= maxHold chars, preferably at a non-credential character
       const floor = s.length - maxHold; const limit = s.length - overflowKeep;
@@ -144,7 +155,7 @@ export function createStreamScrubber(scrub = (s) => s, { maxHold = 8192, overflo
   return {
     push(chunk) {
       if (chunk == null || chunk === "") return "";
-      pending += String(chunk);
+      pending += keys.push(String(chunk));
       const cut = safeCut(pending);
       if (cut <= 0) return "";
       const out = pending.slice(0, cut);
@@ -152,16 +163,18 @@ export function createStreamScrubber(scrub = (s) => s, { maxHold = 8192, overflo
       return fn(out) || "";
     },
     flush() {
+      pending += keys.end();
       if (!pending) return "";
       return release();
     },
     /** v1.2.26 audit R3: release the tail before a non-text event - unless it looks like a half credential. */
     softFlush() {
+      if (!keys.open) pending += keys.end();
       if (!pending) return "";
       if (looksLikeCredentialStart(pending, secretList())) return "";
       return release();
     },
-    get pending() { return pending.length; },
+    get pending() { return pending.length + keys.size; },
   };
 }
 
@@ -206,14 +219,25 @@ export function dpapi(op, inputB64, { spawnImpl = spawn, timeoutMs = 15_000 } = 
 
 // ---------------------------------------------------------------- AES-256-GCM (POSIX fallback / tests)
 
-function loadOrCreateMasterKey(keyPath) {
-  try {
-    const raw = Buffer.from(fs.readFileSync(keyPath, "utf8").trim(), "base64");
-    if (raw.length === 32) return raw;
-  } catch { /* create below */ }
+const keyRefused = (message, cause) => Object.assign(new Error(message, { cause }), { status: 409, code: STORE_UNAVAILABLE });
+/**
+ * v1.1.10 (DAT-21): the master key of the AES records. Only `create: true` (a value is being saved, and no record needs the old key) may
+ * make a new one: a replacement key would leave every value saved so far unreadable for good. Reading never writes.
+ */
+export function loadMasterKey(keyPath, { create = false } = {}) {
+  let bytes = null;
+  try { bytes = fs.readFileSync(keyPath); } catch (e) {
+    if (e?.code !== "ENOENT") throw keyRefused("secrets.key cannot be read right now, so nothing was changed. Try again in a moment.", e);
+  }
+  const raw = bytes && Buffer.from(bytes.toString("utf8").replace(/^\uFEFF/, "").trim(), "base64");
+  if (raw?.length === 32) return raw;
+  if (!create) throw keyRefused(`secrets.key is ${bytes ? "damaged" : "missing"}, so the saved keys cannot be opened. Put your copy of that file back, or remove the saved keys and enter them again.`);
+  if (bytes?.length) {
+    try { fs.writeFileSync(backupFile(path.dirname(keyPath), `${path.basename(keyPath)}.corrupt-${Date.now()}`), bytes, { flag: "wx", mode: 0o600 }); }
+    catch (e) { throw keyRefused("secrets.key is damaged and could not be copied, so nothing was changed. Try again in a moment.", e); }
+  }
   const k = crypto.randomBytes(32);
-  fs.mkdirSync(path.dirname(keyPath), { recursive: true });
-  fs.writeFileSync(keyPath, k.toString("base64"), { mode: 0o600 });
+  writeFileAtomic(keyPath, k.toString("base64"));
   try { fs.chmodSync(keyPath, 0o600); } catch { /* best effort on Windows */ }
   return k;
 }
@@ -249,26 +273,44 @@ export function createKeyStore({ dataDir, protector = "auto", platform = process
   let queue = Promise.resolve();
   const serial = (fn) => { const p = queue.then(fn, fn); queue = p.catch(() => {}); return p; };
 
-  const read = () => {
-    try {
-      const j = JSON.parse(fs.readFileSync(file, "utf8"));
-      if (j && typeof j === "object" && j.entries && typeof j.entries === "object") return j;
-    } catch { /* missing or unreadable -> empty */ }
-    return { version: FILE_VERSION, entries: {} };
-  };
-  const write = (j) => {
-    if (!Object.keys(j.entries).length) { try { fs.unlinkSync(file); } catch { /* already gone */ } return; }
-    writeFileAtomic(file, JSON.stringify(j));
-    try { fs.chmodSync(file, 0o600); } catch { /* best effort on Windows */ }
-  };
+  let entries = {}; // still encrypted, as in the file
+  let known = false; // the file was read (or is not there) at least once
+  const disk = createSafeJson({
+    file, dataDir, live: true, what: "Your saved keys",
+    decode: (j) => (isPlainObject(j) && isPlainObject(j.entries) ? j.entries : wrongShape()),
+    adopt: (v) => { entries = v || {}; known = true; },
+    write: (next) => {
+      if (!Object.keys(next).length) { try { fs.unlinkSync(file); } catch (e) { if (e?.code !== "ENOENT") throw e; } return; }
+      writeFileAtomic(file, JSON.stringify({ version: FILE_VERSION, entries: next }));
+      try { fs.chmodSync(file, 0o600); } catch { /* best effort on Windows */ }
+    },
+  });
+  const look = () => { disk.fresh(); return entries; };
+  /** A value is asked for. A file that was never readable is no "nothing saved": it is waited for, and then said. */
+  const wanted = (name) => { look(); if (!known) disk.ready(); return entries[name]; };
+  /** Never makes a new master key while a saved value still needs the old one. */
+  const canCreateKey = () => !Object.values(entries).some((e) => e?.alg === "aes-256-gcm");
+  /** Encrypts, then puts the value into what the file holds by then. */
+  async function put(name, value) {
+    disk.ready();
+    const enc = await encrypt(name, value);
+    disk.ready();
+    disk.save({ ...entries, [name]: { ...enc, savedAt: Date.now() } });
+  }
+  function drop(name) {
+    disk.ready();
+    if (!Object.hasOwn(entries, name)) return;
+    const { [name]: _gone, ...rest } = entries;
+    disk.save(rest);
+  }
 
   const encrypt = async (name, value) => {
     if (mode === "dpapi") return { alg: "dpapi-currentuser", data: await dpapiImpl("Protect", Buffer.from(value, "utf8").toString("base64")) };
-    return { alg: "aes-256-gcm", ...aesEncrypt(loadOrCreateMasterKey(keyFile), value, `${ENTROPY}:${name}`) };
+    return { alg: "aes-256-gcm", ...aesEncrypt(loadMasterKey(keyFile, { create: canCreateKey() }), value, `${ENTROPY}:${name}`) };
   };
   const decrypt = async (name, e) => {
     if (e.alg === "dpapi-currentuser") return Buffer.from(await dpapiImpl("Unprotect", e.data), "base64").toString("utf8");
-    if (e.alg === "aes-256-gcm") return aesDecrypt(loadOrCreateMasterKey(keyFile), e, `${ENTROPY}:${name}`);
+    if (e.alg === "aes-256-gcm") return aesDecrypt(loadMasterKey(keyFile), e, `${ENTROPY}:${name}`);
     throw new Error("secure key store: unknown cipher");
   };
 
@@ -280,11 +322,7 @@ export function createKeyStore({ dataDir, protector = "auto", platform = process
       assertName(name);
       const v = validateKeyValue(value);
       return serial(async () => {
-        const enc = await encrypt(name, v);
-        const j = read();
-        j.version = FILE_VERSION;
-        j.entries[name] = { ...enc, savedAt: Date.now() };
-        write(j);
+        await put(name, v);
         cache.set(name, v);
         return store.status();
       });
@@ -294,10 +332,10 @@ export function createKeyStore({ dataDir, protector = "auto", platform = process
       assertName(name);
       return serial(async () => {
         if (cache.has(name)) return cache.get(name);
-        const e = read().entries[name];
+        const e = wanted(name);
         if (!e) return null;
         let v;
-        try { v = await decrypt(name, e); } catch { throw new Error("secure key store: could not decrypt the saved key (saved by another Windows user or machine?) - save it again"); }
+        try { v = await decrypt(name, e); } catch (x) { if (isStoreUnavailable(x)) throw x; throw new Error("secure key store: could not decrypt the saved key (saved by another Windows user or machine?) - save it again"); }
         cache.set(name, v);
         return v;
       });
@@ -305,9 +343,7 @@ export function createKeyStore({ dataDir, protector = "auto", platform = process
     clearKey(name) {
       assertName(name);
       return serial(async () => {
-        const j = read();
-        delete j.entries[name];
-        write(j);
+        drop(name);
         cache.delete(name);
         return store.status();
       });
@@ -317,28 +353,26 @@ export function createKeyStore({ dataDir, protector = "auto", platform = process
       assertBlobName(name);
       if (typeof value !== "string" || !value || Buffer.byteLength(value, "utf8") > SECRET_BLOB_MAX_BYTES) throw Object.assign(new Error("this sign-in is too large to save"), { status: 400 });
       return serial(async () => {
-        const enc = await encrypt(name, value); const j = read();
-        j.version = FILE_VERSION; j.entries[name] = { ...enc, savedAt: Date.now() };
-        write(j); cache.set(name, value);
+        await put(name, value); cache.set(name, value);
       });
     },
     getBlob(name) {
       assertBlobName(name);
       return serial(async () => {
         if (cache.has(name)) return cache.get(name);
-        const e = read().entries[name]; if (!e) return null;
-        let v; try { v = await decrypt(name, e); } catch { return null; } // saved by another Windows user or PC: sign in again
+        const e = wanted(name); if (!e) return null;
+        let v; try { v = await decrypt(name, e); } catch (x) { if (isStoreUnavailable(x)) throw x; return null; } // saved by another Windows user or PC: sign in again
         cache.set(name, v); return v;
       });
     },
     clearBlob(name) {
       assertBlobName(name);
-      return serial(async () => { const j = read(); cache.delete(name); if (name in j.entries) { delete j.entries[name]; write(j); } });
+      return serial(async () => { drop(name); cache.delete(name); });
     },
-    hasBlob(name) { assertBlobName(name); return cache.has(name) || Boolean(read().entries[name]); },
-    has(name) { assertName(name); return cache.has(name) || Boolean(read().entries[name]); },
+    hasBlob(name) { assertBlobName(name); return cache.has(name) || Boolean(look()[name]); },
+    has(name) { assertName(name); return cache.has(name) || Boolean(look()[name]); },
     status() {
-      const e = read().entries;
+      const e = look();
       return { hasOpenAiKey: Boolean(e.openaiApiKey), hasAnthropicKey: Boolean(e.anthropicApiKey) };
     },
   };

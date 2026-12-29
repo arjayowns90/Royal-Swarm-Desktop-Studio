@@ -1,8 +1,10 @@
 ; Royal-Swarm Desktop Studio NSIS installer template (wired via bundle.windows.nsis.template in tauri.conf.json).
-; Based on the installer.nsi template shipped with the Tauri 2.13 CLI (tauri-bundler, MIT / Apache-2.0). Only three changes:
+; Based on the installer.nsi template shipped with the Tauri 2.13 CLI (tauri-bundler, MIT / Apache-2.0). Only four changes:
 ;   1. HmdPageReinstall wraps Tauri's PageReinstall: any existing install is updated in place, no "Already Installed" page.
 ;   2. No recursive RMDir anywhere: only explicit Delete + non-recursive RMDir of empty folders.
 ;   3. InstFiles auto-advances when the progress bar completes (no MUI_FINISHPAGE_NOAUTOCLOSE).
+;   4. RestorePreviousInstallLocation also finds the folder through the Uninstall entry, and a silent handoff without a
+;      confirmed folder ends before anything is written (v1.1.10).
 ; Keep in sync with the Tauri CLI version when upgrading Tauri (see tests/v122_menus_links.test.mjs).
 Target {{installer_target}}
 Unicode {{unicode}}
@@ -736,6 +738,40 @@ Function SetMultiUserInstallLocation
 FunctionEnd
 !endif
 
+; $PreviousInstallDir without quotes and without a backslash at its end, or "" unless it is a full path to a folder with an
+; uninstall.exe. ${MAINBINARYNAME}.exe is not asked for: during a handoff the running app has renamed it (src/handoff.rs).
+; Clobbers $R8.
+Function ConfirmPreviousInstallDir
+  StrCpy $R8 $PreviousInstallDir 1
+  ${If} $R8 == '"'
+    StrCpy $PreviousInstallDir $PreviousInstallDir "" 1
+    StrCpy $R8 $PreviousInstallDir 1 -1
+    ${If} $R8 == '"'
+      StrCpy $PreviousInstallDir $PreviousInstallDir -1
+    ${EndIf}
+  ${EndIf}
+  StrCpy $R8 $PreviousInstallDir "" 3 ; "S:\" itself keeps its backslash
+  ${If} $R8 != ""
+    StrCpy $R8 $PreviousInstallDir 1 -1
+    ${If} $R8 == "\"
+      StrCpy $PreviousInstallDir $PreviousInstallDir -1
+    ${EndIf}
+  ${EndIf}
+  StrCpy $R8 $PreviousInstallDir 2 1
+  ${If} $R8 != ":\"
+    StrCpy $R8 $PreviousInstallDir 2
+    ${If} $R8 != "\\"
+      StrCpy $PreviousInstallDir ""
+      Return
+    ${EndIf}
+  ${EndIf}
+  ${IfNot} ${FileExists} "$PreviousInstallDir\uninstall.exe"
+    StrCpy $PreviousInstallDir ""
+  ${EndIf}
+FunctionEnd
+
+; v1.1.10 (D4): where the app already is. `/D=`, then the folder its setup remembered, then the one in its Uninstall entry; both
+; only when the app is really there. Without any of them the default folder that .onInit chose stays. Clobbers $R7 - $R9.
 Function RestorePreviousInstallLocation
   ; Install dir passed with `/D=` takes precedence
   ${If} $CmdLineInstallDir != ""
@@ -743,9 +779,42 @@ Function RestorePreviousInstallLocation
     Return
   ${EndIf}
 
-  ReadRegStr $PreviousInstallDir SHCTX "${MANUPRODUCTKEY}" ""
-  StrCmp $PreviousInstallDir "" +2 0
+  ReadRegStr $R7 SHCTX "${MANUPRODUCTKEY}" ""
+  StrCpy $PreviousInstallDir $R7
+  Call ConfirmPreviousInstallDir
+  ${If} $PreviousInstallDir == ""
+    ; the Uninstall entry counts only when it says itself that it belongs to this product
+    ReadRegStr $R8 SHCTX "${UNINSTKEY}" "DisplayName"
+    ${If} $R8 == "${PRODUCTNAME}"
+      ReadRegStr $PreviousInstallDir SHCTX "${UNINSTKEY}" "InstallLocation"
+      Call ConfirmPreviousInstallDir
+    ${EndIf}
+  ${EndIf}
+  ${If} $PreviousInstallDir != ""
     StrCpy $INSTDIR $PreviousInstallDir
+    Return
+  ${EndIf}
+
+  ; The running app waits for this silent setup (/HMDHANDOFF) and looks for the new version in its own folder. A guess would
+  ; install a second copy somewhere else, so it ends here with an error code, and the app starts its old version again. The
+  ; default folder is no guess when the exe that the app has just renamed lies in it.
+  ClearErrors
+  ${GetOptions} $CMDLINE "/HMDHANDOFF" $R9
+  ${IfNot} ${Errors}
+  ${AndIf} ${Silent}
+    ${IfNot} ${FileExists} "$INSTDIR\uninstall.exe"
+    ${OrIfNot} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe.*.old"
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+    Return
+  ${EndIf}
+  ClearErrors
+
+  ; A person installs again after an uninstall: the setup offers the folder of last time, as before.
+  ${If} $R7 != ""
+    StrCpy $INSTDIR $R7
+  ${EndIf}
 FunctionEnd
 
 Function Skip

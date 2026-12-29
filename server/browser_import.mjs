@@ -1,6 +1,7 @@
 // v1.3.16 Unified Browser Import (Bookmarks & History)
 // Read-only import from locally installed browsers on Windows (Chrome, Edge, Opera GX, Opera, Brave, Vivaldi, Firefox).
 // Uses Node 24's built-in `node:sqlite` (DatabaseSync) on temporary read-only copies so running/locked browsers never block.
+// v1.1.10 (B3): a file that is there but cannot be read (locked, damaged, not a database) is a warning of its profile, never "0 rows".
 // HARD SECURITY BOUNDARY: Never reads or attempts to decrypt browser `Login Data`, `Cookies`, or `Local State` keys.
 import fs from "node:fs";
 import os from "node:os";
@@ -131,16 +132,22 @@ export function detectInstalledBrowsers({ localAppData, appData } = {}) {
 
 const SKIP_ROOT_FOLDERS = /^(bookmarks bar|bookmark bar|favorites bar|other bookmarks|other favorites|mobile bookmarks|synced bookmarks|bookmarks menu|unfiled bookmarks|toolbar|menu|unfiled|mobile|root|all bookmarks)$/i;
 
+/** Why a profile file could not be read, in plain words. The system's own message names the full path, so it is never passed on. */
+function readProblem(e) {
+  if (["EBUSY", "EPERM", "EACCES"].includes(e?.code) || /\b(?:locked|busy)\b/i.test(String(e?.message || ""))) return "in use by another program or not readable";
+  return "damaged or not in a known format";
+}
+
 /**
- * Read bookmarks from a Chromium JSON `Bookmarks` file.
+ * Read bookmarks from a Chromium JSON `Bookmarks` file. onProblem(error) hears about a file that is there but cannot be read.
  */
-export function readChromiumBookmarksFile(filePath, sourceLabel = "") {
+export function readChromiumBookmarksFile(filePath, sourceLabel = "", { onProblem = () => {} } = {}) {
   const out = [];
   if (!filePath || !fs.existsSync(filePath)) return out;
   let parsed;
-  try { parsed = JSON.parse(fs.readFileSync(filePath, "utf8")); } catch { return out; }
+  try { parsed = JSON.parse(fs.readFileSync(filePath, "utf8")); } catch (e) { onProblem(e); return out; }
   const roots = parsed?.roots;
-  if (!roots || typeof roots !== "object") return out;
+  if (!roots || typeof roots !== "object") { onProblem(new Error("no bookmarks inside")); return out; }
 
   function walk(node, folderParts) {
     if (!node || typeof node !== "object") return;
@@ -177,7 +184,7 @@ export function readChromiumBookmarksFile(filePath, sourceLabel = "") {
  * Copy a SQLite DB (and optional -wal/-shm sidecars) to a temporary directory, run `fn(db)`, and always clean up.
  */
 function withTempSqliteCopy(dbFilePath, fn) {
-  if (!dbFilePath || !fs.existsSync(dbFilePath)) return null;
+  if (!dbFilePath || !fs.existsSync(dbFilePath) || !fs.statSync(dbFilePath).size) return null; // nothing there, or nothing in it yet
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-bimp-"));
   const dst = path.join(tmpDir, `db_${crypto.randomBytes(4).toString("hex")}.sqlite`);
   let db = null;
@@ -200,7 +207,7 @@ function withTempSqliteCopy(dbFilePath, fn) {
 /**
  * Read browsing history from a Chromium SQLite `History` file.
  */
-export function readChromiumHistoryFile(filePath, sourceLabel = "", { limit = 2000 } = {}) {
+export function readChromiumHistoryFile(filePath, sourceLabel = "", { limit = 2000, onProblem = () => {} } = {}) {
   const cap = Math.max(1, Math.min(5000, Number(limit) || 2000));
   try {
     const rows = withTempSqliteCopy(filePath, (db) => {
@@ -223,7 +230,8 @@ export function readChromiumHistoryFile(filePath, sourceLabel = "", { limit = 20
       });
     }
     return out;
-  } catch {
+  } catch (e) {
+    onProblem(e);
     return [];
   }
 }
@@ -231,7 +239,7 @@ export function readChromiumHistoryFile(filePath, sourceLabel = "", { limit = 20
 /**
  * Read bookmarks & history from a Firefox `places.sqlite` file.
  */
-export function readFirefoxPlacesFile(filePath, sourceLabel = "", { historyLimit = 2000 } = {}) {
+export function readFirefoxPlacesFile(filePath, sourceLabel = "", { historyLimit = 2000, onProblem = () => {} } = {}) {
   const cap = Math.max(1, Math.min(5000, Number(historyLimit) || 2000));
   const empty = { bookmarks: [], history: [] };
   try {
@@ -275,7 +283,7 @@ export function readFirefoxPlacesFile(filePath, sourceLabel = "", { historyLimit
             sourceLabel,
           });
         }
-      } catch { /* bookmarks table unreadable */ }
+      } catch (e) { onProblem(e, "bookmarks"); }
 
       try {
         const hRows = db.prepare(
@@ -292,12 +300,13 @@ export function readFirefoxPlacesFile(filePath, sourceLabel = "", { historyLimit
             sourceLabel,
           });
         }
-      } catch { /* history table unreadable */ }
+      } catch (e) { onProblem(e, "history"); }
 
       return { bookmarks, history };
     });
     return res || empty;
-  } catch {
+  } catch (e) {
+    onProblem(e);
     return empty;
   }
 }
@@ -326,25 +335,31 @@ export function importFromBrowsers(browserStore, {
 
   for (const b of targets) {
     let touched = false;
-    for (const dir of b.profileDirs) {
+    for (const [i, dir] of b.profileDirs.entries()) {
+      const failed = new Map(); // what could not be read -> why
+      const warn = (what) => (e, part = what) => {
+        if (!(part === "bookmarks" && !bookmarks) && !(part === "history" && !history)) failed.set(part, readProblem(e));
+      };
       try {
         if (b.engine === "firefox") {
-          const res = readFirefoxPlacesFile(path.join(dir, "places.sqlite"), b.label, { historyLimit });
+          const res = readFirefoxPlacesFile(path.join(dir, "places.sqlite"), b.label, { historyLimit, onProblem: warn("bookmarks and history") });
           if (bookmarks && res.bookmarks.length) { collectedBookmarks.push(...res.bookmarks); touched = true; }
           if (history && res.history.length) { collectedHistory.push(...res.history); touched = true; }
         } else {
           if (bookmarks) {
-            const bms = readChromiumBookmarksFile(path.join(dir, "Bookmarks"), b.label);
+            const bms = readChromiumBookmarksFile(path.join(dir, "Bookmarks"), b.label, { onProblem: warn("bookmarks") });
             if (bms.length) { collectedBookmarks.push(...bms); touched = true; }
           }
           if (history) {
-            const hist = readChromiumHistoryFile(path.join(dir, "History"), b.label, { limit: historyLimit });
+            const hist = readChromiumHistoryFile(path.join(dir, "History"), b.label, { limit: historyLimit, onProblem: warn("history") });
             if (hist.length) { collectedHistory.push(...hist); touched = true; }
           }
         }
       } catch (e) {
-        errors.push({ browser: b.id, error: String(e?.message || e) });
+        warn("data")(e);
       }
+      // One warning per profile. Only its number is named: a folder name can hold the user's own name.
+      if (failed.size) errors.push({ browser: b.id, profile: i + 1, error: `${b.label}, profile ${i + 1}: ${[...failed].map(([part, why]) => `the ${part} could not be read (${why})`).join(", ")}` });
     }
     if (touched) browsersImported.push(b.id);
   }

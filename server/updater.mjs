@@ -73,6 +73,12 @@ export function releaseVersion(tag) {
   return s.length <= 64 ? RELEASE_VERSION_RE.exec(s)?.[1] || null : null;
 }
 
+/** -1 / 0 / 1 for two whole numbers written as digits, of any length. As a Number, everything above 2^53 loses its last digits. */
+function compareDigits(a, b) {
+  const [x, y] = [a, b].map((s) => s.replace(/^0+(?=\d)/, ""));
+  if (x.length !== y.length) return x.length > y.length ? 1 : -1;
+  return x === y ? 0 : x > y ? 1 : -1;
+}
 /** -1 / 0 / 1 for dotted versions ("v1.2.10" > "1.2.9"); pre-release tags sort before the release (SemVer 2 rules). */
 export function compareVersions(a, b) {
   // v1.2.26 audit R2: split("-", 2) DROPPED everything after a second "-" ("rc-2" == "rc-1"), pre-releases were
@@ -83,12 +89,12 @@ export function compareVersions(a, b) {
     const s = String(v ?? "").trim().replace(/^v/i, "").replace(/\+.*$/, "");
     const dash = s.indexOf("-");
     const core = dash >= 0 ? s.slice(0, dash) : s; const pre = dash >= 0 ? s.slice(dash + 1) : "";
-    return { nums: core.split(".").map((x) => Number.parseInt(x, 10) || 0), pre };
+    return { nums: core.split(".").map((x) => /^\s*(\d+)/.exec(x)?.[1] || "0"), pre };
   };
   const A = parse(a); const B = parse(b);
   for (let i = 0; i < Math.max(A.nums.length, B.nums.length, 3); i++) {
-    const d = (A.nums[i] || 0) - (B.nums[i] || 0);
-    if (d) return d > 0 ? 1 : -1;
+    const d = compareDigits(A.nums[i] || "0", B.nums[i] || "0");
+    if (d) return d;
   }
   if (A.pre === B.pre) return 0;
   if (!A.pre) return 1;
@@ -98,7 +104,7 @@ export function compareVersions(a, b) {
     if (pa[i] === undefined) return -1;
     if (pb[i] === undefined) return 1;
     const na = /^\d+$/.test(pa[i]); const nb = /^\d+$/.test(pb[i]);
-    if (na && nb) { const d = Number(pa[i]) - Number(pb[i]); if (d) return d > 0 ? 1 : -1; continue; }
+    if (na && nb) { const d = compareDigits(pa[i], pb[i]); if (d) return d; continue; }
     if (na !== nb) return na ? -1 : 1;
     if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
   }

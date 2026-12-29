@@ -23,6 +23,7 @@ import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { DB_FILENAME, LEGACY_DB_FILENAME, quickCheck } from "./db_store.mjs";
 import { pruneClosedSnapshots } from "./scoped_snapshots.mjs"; // v2.6.0 Studio file copies
+import { createSafeJson, wrongShape } from "./safe_json_store.mjs";
 import { isObj } from "./shared_utils.mjs";
 import { BACKUPS_DIR, CACHE_DIR, LEGACY_BACKUPS_DIR, backupBaseName, backupFile, cacheDir, cacheFile, readableCacheFile } from "./data_layout.mjs"; // v2.12.1 (DAT-12)
 
@@ -167,9 +168,22 @@ export const DEFAULT_HYGIENE_STATE = Object.freeze({
 });
 
 /** Machine-local hygiene config / ledger (never exported in portable backups). */
-export function readHygieneState(dataDir) {
+export const readHygieneState = (dataDir) => hygieneLedger(dataDir).state();
+/**
+ * v1.1.10 (DAT-21): the ledger says whether a database restore still waits for the user, so one that cannot be read is no "all fine":
+ * while it is busy or damaged, no backup is pruned and the last-good copy is not replaced (rotationPause()).
+ */
+function hygieneLedger(dataDir, log = () => {}) {
   let raw = null;
-  try { raw = JSON.parse(fs.readFileSync(readableCacheFile(dataDir, HYGIENE_STATE_FILE), "utf8")); } catch { raw = null; }
+  const disk = createSafeJson({
+    file: readableCacheFile(dataDir, HYGIENE_STATE_FILE), dataDir, live: true, what: "The storage settings", log,
+    decode: (j) => (isObj(j) ? j : wrongShape()),
+    adopt: (j) => { raw = j; },
+    write: (next) => writeJsonAtomicSync(cacheFile(dataDir, HYGIENE_STATE_FILE), next), // always in cache/, also when it was read from its old place
+  });
+  return { state: () => cleanHygieneState(raw), status: disk.status, ready: disk.ready, save: disk.save };
+}
+function cleanHygieneState(raw) {
   const s = { ...DEFAULT_HYGIENE_STATE, ...(isObj(raw) ? raw : {}) };
   for (const k of ["autoCleanBackups", "autoCleanBackupsUserSet", "autoCleanAttachments"]) s[k] = s[k] === true;
   for (const k of ["firstManualCleanAt", "lastAutoRunAt", "lastLastGoodAt"]) s[k] = Number.isFinite(Number(s[k])) && s[k] !== null ? Number(s[k]) : null;
@@ -181,11 +195,21 @@ export function readHygieneState(dataDir) {
 /** The notice of server/db_rename.mjs about a second or damaged chat database. It is said once, so no routine notice may replace it before the user has dismissed it (notice: null). */
 const DB_NOTICE_KIND = "database-name";
 export function writeHygieneState(dataDir, patch) {
-  const was = readHygieneState(dataDir);
-  const next = { ...was, ...patch };
+  const ledger = hygieneLedger(dataDir, console.log);
+  ledger.ready();
+  const was = ledger.state();
+  // a damaged ledger starts again with automatic cleanup off, and the last-good copy gets a week before it may be replaced
+  const fresh = ledger.status() === "damaged" ? { lastLastGoodAt: Date.now(), notice: { kind: "ledger-damaged", text: "The storage settings file was damaged. A copy is in the backups folder. Automatic cleanup is off until you turn it on again.", at: Date.now() } } : {};
+  const next = { ...was, ...fresh, ...patch };
   if (was.notice?.kind === DB_NOTICE_KIND && patch.notice && patch.notice.kind !== DB_NOTICE_KIND) next.notice = was.notice;
-  writeJsonAtomicSync(cacheFile(dataDir, HYGIENE_STATE_FILE), next);
+  ledger.save(next);
   return next;
+}
+/** Why no backup may be pruned or replaced right now, or null. */
+export function rotationPause(dataDir) {
+  const ledger = hygieneLedger(dataDir);
+  if (["busy", "damaged"].includes(ledger.status())) return "paused until the storage settings can be read again";
+  return ledger.state().recovery ? "paused until the database restore is acknowledged" : null;
 }
 
 /**
@@ -306,7 +330,8 @@ async function unlinkBackupUnit(dataDir, unit) {
 
 /** Prune every unit the fresh analysis marks prunable (optionally restricted to `onlyNames`). */
 export async function pruneBackups(dataDir, { now = Date.now(), onlyNames = null } = {}) {
-  if (pendingRecovery(dataDir)) return { freedBytes: 0, pruned: [], skipped: [{ name: "backups", reason: "paused until the database restore is acknowledged" }], errors: [] };
+  const paused = rotationPause(dataDir);
+  if (paused) return { freedBytes: 0, pruned: [], skipped: [{ name: "backups", reason: paused }], errors: [] };
   const a = await analyzeBackups(dataDir, { now });
   let freedBytes = 0; const pruned = []; const errors = []; const skipped = [];
   const allowed = onlyNames ? new Set(onlyNames) : null;
@@ -338,7 +363,7 @@ export async function enforceBackupRetention(dataDir, { now = Date.now, force = 
  */
 export async function refreshLastGoodDb({ dataDir, db }) {
   if (!db) return { ok: false, skipped: "json-mode" };
-  if (pendingRecovery(dataDir)) return { ok: false, skipped: "recovery-unacknowledged" };
+  if (rotationPause(dataDir)) return { ok: false, skipped: "recovery-unacknowledged" };
   quickCheck(db);
   const dest = backupFile(dataDir, LAST_GOOD_DB_NAME);
   const tmp = backupFile(dataDir, `${LAST_GOOD_DB_NAME}.${process.pid}.${rand(6)}.tmp`);

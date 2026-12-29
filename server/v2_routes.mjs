@@ -12,6 +12,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createSafeJson, isPlainObject, isStoreUnavailable, wrongShape } from "./safe_json_store.mjs";
 import { isUserVisibleThread } from "./state_store.mjs";
 import { SEAT_TO_CLI, seatToCli, cliIdsFromWorkers, createCliLock } from "./cli_lock.mjs";
 import { MAX_FOCUSED_FIXES, MAX_PIVOTS, productionGateOf } from "./production_gate.mjs";
@@ -30,7 +31,7 @@ const EMPTY_LEDGER = Object.freeze({
   total: { events: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 },
 });
 
-// Remote Companion shell (read-only). The CSP header mirrors the <meta> CSP in web/remote_companion.html exactly.
+// Remote Companion shell (read-only). The CSP header is the <meta> CSP in web/remote_companion.html plus frame-ancestors, which counts only in a header.
 const WEB_DIR = fileURLToPath(new URL("../web/", import.meta.url));
 export const REMOTE_COMPANION_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -56,6 +57,7 @@ const isUnc = (p) => typeof p === "string" && /^[\\/]{2}/.test(p.trim());
 const REMOTE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 // eslint-disable-next-line no-control-regex
 const shortText = (v, n) => (typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, n) : "");
+const RUN_INTERRUPTED = "interrupted: Royal-Swarm restarted before this run finished";
 const DIFF_FILES_MAX = 200;
 
 // ==== What a paired phone may see — names, counts and short questions ====
@@ -204,29 +206,36 @@ export function cleanPushSubscription(sub) {
   return { endpoint: u.href, keys: { p256dh, auth } };
 }
 
-function createWebPushConfig(dataDir) {
+export function createWebPushConfig(dataDir) {
   const file = path.join(dataDir, WEB_PUSH_FILE);
   const cfg = { enabled: false, vapidPublicKey: null, vapidPrivateKeyPem: null, subscriptions: [], updatedAt: null };
-  try {
-    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (raw && typeof raw === "object") {
-      cfg.enabled = raw.enabled === true;
-      if (typeof raw.vapidPublicKey === "string" && B64URL_RE.test(raw.vapidPublicKey) && typeof raw.vapidPrivateKeyPem === "string") {
-        cfg.vapidPublicKey = raw.vapidPublicKey;
-        cfg.vapidPrivateKeyPem = raw.vapidPrivateKeyPem;
-      }
-      cfg.subscriptions = (Array.isArray(raw.subscriptions) ? raw.subscriptions : []).map(cleanPushSubscription).filter(Boolean).slice(0, WEB_PUSH_MAX_SUBSCRIPTIONS);
-      cfg.updatedAt = Number.isFinite(raw.updatedAt) ? raw.updatedAt : null;
-    }
-  } catch { /* missing / corrupt: off by default */ }
-  const save = () => {
-    fs.mkdirSync(dataDir, { recursive: true });
-    const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ version: 1, ...cfg }, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
-    fs.renameSync(tmp, file);
-  };
+  const OFF = Object.freeze({ enabled: false, vapidPublicKey: null, vapidPrivateKeyPem: null, updatedAt: null });
+  // v1.1.10 (DAT-21): a file that is busy or damaged is never saved over as "off, no keys"
+  const disk = createSafeJson({
+    file, dataDir, what: "The Web Push settings",
+    decode(raw, lost) {
+      if (!isPlainObject(raw)) wrongShape();
+      const keys = typeof raw.vapidPublicKey === "string" && B64URL_RE.test(raw.vapidPublicKey) && typeof raw.vapidPrivateKeyPem === "string";
+      if (!keys && (raw.vapidPublicKey || raw.vapidPrivateKeyPem)) lost();
+      if (raw.subscriptions !== undefined && !Array.isArray(raw.subscriptions)) lost();
+      return {
+        enabled: raw.enabled === true, updatedAt: Number.isFinite(raw.updatedAt) ? raw.updatedAt : null,
+        vapidPublicKey: keys ? raw.vapidPublicKey : null, vapidPrivateKeyPem: keys ? raw.vapidPrivateKeyPem : null,
+        subscriptions: (Array.isArray(raw.subscriptions) ? raw.subscriptions : []).map((x) => cleanPushSubscription(x) || lost()).filter(Boolean).slice(0, WEB_PUSH_MAX_SUBSCRIPTIONS),
+      };
+    },
+    adopt: (v) => { Object.assign(cfg, v || { ...OFF, subscriptions: [] }); },
+    write(doc) {
+      fs.mkdirSync(dataDir, { recursive: true });
+      const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify({ version: 1, ...doc }, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
+      fs.renameSync(tmp, file);
+    },
+  });
+  const save = () => disk.save(cfg);
   /** Public view: never the private key, never subscription endpoints / keys. */
   const view = () => {
+    disk.fresh();
     const hasKeys = Boolean(cfg.vapidPublicKey && cfg.vapidPrivateKeyPem);
     return {
       enabled: cfg.enabled, hasKeys, vapidPublicKey: hasKeys ? cfg.vapidPublicKey : null, subscriptionCount: cfg.subscriptions.length,
@@ -241,6 +250,7 @@ function createWebPushConfig(dataDir) {
     view,
     update(b = {}) {
       if (b.enabled !== undefined && typeof b.enabled !== "boolean") throw httpError(400, "enabled must be true or false");
+      disk.ready();
       if (typeof b.enabled === "boolean") cfg.enabled = b.enabled;
       if ((cfg.enabled && !cfg.vapidPublicKey) || b.regenerateKeys === true) {
         const k = generateVapidKeys();
@@ -306,9 +316,13 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
 
   const workflows = lazy(async () => {
     const m = await import("./workflows.mjs");
-    return { m, store: new m.WorkflowStore({ dataDir }) };
+    const s = new m.WorkflowStore({ dataDir });
+    // v1.1.10: whatever is still "running" in the file died with the app that started it, whatever the clock says now
+    for (const r of s.runningRuns()) { try { s.finishRun(r.id, { status: "failed", summary: RUN_INTERRUPTED }); } catch { /* settleRuns() tries again */ } }
+    return { m, store: s };
   });
   const bootAt = Date.now();
+  const startingRuns = new Set(); // v1.1.10: workflows whose scheduled run is being started right now
   const previews = lazy(async () => {
     const m = await import("./worktree_preview.mjs");
     previewsLoaded = m.createPreviewManager();
@@ -603,7 +617,8 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
       let summary = "";
       const waits = r.threadId && o ? runWaitsOn(o, r.threadId) : null;
       const worked = workedMs(r, waits, now);
-      if (r.startedAt < bootAt) { status = "failed"; summary = "interrupted: Royal-Swarm restarted before this run finished"; }
+      if (r.startedAt < bootAt) { status = "failed"; summary = RUN_INTERRUPTED; }
+      else if (r.threadId && typeof store?.getThread === "function" && !store.getThread(r.threadId)) { status = "cancelled"; summary = "its chat was deleted"; } // v1.1.10
       else if (!waits && worked > WORKFLOW_RUN_MAX_MS) {
         status = "failed";
         summary = "timed out";
@@ -634,7 +649,20 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
     o?.keepRunExits?.([...open]);
     return settled;
   }
-  async function runWorkflow(workflowId, { trigger = "manual", threadId = null, values = {} } = {}) {
+  /** v1.1.10: a scheduled start waits for nobody: while a run of this workflow goes on, or is being started, it is skipped. A click always runs. */
+  async function runWorkflow(workflowId, o = {}) {
+    if (o.trigger !== "schedule") return startWorkflow(workflowId, o);
+    const busy = () => ({ ok: true, skipped: true, error: "the last run of this workflow is still running" });
+    if (startingRuns.has(workflowId)) return busy();
+    startingRuns.add(workflowId);
+    try {
+      const wf = await workflows();
+      await settleRuns().catch(() => {}); // a run that has just ended, or whose chat is gone, blocks nothing
+      const open = wf.store.runningRuns().find((r) => r.workflowId === workflowId);
+      return open ? { ...busy(), threadId: open.threadId } : await startWorkflow(workflowId, o);
+    } finally { startingRuns.delete(workflowId); }
+  }
+  async function startWorkflow(workflowId, { trigger = "manual", threadId = null, values = {} } = {}) {
     const wf = await workflows();
     if (!wf.store.get(workflowId)) return { ok: false, status: 404, error: "workflow not found" };
     const o = orch();
@@ -1682,7 +1710,7 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
       return await route(req, res, url);
     } catch (e) {
       const status = [400, 401, 404, 409, 413, 415].includes(e?.status) ? e.status : 400;
-      if (!res.headersSent) send(res, status, { error: String(e?.message || e).split("\n")[0].slice(0, 500) });
+      if (!res.headersSent) send(res, status, { error: String(e?.message || e).split("\n")[0].slice(0, 500), ...(isStoreUnavailable(e) ? { code: e.code } : {}) });
       return true;
     }
   }

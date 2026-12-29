@@ -9,7 +9,7 @@ import { isSourceCode, secretName, secretText, textEncoding } from "./uncommitte
 export const MAX_CHOSEN_FILES = 40;
 const MAX_FILE_BYTES = 400_000;
 const refuse = (message, status = 409) => { throw Object.assign(new Error(message), { status }); };
-const inside = (root, p) => { const r = path.relative(root, p); return Boolean(r) && !r.startsWith("..") && !path.isAbsolute(r); };
+const inside = (root, p) => { const r = path.relative(root, p); return Boolean(r) && !/^\.\.(?:[\\/]|$)/.test(r) && !path.isAbsolute(r); }; // "..notes.txt" is an ordinary name
 const slash = (p) => p.replace(/\\/g, "/");
 
 /** Text of a file, or null for a binary one. */
@@ -17,7 +17,7 @@ function readText(file, size) {
   if (size > MAX_FILE_BYTES) return { big: true };
   const raw = fs.readFileSync(file);
   const enc = textEncoding(raw);
-  return enc === null ? { binary: true } : { text: enc === "utf16be" ? Buffer.from(raw.subarray(0, raw.length & ~1)).swap16().toString("utf16le") : raw.toString(enc) };
+  return enc === null ? { binary: true } : { text: enc === "utf16be" ? Buffer.from(raw.subarray(0, raw.length & ~1)).swap16().toString("utf16le") : raw.toString(enc).replaceAll("\0", "") };
 }
 
 /** The files the user picked for a planning council, word for word. */
@@ -76,8 +76,15 @@ export function readableChange(diff) {
   return { text: [`${safe.lead}${safe.kept.map((p) => p.text).join("")}`.trim(), ...safe.skipped.map(skippedNote)].filter(Boolean).join("\n\n"), shown: safe.kept.length > safe.unread.length };
 }
 
-/** How big a change is, for the recommendation. */
+/** A file nobody could read counts as more than a small change (council_presets.mjs calls up to 200 lines small). */
+const UNKNOWN_LINES = 201;
+/** How big a change is, for the recommendation. v1.1.10: every line of a new file counts, and a file that is not attached is never small. */
 export function changeSize(text) {
   const s = String(text || "");
-  return { files: (s.match(/^(?:diff --git |NEW FILE |CHANGED FILE |FILE )/gm) || []).length, lines: (s.match(/^[+-](?![+-]{2} )/gm) || []).length };
+  let lines = 0; let fresh = false;
+  for (const l of s.split("\n")) {
+    if (/^(?:NEW|CHANGED) FILE /.test(l)) { const unread = /\([^()]*not attached\)\s*$/.test(l); fresh = l.startsWith("NEW") && !unread; if (unread) lines += UNKNOWN_LINES; }
+    else if (fresh ? l.trim() : /^[+-](?![+-]{2} )/.test(l)) lines++;
+  }
+  return { files: (s.match(/^(?:diff --git |NEW FILE |CHANGED FILE |FILE )/gm) || []).length, lines };
 }

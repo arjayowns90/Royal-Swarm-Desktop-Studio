@@ -19,6 +19,7 @@ import { Orchestrator, buildQueenContext } from "../server/orchestrator.mjs";
 import { extensionsSummary } from "../server/extensions.mjs";
 import { startServer } from "../server/index.mjs";
 import { tempDir } from "./temp_dirs.mjs";
+import { workDir } from "./work_dirs.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -29,7 +30,7 @@ function tmpDir(prefix = "hmd-audit-") {
 
 // Project/extra folders outside AppData (since cleanPermissionPath blocks AppData on Windows).
 function tmpWorkspaceDir(prefix = "hmd-audit-ws-") {
-  return tempDir(prefix, ROOT);
+  return workDir(prefix);
 }
 
 function makeRouterState(store, { workerPct = 10 } = {}) {

@@ -26,6 +26,8 @@ export const WORKFLOWS_FILE = "workflows.json";
 export const RUNS_FILE = "workflow_runs.json";
 
 const VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,39}$/;
+/** v1.1.10: one whole {{name}}. A "{{" that opens no name is plain text and never swallows a variable behind it. */
+const VAR_RE = /\{\{\s*([A-Za-z_][A-Za-z0-9_]{0,39})\s*\}\}/g;
 const ID_RE = /^[\w-]{1,128}$/;
 const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const LIMITS = Object.freeze({ name: 120, description: 2000, title: 200, prompt: 20000, label: 200, value: 20000, short: 64, summary: 4000 });
@@ -171,42 +173,13 @@ export function normalizeWorkflow(raw, { now } = {}) {
  * malformed names are left verbatim. Values are inserted literally — "$&", "$1", "{{x}}" in a value are never expanded.
  */
 export function renderWorkflowPrompt(template, values = {}) {
-  const src = typeof template === "string" ? template : "";
   const vals = isObj(values) ? values : {};
-  let out = "";
-  let i = 0;
-  while (i < src.length) {
-    const open = src.indexOf("{{", i);
-    if (open < 0) break;
-    const close = src.indexOf("}}", open + 2);
-    if (close < 0) break;
-    const name = src.slice(open + 2, close).trim();
-    out += src.slice(i, open);
-    if (isValidVarName(name) && Object.hasOwn(vals, name) && vals[name] !== undefined && vals[name] !== null) {
-      out += String(vals[name]);
-    } else {
-      out += src.slice(open, close + 2);
-    }
-    i = close + 2;
-  }
-  return out + src.slice(i);
+  return String(typeof template === "string" ? template : "").replace(VAR_RE, (all, name) => (Object.hasOwn(vals, name) && vals[name] !== undefined && vals[name] !== null ? String(vals[name]) : all));
 }
 
 /** Every distinct {{var}} name referenced by a template (in order of first use). */
 export function templateVariables(template) {
-  const names = [];
-  const src = typeof template === "string" ? template : "";
-  let i = 0;
-  while (i < src.length) {
-    const open = src.indexOf("{{", i);
-    if (open < 0) break;
-    const close = src.indexOf("}}", open + 2);
-    if (close < 0) break;
-    const name = src.slice(open + 2, close).trim();
-    if (isValidVarName(name) && !names.includes(name)) names.push(name);
-    i = close + 2;
-  }
-  return names;
+  return [...new Set([...String(typeof template === "string" ? template : "").matchAll(VAR_RE)].map((m) => m[1]))];
 }
 
 /** Defaults + caller values for the workflow's declared inputs only. Throws WORKFLOW_MISSING_INPUTS. */
@@ -498,11 +471,18 @@ export class WorkflowStore {
     run.finishedAt = t;
     this.#saveRuns();
     const wf = this.#find(run.workflowId);
-    if (wf && (wf.lastRunId === run.id || !wf.lastRunAt || wf.lastRunAt <= t)) {
+    if (wf && this.#isNewest(wf, run)) {
       Object.assign(wf, { lastRunAt: t, lastRunId: run.id, lastStatus: status });
       this.#saveWorkflows();
     }
     return { alreadyFinished: false, run: clone(run) };
+  }
+
+  /** v1.1.10: does the workflow show this run? An older run that ends late never speaks for a newer one. Same start time: the higher id is the newer. */
+  #isNewest(wf, run) {
+    if (!wf.lastRunId || wf.lastRunId === run.id) return true;
+    const at = this.runs.find((r) => r.id === wf.lastRunId)?.startedAt ?? wf.lastRunAt ?? 0;
+    return run.startedAt > at || (run.startedAt === at && run.id > wf.lastRunId);
   }
 
   getRun(runId) { return clone(this.runs.find((r) => r.id === runId) || null); }

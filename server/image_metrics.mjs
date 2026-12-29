@@ -26,12 +26,16 @@ function crc32(buf) {
 
 const pngError = (why) => new Error(`invalid or unsupported PNG: ${why}`);
 
-/** Decode a non-interlaced 8-bit RGB / RGBA PNG -> { width, height, channels, data }. Throws a clean Error otherwise. */
-export function decodePng(buffer) {
+/**
+ * Decode a non-interlaced 8-bit RGB / RGBA PNG -> { width, height, channels, data }. Throws a clean Error otherwise.
+ * expand (v1.1.10): also read indexed and grayscale pictures (1 to 8 bits), as RGBA.
+ */
+export function decodePng(buffer, { expand = false } = {}) {
   if (!Buffer.isBuffer(buffer) && !(buffer instanceof Uint8Array)) throw pngError("not a buffer");
   const buf = Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength);
   if (buf.length < 8 || !buf.subarray(0, 8).equals(PNG_SIGNATURE)) throw pngError("bad signature");
   let width = 0; let height = 0; let channels = 0; let ended = false;
+  let packed = null; let palette = null; let clear = null; // an expanded picture: { bits, type }, its colours, its see-through ones
   const idat = [];
   for (let p = 8; p < buf.length && !ended;) {
     if (p + 12 > buf.length) throw pngError("truncated chunk");
@@ -45,25 +49,45 @@ export function decodePng(buffer) {
       if (len !== 13 || channels) throw pngError("bad header");
       width = body.readUInt32BE(0); height = body.readUInt32BE(4);
       if (!width || !height || width * height > PNG_MAX_PIXELS) throw pngError(`unusable size ${width}x${height}`);
-      if (body[8] !== 8) throw pngError(`${body[8]}-bit samples (only 8-bit is supported)`);
-      channels = { 2: 3, 6: 4 }[body[9]] || 0;
+      if (expand && [0, 3, 4].includes(body[9]) && (body[9] === 4 ? [8] : [1, 2, 4, 8]).includes(body[8])) packed = { bits: body[8], type: body[9] };
+      if (!packed && body[8] !== 8) throw pngError(`${body[8]}-bit samples (only 8-bit is supported)`);
+      channels = packed ? (packed.type === 4 ? 2 : 1) : { 2: 3, 6: 4 }[body[9]] || 0;
       if (!channels) throw pngError(`color type ${body[9]} (only RGB and RGBA are supported)`);
       if (body[10] !== 0 || body[11] !== 0) throw pngError("unknown compression or filter method");
       if (body[12] !== 0) throw pngError("interlaced images are not supported");
     } else if (!channels) throw pngError("the header chunk is missing");
     else if (type === "IDAT") idat.push(body);
+    else if (packed && type === "PLTE") palette = body;
+    else if (packed && type === "tRNS") clear = body;
     else if (type === "IEND") ended = true;
     p = end;
   }
   if (!channels) throw pngError("the header chunk is missing");
   if (!ended) throw pngError("truncated file");
   if (!idat.length) throw pngError("no image data");
-  const stride = width * channels;
+  if (packed?.type === 3 && (!palette?.length || palette.length % 3)) throw pngError("the palette is missing");
+  const stride = packed ? Math.ceil((width * channels * packed.bits) / 8) : width * channels;
   const expected = (stride + 1) * height;
   let raw;
   try { raw = zlib.inflateSync(Buffer.concat(idat), { maxOutputLength: expected + 1 }); } catch (e) { throw pngError(`image data does not decompress (${e.code || e.message})`); }
   if (raw.length !== expected) throw pngError("image data has the wrong length");
-  return { width, height, channels, data: unfilter(raw, stride, height, channels) };
+  const data = unfilter(raw, stride, height, channels);
+  return packed ? { width, height, channels: 4, data: toRgba(data, { width, height, stride, ...packed, palette, clear }) } : { width, height, channels, data };
+}
+
+/** The pixels of an indexed or grayscale picture as RGBA. */
+function toRgba(data, { width, height, stride, bits, type, palette, clear }) {
+  const out = Buffer.allocUnsafe(width * height * 4);
+  const top = (1 << bits) - 1;
+  const clearGray = type === 0 && clear?.length === 2 ? clear.readUInt16BE(0) : -1;
+  for (let y = 0, o = 0; y < height; y++) for (let x = 0; x < width; x++, o += 4) {
+    if (type === 4) { const p = y * stride + x * 2; out[o] = out[o + 1] = out[o + 2] = data[p]; out[o + 3] = data[p + 1]; continue; }
+    const v = bits === 8 ? data[y * stride + x] : (data[y * stride + ((x * bits) >> 3)] >> (8 - bits - ((x * bits) & 7))) & top;
+    if (type === 0) { out[o] = out[o + 1] = out[o + 2] = Math.round((v * 255) / top); out[o + 3] = v === clearGray ? 0 : 255; continue; }
+    if (v * 3 >= palette.length) throw pngError("a pixel names a colour that is not in the palette");
+    out[o] = palette[v * 3]; out[o + 1] = palette[v * 3 + 1]; out[o + 2] = palette[v * 3 + 2]; out[o + 3] = clear && v < clear.length ? clear[v] : 255;
+  }
+  return out;
 }
 
 function unfilter(raw, stride, height, bpp) {

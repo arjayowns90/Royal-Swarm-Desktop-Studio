@@ -6,11 +6,13 @@ import { createRoyalSky, LOOK_MAX_AGE_MS, RESULT_TIMEOUT_MS } from "../server/ro
 import { isLongRequest, readPlan, buildPlanPrompt, planTask } from "../server/royal_sky_planner.mjs";
 import { NO_EFFORT } from "../server/runners.mjs";
 import { classifyAction } from "../server/royal_sky_safety.mjs";
-import { findBrowser, rmDirRetry } from "../scripts/boot_probe.mjs";
+import { findBrowser } from "../scripts/boot_probe.mjs";
 import { startDemo } from "../scripts/demo_server.mjs";
 import { SKY_SHELL_JS, skyDemoOptions } from "../scripts/royal_sky_demo.mjs";
 import { openCdpPage } from "../scripts/v1210_scrubber_proof.mjs";
 import * as D from "../server/royal_sky_dsl.mjs";
+import { tempDir } from "./temp_dirs.mjs";
+import { workDir } from "./work_dirs.mjs";
 
 test("control names agree with the native point check", () => {
   for (const [name, expected] of JSON.parse(fs.readFileSync(new URL("./fixtures/royal_sky_names.json", import.meta.url)))) {
@@ -21,13 +23,12 @@ test("control names agree with the native point check", () => {
   }
 });
 
-const root = fs.mkdtempSync(path.resolve("tests", ".sky118-"));
-after(() => rmDirRetry(root));
+const root = workDir("rsds-sky118-");
 const button = (name, x = 0, role = "Button") => ({ name, role, rect: [x, 0, x + 40, 20], password: false, enabled: true });
 const win = { hwnd: "1", title: "Notes", process: "notepad.exe", rect: [0, 0, 800, 600], elevated: false };
 const look = { width: 1000, height: 600, captureId: "a", targetHwnd: "1", windows: [win], elements: [button("Save"), button("More", 60)], focusPassword: false };
 function engine(t, options = {}) {
-  const dataDir = fs.mkdtempSync(path.join(root, "data-"));
+  const dataDir = tempDir("data-", root);
   let time = 1000;
   const sky = createRoyalSky({ dataDir, ...skyDemoOptions(), now: () => time, ...options });
   t.after(() => sky.close());

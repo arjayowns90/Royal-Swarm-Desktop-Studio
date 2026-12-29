@@ -9,9 +9,10 @@ import path from "node:path";
 import { OUTPUT_MAX_BYTES, buildReelArgs, buildResizeArgs, createMediaFfmpeg, parseMediaInfo } from "../server/media_ffmpeg.mjs";
 import { createMediaStudio, DRAFT_VOICES } from "../server/media_studio.mjs";
 import { StateStore } from "../server/state_store.mjs";
+import { mp4Bytes, wavBytes } from "./media_fixtures.mjs";
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
-const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypisom", "latin1"), Buffer.alloc(200, 7)]); const WAV = Buffer.concat([Buffer.from("RIFF\0\0\0\0WAVEfmt ", "latin1"), Buffer.alloc(80)]);
+const MP4 = mp4Bytes(); const WAV = wavBytes();
 const INFO = "Input #0, mov\n  Duration: 00:00:04.50, start: 0.0\n  Stream #0:0: Video: h264, yuv420p, 1280x720 [SAR 1:1], 24 fps\n  Stream #0:1: Audio: aac, 48000 Hz\nAt least one output file must be specified\n";
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v2110-ff-")); const closers = []; let seq = 0;
 after(async () => { for (const c of closers) { try { await c(); } catch { /* closed */ } } fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });

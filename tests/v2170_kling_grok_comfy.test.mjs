@@ -19,13 +19,14 @@ import { isPaidMcpDef, paidMcpDenyNames } from "../server/paid_mcp.mjs";
 import { KLING_API, KLING_MODELS, buildKlingRequest, klingPrice, pictureSize, readTask } from "../server/provider_kling.mjs";
 import * as runners from "../server/runners.mjs";
 import { StateStore } from "../server/state_store.mjs";
+import { mp4Bytes } from "./media_fixtures.mjs";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v2170-")); const closers = []; let seq = 0;
 after(async () => { for (const c of closers.reverse()) { try { await c(); } catch { /* closed */ } } fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
 const until = async (fn, what) => { const t = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t > 8000) throw new Error(`never happened: ${what}`); await new Promise((r) => setTimeout(r, 5)); } };
 const code = async (p) => { try { await p; return "ok"; } catch (e) { return e.code || e.message; } };
 const KEY = "kling-test-key-0123456789abcdefghij"; const KEY2 = "kling-other-key-0123456789abcdefghi";
-const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypisom", "latin1"), Buffer.alloc(200, 7)]);
+const MP4 = mp4Bytes();
 /** The head of a PNG of any size: enough for the type and the size check. */
 const png = (w, h) => { const b = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return b; };
 

@@ -1057,9 +1057,9 @@ fn unix_node_fallback() -> Option<PathBuf> {
         .map(|(_, c)| c)
 }
 
-/// 4789 when free, otherwise any free loopback port.
-fn pick_port() -> u16 {
-    if TcpListener::bind(("127.0.0.1", PREFERRED_PORT)).is_ok() {
+/// 4789 when free, otherwise any free loopback port. After a lost race (attempt 2 and 3) always another one.
+fn pick_port(attempt: u32) -> u16 {
+    if attempt == 1 && TcpListener::bind(("127.0.0.1", PREFERRED_PORT)).is_ok() {
         return PREFERRED_PORT;
     }
     TcpListener::bind(("127.0.0.1", 0))
@@ -1068,18 +1068,32 @@ fn pick_port() -> u16 {
         .unwrap_or(PREFERRED_PORT)
 }
 
-/// GET /api/health over plain loopback TCP; true when OUR server (auth on) answers 200 ok.
-fn health_ok(port: u16) -> bool {
+/// GET /api/health over plain loopback TCP; true when the server of THIS start answers 200 ok. It alone knows `launch_id`, so another
+/// program that took the same port first is never mistaken for it. The question holds neither the id nor the access token: nobody
+/// knows yet who is listening (v1.1.10).
+fn health_ok(port: u16, launch_id: &str) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let Ok(mut s) = TcpStream::connect_timeout(&addr, Duration::from_millis(400)) else { return false };
     let _ = s.set_read_timeout(Some(Duration::from_millis(1500)));
-    let req = format!("GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
-    if s.write_all(req.as_bytes()).is_err() {
+    if s.write_all(health_request(port).as_bytes()).is_err() {
         return false;
     }
     let mut body = String::new();
     let _ = s.read_to_string(&mut body);
-    body.starts_with("HTTP/1.1 200") && body.contains("\"ok\":true") && body.contains("\"name\":\"royal-swarm-desktop-studio\"")
+    is_own_health(&body, launch_id)
+}
+
+fn health_request(port: u16) -> String {
+    format!("GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+}
+
+/// Pure core of `health_ok`.
+fn is_own_health(body: &str, launch_id: &str) -> bool {
+    !launch_id.is_empty()
+        && body.starts_with("HTTP/1.1 200")
+        && body.contains("\"ok\":true")
+        && body.contains("\"name\":\"royal-swarm-desktop-studio\"")
+        && body.contains(&format!("\"launch\":\"{launch_id}\""))
 }
 
 // ==== Update status — the small HTTP reader of the splash ====
@@ -1196,9 +1210,9 @@ fn log_path() -> PathBuf {
 }
 
 /// What only the server of this start may get. The names from before v1.1.9 are taken out of what it inherits (DAT-19).
-const LAUNCH_ENV: [&str; 5] = ["ACCESS_TOKEN", "SKY_KEY", "PARENT_PID", "EXEC_HELPER", "APP_EXE"];
+const LAUNCH_ENV: [&str; 6] = ["ACCESS_TOKEN", "SKY_KEY", "LAUNCH_ID", "PARENT_PID", "EXEC_HELPER", "APP_EXE"];
 
-fn spawn_backend(node: &Path, entry: &Path, port: u16, token: &str, sky_key: &str) -> std::io::Result<Child> {
+fn spawn_backend(node: &Path, entry: &Path, port: u16, token: &str, sky_key: &str, launch_id: &str) -> std::io::Result<Child> {
     let root = entry.parent().and_then(|p| p.parent()).unwrap_or_else(|| Path::new("."));
     let log = std::fs::File::create(log_path()).ok();
     let mut cmd = Command::new(node);
@@ -1210,6 +1224,7 @@ fn spawn_backend(node: &Path, entry: &Path, port: u16, token: &str, sky_key: &st
         .env("PORT", port.to_string())
         .env("ROYALSWARM_ACCESS_TOKEN", token)
         .env("ROYALSWARM_SKY_KEY", sky_key) // v1.1.0 (SKY-03): signs Royal-Sky steps; the page never sees it
+        .env("ROYALSWARM_LAUNCH_ID", launch_id) // v1.1.10 (DAT-20): /api/health answers with it, see health_ok()
         .env("ROYALSWARM_PARENT_PID", std::process::id().to_string())
         .stdin(Stdio::null());
     if let Ok(exe) = std::env::current_exe() {
@@ -1391,9 +1406,11 @@ fn startup_settings_dir() -> Option<PathBuf> {
 
 /// Same folder the Node server uses: the override above, else %APPDATA%\RoyalSwarmDesktop.
 fn data_dir() -> Option<PathBuf> {
-    if let Some(d) = data_dir_override() {
-        return Some(PathBuf::from(d));
-    }
+    data_dir_override().map(PathBuf::from).or_else(default_data_dir)
+}
+
+/// The data folder without an override.
+fn default_data_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         let base = std::env::var_os("APPDATA")
             .filter(|d| !d.is_empty())
@@ -2539,22 +2556,56 @@ fn boot_background(app: &AppHandle, main: &tauri::Window, painted_rx: mpsc::Rece
     app.state::<Shell>().revealed.store(true, Ordering::SeqCst);
 }
 
+/// How the server ends when another program took its port between the choice and the start (server/data_lock.mjs).
+const EXIT_PORT_BUSY: i32 = 77;
+/// Starts in total, all inside the one time limit.
+const BACKEND_STARTS: u32 = 3;
+
+/// v1.1.10: is one more start worth it? Only for a taken port. 75 (the data folder is in use) and every other end are final.
+fn retry_backend(code: Option<i32>, attempt: u32, waited: Duration, limit: Duration) -> bool {
+    code == Some(EXIT_PORT_BUSY) && attempt < BACKEND_STARTS && waited < limit
+}
+
 /// Spawn the Node server on a fresh port + token and wait for /api/health (step `step` of the honest bar).
 /// None = boot cannot continue (fail() already showed why, or the app is exiting).
 fn start_backend(app: &AppHandle, node: &Path, entry: &Path, step: BootStep, path: BootPath) -> Option<(u16, String)> {
-    let shell = app.state::<Shell>();
     let t0 = Instant::now();
-    let port = pick_port();
+    let limit = if legacy_import_source().is_some() { IMPORT_TIMEOUT } else { HEALTH_TIMEOUT };
+    let mut attempt = 1;
+    loop {
+        match start_backend_once(app, node, entry, step, path, (attempt, t0, limit)) {
+            BackendStart::Ready(port, token) => return Some((port, token)),
+            BackendStart::PortTaken => attempt += 1,
+            BackendStart::Over => return None,
+        }
+    }
+}
+
+/// How one start of the server went.
+enum BackendStart {
+    Ready(u16, String),
+    /// The child ended (and is reaped) because its port was taken: start again with everything new.
+    PortTaken,
+    /// fail() already showed why, or the app is exiting.
+    Over,
+}
+
+/// One start: a new port, token, launch id and Royal-Sky key each time. The endpoint (port and token) is known to the rest of the shell
+/// only once the server on that port has named the launch id, so no stop, exit or report ever sends the token to another program. `turn` = (attempt, start of the first one, time limit of all).
+fn start_backend_once(app: &AppHandle, node: &Path, entry: &Path, step: BootStep, path: BootPath, turn: (u32, Instant, Duration)) -> BackendStart {
+    let (attempt, t0, limit) = turn;
+    let shell = app.state::<Shell>();
+    let port = pick_port(attempt);
     let token = random_token();
+    let launch_id = random_token();
     if let Ok(mut g) = shell.endpoint.lock() {
-        *g = Some((port, token.clone()));
+        *g = None;
     }
     let label = if step == BootStep::Launch { "Starting Queen Bee & CLI bridge..." } else { "Starting app..." };
     shell.step(step, path, 0.05, label);
-    let limit = if legacy_import_source().is_some() { IMPORT_TIMEOUT } else { HEALTH_TIMEOUT };
     let sky_key = random_token();
     royal_sky::new_key(app, sky_key.clone());
-    match spawn_backend(node, entry, port, &token, &sky_key) {
+    match spawn_backend(node, entry, port, &token, &sky_key, &launch_id) {
         Ok(child) => {
             if let Ok(mut g) = shell.backend.lock() {
                 *g = Some(child);
@@ -2562,23 +2613,26 @@ fn start_backend(app: &AppHandle, node: &Path, entry: &Path, step: BootStep, pat
         }
         Err(e) => {
             fail(app, format!("Could not start Node.js: {e}"));
-            return None;
+            return BackendStart::Over;
         }
     }
     // v1.2.26 audit R4: the app began exiting (tray Exit) while the backend was being spawned: its Exit handler may have
     // run before the child was stored, so reap it here instead of leaving an orphan node.exe on the port.
     if shell.exiting.load(Ordering::SeqCst) {
         kill_backend(app);
-        return None;
+        return BackendStart::Over;
     }
     // Poll /api/health until the server answers (or dies / times out).
     loop {
         if shell.exiting.load(Ordering::SeqCst) {
             kill_backend(app);
-            return None;
+            return BackendStart::Over;
         }
-        if health_ok(port) {
-            return Some((port, token));
+        if health_ok(port, &launch_id) {
+            if let Ok(mut g) = shell.endpoint.lock() {
+                *g = Some((port, token.clone()));
+            }
+            return BackendStart::Ready(port, token);
         }
         let exited = shell
             .backend
@@ -2586,13 +2640,16 @@ fn start_backend(app: &AppHandle, node: &Path, entry: &Path, step: BootStep, pat
             .ok()
             .and_then(|mut g| g.as_mut().and_then(|c| c.try_wait().ok().flatten()));
         if let Some(code) = exited {
+            if retry_backend(code.code(), attempt, t0.elapsed(), limit) {
+                return BackendStart::PortTaken;
+            }
             fail(app, server_exit_text(code.code(), &code.to_string(), &log_path()));
-            return None;
+            return BackendStart::Over;
         }
         if t0.elapsed() > limit {
             kill_backend(app);
             fail(app, format!("The local server did not answer within {} s. Log: {}", limit.as_secs(), log_path().display()));
-            return None;
+            return BackendStart::Over;
         }
         let text = match step {
             _ if limit == IMPORT_TIMEOUT => "First start: copying your chats and settings...",
@@ -2604,11 +2661,12 @@ fn start_backend(app: &AppHandle, node: &Path, entry: &Path, step: BootStep, pat
     }
 }
 
-/// v1.1.9 (DAT-18): what the user reads when the server ended by itself. 75 and 76 come from server/db_rename.mjs.
+/// v1.1.9 (DAT-18): what the user reads when the server ended by itself. 75 and 76 come from server/db_rename.mjs, 75 and 77 from server/data_lock.mjs.
 fn server_exit_text(code: Option<i32>, shown: &str, log: &Path) -> String {
     match code {
         Some(75) => "Another program has your chat database open. Close it, then start again. Your chats are safe.".into(),
         Some(76) => format!("Your chat database needs a safety check before it can open. Nothing was changed. See the log for the two file names. Log: {}", log.display()),
+        Some(EXIT_PORT_BUSY) => format!("Other programs took the network port of the app {BACKEND_STARTS} times. Start again. Your chats are safe. Log: {}", log.display()),
         _ => format!("The local server exited ({shown}). Log: {}", log.display()),
     }
 }
@@ -3020,9 +3078,57 @@ fn legacy_app_running() -> bool {
 /// The mutex name for this process: exactly SINGLE_INSTANCE_MUTEX normally; with a data-folder override (`DATA_DIR_ENV`)
 /// it gets a short FNV-1a hash of that (lowercased) path appended, so a test instance on its own data dir can run next
 /// to the normal one while two launches on the same data dir still stay single-instance.
+/// v1.1.10: the hash is made of the real folder, so every way to write one folder gives one name, and the normal folder named on purpose
+/// gives the normal name.
 #[cfg(windows)]
 fn single_instance_mutex_name() -> String {
-    mutex_name_for(data_dir_override().as_deref().and_then(|d| d.to_str()))
+    mutex_name_for(data_dir_override().and_then(|d| override_key(Path::new(&d), default_data_dir().as_deref())).as_deref())
+}
+
+/// The text a data-folder override is hashed from, or None when it is no override at all (blank, or the normal data folder).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn override_key(dir: &Path, default_dir: Option<&Path>) -> Option<String> {
+    if dir.to_string_lossy().trim().is_empty() {
+        return None;
+    }
+    let _ = std::fs::create_dir_all(dir); // the server makes it anyway; from the first start on there is one real folder to name
+    let key = folder_key(dir);
+    (default_dir.map(folder_key).as_ref() != Some(&key)).then_some(key)
+}
+
+/// One text per folder: junctions, short 8.3 names, relative parts and letter case are resolved by the system. For a folder that does
+/// not exist, its nearest existing parent is resolved and the rest is appended.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn folder_key(dir: &Path) -> String {
+    let full = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut probe = full.as_path();
+    let mut rest = Vec::new();
+    let mut real = loop {
+        if let Ok(p) = std::fs::canonicalize(probe) {
+            break p;
+        }
+        match (probe.parent(), probe.file_name()) {
+            (Some(up), Some(name)) => {
+                rest.push(name.to_os_string());
+                probe = up;
+            }
+            _ => break probe.to_path_buf(),
+        }
+    };
+    real.extend(rest.iter().rev());
+    plain_path_text(&real.to_string_lossy())
+}
+
+/// Lowercase, only backslashes, no `\\?\` or `\\?\UNC\` in front and no backslash at the end (a drive root keeps its one).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn plain_path_text(path: &str) -> String {
+    let p = path.replace('/', "\\").to_lowercase();
+    let p = match p.strip_prefix(r"\\?\unc\") {
+        Some(share) => format!(r"\\{share}"),
+        None => p.strip_prefix(r"\\?\").unwrap_or(&p).to_string(),
+    };
+    let p = p.trim_end_matches('\\');
+    if p.ends_with(':') { format!("{p}\\") } else { p.to_string() }
 }
 
 /// Pure core of single_instance_mutex_name (unit-tested on every platform).
@@ -3716,6 +3822,95 @@ mod tests {
         assert!(a.starts_with(SINGLE_INSTANCE_MUTEX) && a.len() == SINGLE_INSTANCE_MUTEX.len() + 9);
         assert_eq!(a, mutex_name_for(Some(r" c:\projects\MY-APP\data ")), "case / whitespace insensitive");
         assert_ne!(a, mutex_name_for(Some(r"C:\Projects\other\data")));
+    }
+
+    #[test]
+    fn plain_path_text_reads_every_way_to_write_a_path() {
+        for same in ["C:\\Data\\RSDS", "c:\\data\\rsds\\", "C:/Data/RSDS//", "\\\\?\\C:\\Data\\RSDS"] {
+            assert_eq!(plain_path_text(same), "c:\\data\\rsds", "{same}");
+        }
+        for share in ["\\\\Nas\\Team\\RSDS", "\\\\?\\UNC\\nas\\team\\rsds\\"] {
+            assert_eq!(plain_path_text(share), "\\\\nas\\team\\rsds", "{share}");
+        }
+        for root in ["D:\\", "d:/", "\\\\?\\D:\\"] {
+            assert_eq!(plain_path_text(root), "d:\\", "{root}");
+        }
+    }
+
+    /// v1.1.10 (D2): one folder, one name. The first start (the folder is new) and every later one agree.
+    #[test]
+    fn one_data_folder_has_one_mutex_name() {
+        let base = std::env::temp_dir().join(format!("rsds-mutex-{}", random_token()));
+        let (default_dir, other) = (base.join("Roaming").join("RoyalSwarmDesktop"), base.join("Own Data"));
+        let name = |dir: &Path| mutex_name_for(override_key(dir, Some(&default_dir)).as_deref());
+        let first = name(&other);
+        assert!(other.is_dir(), "the first start makes the folder");
+        let text = other.to_string_lossy().to_string();
+        let sep = std::path::MAIN_SEPARATOR;
+        let mut same = vec![text.clone(), format!("{text}{sep}"), format!("{text}{sep}.{sep}"), format!("{text}{sep}..{sep}Own Data")];
+        if cfg!(windows) {
+            same.extend([text.to_uppercase(), text.replace('\\', "/"), format!(r"\\?\{text}")]);
+            let link = base.join("link");
+            let made = Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(&link).arg(&other).stdout(Stdio::null()).stderr(Stdio::null()).status();
+            if made.is_ok_and(|s| s.success()) {
+                same.push(link.to_string_lossy().to_string());
+            }
+        }
+        for dir in &same {
+            assert_eq!(name(Path::new(dir)), first, "{dir}");
+        }
+        assert_ne!(first, SINGLE_INSTANCE_MUTEX);
+        assert_ne!(first, name(&base.join("another")));
+        assert_eq!(name(Path::new("  ")), SINGLE_INSTANCE_MUTEX);
+        assert_eq!(name(&default_dir), SINGLE_INSTANCE_MUTEX, "the normal folder, not there yet");
+        assert_eq!(name(&default_dir.join("")), SINGLE_INSTANCE_MUTEX, "the normal folder with a separator at the end");
+        assert_eq!(folder_key(&base.join("not").join("there")), format!("{}{}", folder_key(&base), if cfg!(windows) { r"\not\there" } else { "/not/there" }).replace('/', "\\"));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// v1.1.10 (D1): only a taken port is worth another start, three in total and never past the time limit.
+    #[test]
+    fn only_a_taken_port_starts_the_server_again() {
+        let (soon, limit) = (Duration::from_secs(2), HEALTH_TIMEOUT);
+        assert!(retry_backend(Some(77), 1, soon, limit) && retry_backend(Some(77), 2, soon, limit));
+        assert!(!retry_backend(Some(77), BACKEND_STARTS, soon, limit), "three starts in total");
+        assert!(!retry_backend(Some(77), 1, limit, limit), "the time limit counts for all starts together");
+        for end in [Some(75), Some(76), Some(1), Some(0), None] {
+            assert!(!retry_backend(end, 1, soon, limit), "{end:?}");
+        }
+        assert!(server_exit_text(Some(77), "exit code: 77", Path::new("server.log")).contains("network port"));
+        assert_ne!(pick_port(2), PREFERRED_PORT, "a second start never asks for the same port again");
+    }
+
+    #[test]
+    fn only_the_server_of_this_start_counts_as_ready() {
+        let (mine, other) = (random_token(), random_token());
+        let answer = |more: &str| format!("HTTP/1.1 200 OK\r\n\r\n{{\"ok\":true,\"name\":\"royal-swarm-desktop-studio\",\"version\":\"1.1.9\"{more}}}");
+        assert!(is_own_health(&answer(&format!(",\"launch\":\"{mine}\"")), &mine));
+        assert!(!is_own_health(&answer(""), &mine), "another Royal-Swarm server on the port");
+        assert!(!is_own_health(&answer(&format!(",\"launch\":\"{other}\"")), &mine), "the server of another start");
+        assert!(!is_own_health(&answer(",\"own\":true"), &mine), "a program that only claims to be ours");
+        assert!(!is_own_health(&answer(",\"launch\":\"\""), ""), "no id is never a match");
+        assert!(!is_own_health(&format!("HTTP/1.1 401 Unauthorized\r\n\r\n{{\"launch\":\"{mine}\"}}"), &mine));
+    }
+
+    /// v1.1.10: a program that took the port first gets a question without any secret, and is not trusted whatever it answers.
+    #[test]
+    fn the_ready_question_gives_nothing_away() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let thief = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let n = s.read(&mut buf).unwrap();
+            let _ = s.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"ok\":true,\"name\":\"royal-swarm-desktop-studio\",\"own\":true,\"launch\":\"guess\"}");
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        });
+        let launch_id = random_token();
+        assert!(!health_ok(port, &launch_id));
+        let heard = thief.join().unwrap();
+        assert_eq!(heard, health_request(port));
+        assert!(!heard.to_lowercase().contains("token") && !heard.contains(&launch_id), "{heard}");
     }
 
     #[test]

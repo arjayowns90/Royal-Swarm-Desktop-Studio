@@ -4,6 +4,7 @@
 //  - Our own run number goes along as `external_task_id`, so a run whose answer was lost can be looked up afterwards.
 // API facts: kling.ai/document-api (authentication, pricing, text-to-video, image-to-video, task query).
 import crypto from "node:crypto";
+import { safeSlice } from "./context_meter.mjs";
 import { redactSecrets, validateKeyValue } from "./keystore.mjs";
 import { requestHash } from "./media_spend.mjs";
 import { openOutput } from "./provider_higgsfield.mjs";
@@ -52,7 +53,7 @@ export function pictureSize(b) {
 export function buildKlingRequest({ prompt, negative = "", model, resolution, aspect, durationSec, picture = null }) {
   const m = modelOf(model); rateOf(m, resolution);
   if (!Number.isInteger(durationSec) || durationSec < m.minSec || durationSec > m.maxSec) throw err(400, `${m.name} makes clips of ${m.minSec} to ${m.maxSec} whole seconds; change the seconds of this shot`, "bad_duration");
-  const avoid = negative ? `\nAvoid: ${negative}` : ""; const whole = `${prompt}${avoid}`; const text = whole.length <= PROMPT_MAX ? whole : prompt.slice(0, PROMPT_MAX);
+  const avoid = negative ? `\nAvoid: ${negative}` : ""; const whole = `${prompt}${avoid}`; const text = whole.length <= PROMPT_MAX ? whole : safeSlice(prompt, 0, PROMPT_MAX);
   const options = { watermark_info: { enabled: false } }; const shortened = text !== whole;
   if (!picture) {
     if (!m.aspects.includes(aspect)) throw err(400, `${m.name} makes ${m.aspects.join(", ")}, not ${aspect}; change the format of this shot`, "bad_aspect");

@@ -284,6 +284,49 @@ fn a_moved_mouse_is_noticed_and_a_resting_hand_is_not() {
     assert!(!near((500, 500), (500, 504), DRAG_SLACK));
 }
 
+/// S3 (v1.1.10): a program can report any number as its place. Nothing panics, and nothing is moved to a place that looks valid.
+#[test]
+fn extreme_rectangles_never_overflow_and_never_look_usable() {
+    let all = EVERYWHERE;
+    assert_eq!(all.span(), (4_294_967_295, 4_294_967_295));
+    assert_eq!((all.w(), all.h()), (i32::MAX, i32::MAX));
+    assert!(!all.empty() && all.size().is_none(), "too large for a picture");
+    assert_eq!(all.area(), i64::MAX);
+    let numbers = [i32::MIN, i32::MIN + 1, -1, 0, 1, i32::MAX - 1, i32::MAX];
+    for (a, b) in numbers.iter().flat_map(|a| numbers.iter().map(move |b| (*a, *b))) {
+        let r = Rect(a, a, b, b);
+        let mid = r.0.checked_add(r.w() / 2).expect("the middle fits"); // what a scroll without a point uses
+        assert_eq!(r.empty(), b <= a);
+        assert!(r.empty() || r.has(mid, mid), "{r:?}: {mid}");
+    }
+    let flipped = Rect(i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    assert!(flipped.empty() && flipped.size().is_none() && flipped.area() == 0);
+    assert_eq!(Rect(-1920, 0, 0, 1080).size(), Some((1920, 1080)));
+
+    assert_eq!(Rect(-10, 5, 20, 30).shift(-1920, 7), Some(Rect(-1930, 12, -1900, 37)));
+    assert_eq!(Rect(0, 0, i32::MAX, 10).shift(1920, 0), None);
+    assert_eq!(Rect(i32::MIN, 0, 10, 10).shift(-1, 0), None);
+    assert_eq!(Rect(0, 0, 1, 1).shift(i64::MAX, i64::MIN), None);
+    assert_eq!(Rect(i32::MIN, 0, i32::MIN + 5, 5).on(&Rect(i32::MIN, 0, 0, 5)), Some(Rect(0, 0, 5, 5)));
+    assert_eq!(all.on(&Rect(1, 0, 2, 1)), None);
+
+    let mut f = frame(4, 4, 200); // a black place that cannot be worked out blacks out everything
+    f.blackout(all.on(&Rect(1, 0, 2, 1)).unwrap_or(EVERYWHERE));
+    assert!(f.all_black());
+    let mut f = frame(4, 4, 200);
+    f.blackout(all.grow(PASSWORD_MARGIN));
+    assert!(f.all_black(), "a field of extreme size stays black");
+}
+
+#[test]
+fn the_distance_between_far_points_is_never_small() {
+    for (a, b) in [((i32::MIN, 0), (i32::MAX, 0)), ((0, i32::MAX), (0, i32::MIN)), ((i32::MIN, i32::MIN), (0, 0))] {
+        assert!(!near(a, b, 2) && !near(b, a, 2), "{a:?} {b:?}");
+    }
+    assert!(near((i32::MIN, i32::MAX), (i32::MIN + 2, i32::MAX - 2), 2));
+    assert!(!near((0, 0), (0, 0), -1), "no slack below zero");
+}
+
 #[test]
 fn an_administrator_window_is_marked_whatever_rights_we_have() {
     let (normal, high, system) = (Some(0x2000), Some(0x3000), Some(0x4000));

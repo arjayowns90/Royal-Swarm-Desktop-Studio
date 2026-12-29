@@ -155,14 +155,14 @@ function nameProblems(ctx) {
   const idx = code("server/index.mjs");
   if ((idx.match(/windowToken\(req\)/g) || []).length !== 2 || ["server/media_routes.mjs", "server/royal_sky_routes.mjs"].some((rel) => !/!windowToken\(req\)/.test(code(rel)) || !/\.\.\.LEGACY_BEE_HEADERS\]/.test(code(rel)))) out.push("server/: every token check goes through windowToken(), and window-only routes refuse both bee generations");
   for (const [rel, re] of [
-    ["server/index.mjs", /dropBrandEnv\(process\.env, "ACCESS_TOKEN"\);[\s\S]*dropBrandEnv\(process\.env, "SKY_KEY"\);/],
+    ["server/index.mjs", /dropBrandEnv\(process\.env, "ACCESS_TOKEN"\);[\s\S]*dropBrandEnv\(process\.env, "SKY_KEY"\);[\s\S]*dropBrandEnv\(process\.env, "LAUNCH_ID"\);/],
     ["server/subprocess.mjs", /\["ACCESS_TOKEN", "SKY_KEY"\]\.flatMap\(brandEnvNames\)/],
     ["server/runners.mjs", /\["ACCESS_TOKEN", "SKY_KEY"\]\.flatMap\(brandEnvNames\)/],
     ["server/update_installer.mjs", /\["ACCESS_TOKEN", "SKY_KEY", "PARENT_PID", "EXEC_HELPER", "APP_EXE"\]\.flatMap\(brandEnvNames\)/],
   ]) if (!re.test(code(rel))) out.push(`${rel}: a secret must be removed under both of its names`);
   if (!/env: bothBrandEnv\(\{ BROWSER_TOKEN: /.test(idx) || !/env: bothBrandEnv\(\{ IMAGE_TOKEN: /.test(idx) || !/bothBrandEnv\(\{ CAPTURE: "1" \}\)/.test(code("server/godot_capture.mjs"))) out.push("server/: bees and captured games get both names with one value");
   const lib = ctx.rust("src-tauri/src/lib.rs") || "";
-  if (!/for name in LAUNCH_ENV \{\s*cmd\.env_remove\(format!\("HIVEMIND_\{name\}"\)\);/.test(lib) || !/const LAUNCH_ENV: \[&str; 5\] = \["ACCESS_TOKEN", "SKY_KEY", "PARENT_PID", "EXEC_HELPER", "APP_EXE"\];/.test(lib)) out.push("src-tauri/src/lib.rs: the server must not inherit launch variables under their old names");
+  if (!/for name in LAUNCH_ENV \{\s*cmd\.env_remove\(format!\("HIVEMIND_\{name\}"\)\);/.test(lib) || !/const LAUNCH_ENV: \[&str; 6\] = \["ACCESS_TOKEN", "SKY_KEY", "LAUNCH_ID", "PARENT_PID", "EXEC_HELPER", "APP_EXE"\];/.test(lib)) out.push("src-tauri/src/lib.rs: the server must not inherit launch variables under their old names");
   return out;
 }
 

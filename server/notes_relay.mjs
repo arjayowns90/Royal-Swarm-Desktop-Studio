@@ -3,6 +3,7 @@
 // "- [ ]" (pending); "Hand off notes.md to Queen" ticks them "- [x]" once the Queen has received them.
 import fs from "node:fs";
 import path from "node:path";
+import { safeSlice } from "./context_meter.mjs";
 import { writeFileAtomic } from "./state_store.mjs";
 
 export const NOTES_FILE = "notes.md";
@@ -52,7 +53,7 @@ export function notesStatus(projectPath) {
 export function readNotesForHandoff(projectPath) {
   const text = readText(notesPath(projectPath));
   if (text == null) return null;
-  return text.length > NOTES_ATTACH_MAX ? `${text.slice(0, NOTES_ATTACH_MAX)}\n…[notes.md truncated at 64 KB]` : text;
+  return text.length > NOTES_ATTACH_MAX ? `${safeSlice(text, 0, NOTES_ATTACH_MAX)}\n…[notes.md truncated at 64 KB]` : text;
 }
 
 /** Tick every pending entry ("- [ ]" -> "- [x]") after the Queen received them. Returns how many were ticked. */

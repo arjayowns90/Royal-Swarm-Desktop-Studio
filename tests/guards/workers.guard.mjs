@@ -1,5 +1,5 @@
 // Mechanism: Workers — safe prompt transport, automatic design-rule briefs, fix-bee regression gate, safe worktrees,
-// whole-plan Start Work gates and Model Controls drag-order routing (docs/DESIGN_RULES.md WRK-01..WRK-24, WRK-27, WRK-29..WRK-35, WRK-38, WRK-40).
+// whole-plan Start Work gates and Model Controls drag-order routing (docs/DESIGN_RULES.md WRK-01..WRK-24, WRK-27, WRK-29..WRK-35, WRK-38, WRK-40..WRK-42).
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { contractProblems } from "./_contracts.mjs";
@@ -8,7 +8,7 @@ import { blockAfter, matchParen, verdict, stripJsComments } from "./_scan.mjs";
 export const guardMeta = {
   id: "workers",
   mechanism: "Workers",
-  rules: ["workers:prompt-stdin-only", "workers:scoped-verification", "workers:read-only-shell", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback", "workers:router-order-only", "workers:plan-run-gated", "workers:workflows-one-engine", "workers:batch-preview-gated", "workers:preview-allowlisted", "workers:agy-stream-json-and-warm-session", "workers:fixture-repo-owners", "workers:queen-slot-and-native-fallback", "workers:permission-grant-only", "workers:queen-idle-clears-thinking", "workers:headless-no-popups", "workers:run-watchdogs", "workers:question-queue", "workers:stuck-loop-card", "workers:tool-denied", "workers:codex-safe-git-dirs", "workers:stop-order", "workers:protocol-card-label", "workers:explicit-capability-commands", "workers:council-reports-fit", "workers:council-final-turn"],
+  rules: ["workers:prompt-stdin-only", "workers:scoped-verification", "workers:read-only-shell", "workers:design-rules-injected", "workers:fix-guard-gate", "workers:safe-worktree-remove", "workers:no-unsafe-main-fallback", "workers:router-order-only", "workers:plan-run-gated", "workers:workflows-one-engine", "workers:batch-preview-gated", "workers:preview-allowlisted", "workers:agy-stream-json-and-warm-session", "workers:fixture-repo-owners", "workers:queen-slot-and-native-fallback", "workers:permission-grant-only", "workers:queen-idle-clears-thinking", "workers:headless-no-popups", "workers:run-watchdogs", "workers:question-queue", "workers:stuck-loop-card", "workers:tool-denied", "workers:codex-safe-git-dirs", "workers:stop-order", "workers:protocol-card-label", "workers:explicit-capability-commands", "workers:council-reports-fit", "workers:council-final-turn", "workers:save-lock-every-picker"],
 };
 
 /** v2.13.0 (WRK-34): sentences that used to open the model card. They are ordinary chat now. */
@@ -623,5 +623,20 @@ export async function run(ctx) {
   shell(/if \(needsReadOnlyShell\(item\) && p\.readOnlyShell !== true\) return no\(/.test(methodBody(code, "pickNamedSeat")) && /const shellOnly = !manual && needsReadOnlyShell\(item\);/.test(methodBody(code, "pickWorkerSeat")) && /filter\(\(p\) => p\?\.readOnlyShell !== true\)\.map\(/.test(methodBody(code, "pickWorkerSeat")), `${ORCH}: a named seat without a read-only shell is refused before it starts, and an automatic pick never lands on one`);
   shell(/\(t\.needsShell === true \? \{ needsShell: true \} : \{\}\)/.test(st41) && /readOnly && brief\.needsShell \? \{ needsShell: true \}/.test(st41) && /"needsShell": false/.test(st41), "server/studio.mjs: needsShell is offered to the Lead, saved with the task and reaches the seat choice");
   out.push(verdict("workers:read-only-shell", sh));
+
+  // WRK-42 (v1.1.10): SAVE counts for the model that really runs, in every picker, again before a retry, and in scheduled work
+  const sl = []; const save = (ok, detail) => { if (!ok) sl.push(detail); }; const RT = "server/router.mjs"; const SC = "server/scheduler.mjs";
+  const fnIn = (name) => between(router, `function ${name}(`, "\n}\n");
+  save(/fable\.prio === "save"/.test(fnIn("fableModelBlock")) && /!eligible\(fable\)/.test(fnIn("fableModelBlock")) && /isExhausted\(fable, role, state\)/.test(fnIn("fableModelBlock")) && !/providerId/.test(fnIn("fableModelBlock")), `${RT}: fableModelBlock() must check SAVE, sign-in and caps of the Fable seat, and only refuse, never name another seat`);
+  for (const name of ["pickQueen", "pickNativeFirstQueenFallback", "leadBlock", "pickCoordinator", "pickScout", "workerSeatBlock", "pickFrom"]) save(/fableModelBlock\(state, /.test(fnIn(name)), `${RT}: ${name}() must ask fableModelBlock() before it takes the Claude seat`);
+  save(/leadBlock\(st, p, \{ capMatters: false, model: wanted \}\)/.test(fnIn("pickLead")), `${RT}: a pinned Lead is checked with the model of its pin`);
+  save(/saveOverride === false && p\.prio === "save"\) return \{ ok: false/.test(fnIn("pickForTask")), `${RT}: a shortcut without the SAVE override must refuse a SAVE seat`);
+  save(/const noFable = saveOverride === false \? fableModelBlock\(state, p, "", isQueenTask \? "head" : "worker"\) : null;\s*if \(noFable\) return \{ ok: false/.test(fnIn("pickForTask")), `${RT}: such a shortcut must refuse a Claude seat that would run a locked Fable model`);
+  const seatNow = between(code, "const sameSeatFree = async () => {", "\n          };");
+  save(/await this\.routerState\(\)/.test(seatNow) && /!workerSeatBlock\(now\.providers\?\.\[pick\.providerId\], now,/.test(seatNow) && /catch \{ return false; \}/.test(seatNow) && !/store\.state\?*\.providers/.test(code), `${ORCH}: a retry must read its seat from the live routerState(); a seat that is gone is not free`);
+  save(/if \(wtReady && await sameSeatFree\(\) && canAutoRecover\(\)\) \{/.test(code), `${ORCH}: the seat is checked again right before the retry starts`);
+  save(/const slashLiftsSave = \(o\) => o\?\.scheduled !== true \|\| o\?\.overrideSave === true;/.test(code) && /manual: true, unattended: [^\n]*, saveOverride: slashLiftsSave\(options\),/.test(code) && /manual: Boolean\(slash\.provider\) && slashLiftsSave\(options\),/.test(code), `${ORCH}: a scheduled task must never lift SAVE through a model shortcut`);
+  save(/const text = \(t\.target \? t\.target \+ " " : ""\) \+ t\.prompt;\s*const targetId = t\.workflowId \? null : parseSlash\(text\)\.provider;/.test(stripJsComments(ctx.text(SC) || "")), `${SC}: the SAVE check must parse the exact text of the run, prompt included`);
+  out.push(verdict("workers:save-lock-every-picker", sl));
   return out;
 }

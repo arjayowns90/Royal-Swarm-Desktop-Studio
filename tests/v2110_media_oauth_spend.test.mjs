@@ -17,8 +17,9 @@ import { HIGGSFIELD_CONNECT_ENABLED, answerData, buildArgs, higgsfieldConnectEna
 import * as runners from "../server/runners.mjs";
 import { StateStore } from "../server/state_store.mjs";
 import { DEFAULT_REPO } from "../server/updater.mjs";
+import { mp4Bytes } from "./media_fixtures.mjs";
 
-const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"); const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypisom", "latin1"), Buffer.alloc(200, 7)]);
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"); const MP4 = mp4Bytes();
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v2110-pay-")); const closers = []; let seq = 0;
 after(async () => { for (const c of closers) { try { await c(); } catch { /* closed */ } } fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
 const until = async (fn, what) => { const t = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t > 8000) throw new Error(`never happened: ${what}`); await new Promise((r) => setTimeout(r, 5)); } };

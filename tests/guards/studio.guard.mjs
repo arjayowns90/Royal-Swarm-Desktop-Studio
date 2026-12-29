@@ -376,7 +376,7 @@ export async function run(ctx) {
     const pick = method(orch, "pickWorkerSeat"); const named = method(orch, "pickNamedSeat"); const run = method(orch, "runWorkers");
     need(before(pick, /if \(!manual && item\.seatChoice === "lead"\) return this\.pickNamedSeat\(item, st, skip\);/, /pickScout\(/) && /const slotOnly = scout && [^\n]*queenOnly === true;\s*if \(scout && \(!item\.provider \|\| slotOnly\)\)/.test(pick), `${ORCH}: a named seat is asked before the Scout slot, which only serves scout items without one`);
     need(named && !/pickScout|pickForTask|pickFrom|pickSpecialtySeat/.test(named) && /blocked: "seat"/.test(named), `${ORCH}: pickNamedSeat() returns the named seat or a block, never another seat`);
-    need(/const blocked = workerSeatBlock\(p, st\);\s*if \(blocked\) return no\(/.test(named) && /if \(readOnly && p\.noReadOnly === true\) return no\(/.test(named) && /if \(skip\.has\(id\)\) return no\(/.test(named) && /seatModelBlock\(p, item\.model\)/.test(named) && /protocolAllowsStart\(/.test(named), `${ORCH}: SAVE, caps, quota, the read-only rule, the protocol and the model check hold for a named seat`);
+    need(/const blocked = workerSeatBlock\(p, st, item\.model\);\s*if \(blocked\) return no\(/.test(named) && /if \(readOnly && p\.noReadOnly === true\) return no\(/.test(named) && /if \(skip\.has\(id\)\) return no\(/.test(named) && /seatModelBlock\(p, item\.model\)/.test(named) && /protocolAllowsStart\(/.test(named), `${ORCH}: SAVE, caps, quota, the read-only rule, the protocol and the model check hold for a named seat`);
     need(/seatNote: `\$\{item\.provider\} was asked for/.test(pick) && /seatNote/.test(ctx.text("web/bees_panel.js") || ""), `${ORCH}: another seat than the one Queen Bee named must show on the bee`);
     need(/pick\.blocked === "seat"\) \{[^\n]*\s*release\(\);\s*blocked\([^\n]*seatBlocked: true/.test(run) && /if \(r\.seatBlocked\) \{\s*giveBack\(\{ status: "blocked"[^]*?say\(ctx\.threadId,[^\n]*\$\{why\}/.test(studio), `${STUDIO}: a named seat that cannot run blocks its own task and the chat says why`);
     need(/seatChoice: "lead"/.test(studio) && /leadPlan\(ctx, await seatGuide\(\)\)/.test(studio) && /"provider": "<optional seat id>", "model": "<optional model id of that seat>"/.test(studio), `${STUDIO}: a Lead is told the exact syntax, and its choice is marked as its own`);
@@ -482,6 +482,8 @@ export async function run(ctx) {
     need(/STUCK_EXCLUDED = Object\.freeze\(\[[^\]]*"auth"/.test(src("server/stuck_loop.mjs")), "server/stuck_loop.mjs: a login problem is never stuck work");
   });
   // HST-26 (v1.1.4)
+  // The cached source with the one file it imports (server/context_meter.mjs, which imports nothing) put in its place
+  const dataUrl = (text) => `data:text/javascript;charset=utf-8,${encodeURIComponent(text)}`; const withMeter = (text) => dataUrl(text.replace('"./context_meter.mjs"', () => JSON.stringify(dataUrl(ctx.text("server/context_meter.mjs") || ""))));
   await check("studio:full-reports", async (need) => {
     const REP = "server/studio_reports.mjs"; const text = ctx.text(REP) || ""; const msg = fn(studio, "reviewMessage"); const saved = fn(studio, "savedReply"); 
     need(/x\.meta\?\.jobId === task\.jobId && x\.meta\?\.workerId === task\.workerId/.test(saved) && /parseWorkerReturn\(savedReply\(dept, t\)\)/.test(msg), `${STUDIO}: a review reads the saved answer of exactly that bee`);
@@ -489,14 +491,14 @@ export async function run(ctx) {
     need(/const SUMMARY_CHARS = 600;/.test(studio) && /reportRules\(pick\.provider\?\.runner\)\.files \? \[reportFiles\.folder\(ctx\.id\)\]/.test(fn(studio, "lead")), `${STUDIO}: a Lead gets this job's report folder and no other, and cards keep their short text`);
     need(/filter\(\(t\) => t\.status === "done"\)\.flatMap\(\(t\) => readBrief\(t\)\.replaces \|\| \[\]\)/.test(studio), `${STUDIO}: an old blocker is settled only by a finished task that names it`);
     need(/for \(const d of readOnlyDirs\) if \(d && fs\.existsSync\(d\)\) a\.push\("--add-dir", d\);/.test(src("server/runners.mjs")), "server/runners.mjs: read-only Claude can open the folders it is given");
-    const R = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(text)}`);
+    const R = await import(withMeter(text));
     const c = R.clipReport(`A${"x".repeat(9000)}Z`, 1000); need(c.clipped && c.text.startsWith("A") && c.text.endsWith("Z") && c.text.length <= 1000 && /\[Truncated at \d+\/9002 chars\]/.test(c.text), `${REP}: a cut report keeps both ends and says how much is missing`);
     need(R.shareBudget([100, 5000], 1100).join() === "100,1000" && R.reportRules("agy").files === false && R.reportRules("agy").budget === 48_000 && R.reportRules("codex").budget === 24_000, `${REP}: unused space goes to the long reports; agy gets more text and never a file path`);
     need(R.createReportFiles({}).folder("job") === null && R.createReportFiles({ dataDir: ctx.root }).folder("../x") === null && /st\.isDirectory\(\) && path\.dirname\(at\) === fs\.realpathSync\(parent\)/.test(text) && /if \(!rootIs\(true\)\) return null;/.test(text) && /rootIs\(true\) \? fs\.readdirSync\(root\)/.test(text) && /flag: "wx"/.test(text) && /scrub\(/.test(text), `${REP}: a report file stays in its job's folder and holds no secret`);
   });
   // HST-27 (v1.1.4)
   await check("studio:checklist-ends-with-job", async (need) => {
-    const STEP = "server/step_checklist.mjs"; const S = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent((ctx.text(STEP) || "").replace(/^import [^\n]*$/gm, "const oneLine = (s) => String(s ?? \"\"), firstSentence = oneLine;"))}`);
+    const STEP = "server/step_checklist.mjs"; const S = await import(withMeter(ctx.text(STEP) || ""));
     const cl = { live: false, steps: ["done", "in_progress", "pending"].map((status) => ({ title: "x", status })) }; const now = (s) => S.studioChecklist(cl, s).steps.map((x) => x.status).join();
     need(now("ready") === "done,done,pending" && now("kept") === "done,done,pending" && now("failed") === "done,failed,pending" && now("stopped") === "done,skipped,pending" && now("parked") === "done,pending,pending" && S.studioChecklist(S.studioChecklist(cl, "ready"), "merged").steps[2].status === "pending", `${STEP}: the end of a job settles its current step, once, and no later one`);
     for (const name of ["closeJob", "endPaused", "resumeJob"]) need(/settleStudioSteps\(/.test(fn(studio, name)), `${STUDIO}: ${name}() must settle the steps`);

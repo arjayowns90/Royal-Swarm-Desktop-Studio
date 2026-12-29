@@ -24,6 +24,7 @@ import zlib from "node:zlib";
 import { DatabaseSync, backup as sqliteBackup } from "node:sqlite";
 import { DB_FILENAME, LEGACY_DB_FILENAME, DB_SCHEMA_VERSION, canonicalJson, openDatabase, readMeta, readFullState, writeFullState, quickCheck, checkpoint, foldCompactedArchivesIntoState } from "./db_store.mjs";
 import { V2_MARKER_NAME } from "./db_migrate.mjs";
+import { LOCK_FILE } from "./data_lock.mjs"; // v1.1.10 (DAT-20)
 import { adoptLegacyDbName } from "./db_rename.mjs"; // v1.1.9 (DAT-18)
 import { insideWithoutLinks, isUncPath } from "./local_open.mjs";
 import { createPasswordVault, isVaultUnreadable } from "./password_vault.mjs";
@@ -241,9 +242,9 @@ export const CLI_PLUGINS_CACHE_FILE = "cli_plugins_cache.json";
 /**
  * v2.4.3 (DAT-03 / DAT-10): disposable per-machine hygiene data that is never exported nor restored: the 30-day
  * quarantine folder and the hygiene ledger / config. v2.5.0: plus the model catalog cache (per-machine CLI evidence)
- * and the CLI plugin snapshot cache.
+ * and the CLI plugin snapshot cache. v1.1.10 (DAT-20): plus the lock of the running server.
  */
-export const BACKUP_DISPOSABLE = Object.freeze([HYGIENE_TRASH_DIR, HYGIENE_STATE_FILE, MODELS_CATALOG_CACHE_FILE, CLI_PLUGINS_CACHE_FILE]);
+export const BACKUP_DISPOSABLE = Object.freeze([HYGIENE_TRASH_DIR, HYGIENE_STATE_FILE, MODELS_CATALOG_CACHE_FILE, CLI_PLUGINS_CACHE_FILE, LOCK_FILE]);
 /**
  * v2.6.0 (DAT-03): disposable per-machine folders of the Studio (in-place undo copies, Honey Climb screen captures).
  * They can hold gigabytes and only make sense next to this PC's project folders, so they never travel either; after a

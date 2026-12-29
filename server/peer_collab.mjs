@@ -10,6 +10,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { neutralizeHandoffMarkers } from "./handoff_notes.mjs";
+import { createSafeJson, isPlainObject, wrongShape } from "./safe_json_store.mjs";
 
 export const PEER_SHARES_FILE = "peer_shares.json";
 export const DEFAULT_INVITE_TTL_MS = 3600_000;
@@ -74,19 +75,26 @@ function publicPeer(rec) {
 export function createPeerProjectRegistry({ dataDir, now = Date.now } = {}) {
   if (typeof dataDir !== "string" || !dataDir) throw new Error("dataDir required");
   const file = path.join(dataDir, PEER_SHARES_FILE);
-  let data = { version: 1, invites: [], peers: [] };
-
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (parsed && typeof parsed === "object") {
-      data.invites = Array.isArray(parsed.invites) ? parsed.invites.filter((x) => x && typeof x === "object") : [];
-      data.peers = Array.isArray(parsed.peers) ? parsed.peers.filter((x) => x && typeof x === "object") : [];
-    }
-  } catch { /* missing or corrupt → start empty */ }
-
-  const save = () => atomicWriteJson(file, data);
+  const data = { version: 1, invites: [], peers: [] };
+  const revokedNow = new Set(); // token hashes: a revoke holds for this run, even when it could not be saved and the file is read again
+  // v1.1.10 (DAT-21): a file that is busy or damaged is never taken for "nobody invited yet". Until it is read, nobody is let in.
+  const disk = createSafeJson({
+    file, dataDir, what: "Your shared projects", now,
+    decode(j, lost) {
+      if (!isPlainObject(j)) wrongShape();
+      const rows = (v) => (v === undefined ? [] : Array.isArray(v) ? v : wrongShape()).filter((x) => isPlainObject(x) || lost());
+      return { invites: rows(j.invites), peers: rows(j.peers) };
+    },
+    adopt(v) {
+      data.invites = v?.invites || []; data.peers = v?.peers || [];
+      for (const p of data.peers) if (revokedNow.has(p.tokenHash)) p.revoked = true;
+    },
+    write: (doc) => atomicWriteJson(file, doc),
+  });
+  const save = () => disk.save(data);
 
   function pruneInvites() {
+    disk.fresh();
     const t = now();
     const before = data.invites.length;
     data.invites = data.invites.filter((i) => !i.used && Number(i.expiresAt) > t);
@@ -98,6 +106,7 @@ export function createPeerProjectRegistry({ dataDir, now = Date.now } = {}) {
     if (!project) throw new Error("projectId required");
     const ttlNum = Number(ttlMs);
     const ttl = Number.isFinite(ttlNum) && ttlNum > 0 ? Math.min(ttlNum, MAX_INVITE_TTL_MS) : DEFAULT_INVITE_TTL_MS;
+    disk.ready();
     pruneInvites();
     const inviteId = randomUUID();
     const code = `hmi_${randomBytes(24).toString("base64url")}`;
@@ -112,6 +121,7 @@ export function createPeerProjectRegistry({ dataDir, now = Date.now } = {}) {
     if (typeof code !== "string" || !code) return { ok: false, error: "invalid invite" };
     const id = cleanStr(peerId);
     if (!id) return { ok: false, error: "peerId required" };
+    disk.ready();
     const codeHash = sha256(code);
     const t = now();
     let match = null;
@@ -147,6 +157,7 @@ export function createPeerProjectRegistry({ dataDir, now = Date.now } = {}) {
     if (typeof peerToken !== "string" || !peerToken) return null;
     const project = cleanStr(requiredProjectId);
     if (!project) return null;
+    disk.fresh();
     const h = sha256(peerToken);
     let match = null;
     for (const p of data.peers) {
@@ -160,10 +171,11 @@ export function createPeerProjectRegistry({ dataDir, now = Date.now } = {}) {
   function revokePeer(peerId) {
     const id = cleanStr(peerId);
     if (!id) return { ok: false, revoked: 0 };
+    disk.ready();
     let revoked = 0;
     for (const p of data.peers) {
       if (p.peerId === id && !p.revoked) {
-        p.revoked = true;
+        p.revoked = true; revokedNow.add(p.tokenHash);
         revoked += 1;
       }
     }
@@ -173,10 +185,11 @@ export function createPeerProjectRegistry({ dataDir, now = Date.now } = {}) {
 
   function listPeers({ projectId } = {}) {
     const project = projectId == null ? null : cleanStr(projectId);
+    disk.fresh();
     return data.peers.filter((p) => project == null || p.projectId === project).map(publicPeer);
   }
 
-  function flush() { save(); }
+  function flush() { if (disk.status() === "busy" || disk.status() === "damaged") return; save(); } // nothing of this run is waiting then
 
   return Object.freeze({ createInvite, acceptInvite, verifyPeer, revokePeer, listPeers, pruneInvites, flush, file });
 }
@@ -188,7 +201,15 @@ export function createPeerProjectRegistry({ dataDir, now = Date.now } = {}) {
 const TERMINAL_STATUSES = new Set(["done", "completed", "complete", "failed", "error", "cancelled", "canceled", "stopped", "merged", "killed", "archived"]);
 
 // Absolute local paths (drive-letter, UNC, POSIX home-ish roots) are redacted from any free text.
-const ABS_PATH_RE = /(?:[A-Za-z]:[\\/]|\\\\)[^\s"'`<>|]*|(?:^|(?<=[\s("'`]))\/(?:home|Users|mnt|var|tmp|private|opt|root|srv|media|Volumes)\/[^\s"'`<>|]*/g;
+// v1.1.10: a folder name may hold spaces. It counts as one while a separator follows it and no file name ("a.txt and ...") stands in between. The
+// name of a user folder counts at the end of a line too. "/c/Users/..." is how Git Bash writes a path.
+const PATH_NAME = String.raw`(?:(?!\.\w{1,8}[\s,;)])[^\\/\s:*?"'\x60<>|])`; const PATH_REST = String.raw`(?:[^\s"'\x60<>|]*[^\s"'\x60<>|,;])?`;
+const pathNames = (sep) => String.raw`(?:[^\\/\s"'\x60<>|]*[\\/]+|${PATH_NAME}+(?: {1,2}${PATH_NAME}+){1,8}${sep}+)*`;
+const PATH_USER = String.raw`(?:[^\\/\s:*?"'\x60<>|,;]+(?: \p{Lu}[^\\/\s:*?"'\x60<>|,;.]*){1,3}(?=[,;.)]?(?:[\r\n"'\x60]|$)))`;
+const ABS_PATH_RE = new RegExp([
+  String.raw`(?:(?:(?<![A-Za-z])[A-Za-z]:|[A-Za-z]:(?!//))[\\/]+|\\\\)(?:(?:[Uu]sers[\\/]+)${PATH_USER}|${pathNames("[\\\\/]")}${PATH_REST})`,
+  String.raw`(?:^|(?<=[\s("'\x60]))/(?:(?:[A-Za-z]/)?(?:home|Users)/${PATH_USER}|(?:(?:[A-Za-z]/)?Users|home|mnt|var|tmp|private|opt|root|srv|media|Volumes)/${pathNames("/")}${PATH_REST})`,
+].join("|"), "gu");
 
 function redactPaths(text, max) {
   return cleanStr(String(text ?? "").replace(ABS_PATH_RE, "[path]"), max);
@@ -476,21 +497,40 @@ export function createPeerSyncState({ dataDir, now = Date.now } = {}) {
   if (typeof dataDir !== "string" || !dataDir) throw new Error("dataDir required");
   const file = path.join(dataDir, PEER_SYNC_FILE);
   const data = { version: 1, selfId: null, peers: [], remotes: [], shared: [], received: {} };
-  try {
-    const raw = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (raw && typeof raw === "object") {
-      if (typeof raw.selfId === "string" && PEER_ITEM_ID_RE.test(raw.selfId)) data.selfId = raw.selfId;
-      data.peers = (Array.isArray(raw.peers) ? raw.peers : []).filter((p) => p && PEER_ITEM_ID_RE.test(String(p.peerId)) && /^[0-9a-f]{64}$/.test(String(p.tokenHash)));
-      for (const p of data.peers) if (p.clientId != null && !PEER_ITEM_ID_RE.test(String(p.clientId))) delete p.clientId;
-      data.remotes = (Array.isArray(raw.remotes) ? raw.remotes : []).filter((r) => r && PEER_ITEM_ID_RE.test(String(r.remoteId)) && cleanPeerUrl(r.url) && typeof r.token === "string");
-      data.shared = cleanSharedItems(raw.shared, { now });
-      for (const [k, v] of Object.entries(raw.received && typeof raw.received === "object" ? raw.received : {})) {
-        if (PEER_ITEM_ID_RE.test(k) && v && typeof v === "object") data.received[k] = { label: cleanStr(v.label, MAX_LABEL_CHARS), at: Number(v.at) || 0, items: cleanSharedItems(v.items, { now }) };
+  const revokedNow = new Set(); // token hashes, like in the registry above
+  // v1.1.10 (DAT-21): a file that is busy or damaged is never taken for a first run
+  const disk = createSafeJson({
+    file, dataDir, what: "Your peer connections", now,
+    decode(raw, lost) {
+      if (!isPlainObject(raw)) wrongShape();
+      const rows = (v, ok) => (v === undefined ? [] : Array.isArray(v) ? v : wrongShape()).filter((x) => (x && ok(x)) || lost());
+      const items = (v) => { const out = cleanSharedItems(v, { now }); if (v !== undefined && out.length !== v?.length) lost(); return out; };
+      const out = { selfId: null, received: {} };
+      if (typeof raw.selfId === "string" && PEER_ITEM_ID_RE.test(raw.selfId)) out.selfId = raw.selfId; else lost();
+      out.peers = rows(raw.peers, (p) => PEER_ITEM_ID_RE.test(String(p.peerId)) && /^[0-9a-f]{64}$/.test(String(p.tokenHash)));
+      for (const p of out.peers) if (p.clientId != null && !PEER_ITEM_ID_RE.test(String(p.clientId))) delete p.clientId;
+      out.remotes = rows(raw.remotes, (r) => PEER_ITEM_ID_RE.test(String(r.remoteId)) && cleanPeerUrl(r.url) && typeof r.token === "string");
+      out.shared = items(raw.shared);
+      for (const [k, v] of Object.entries(raw.received === undefined ? {} : isPlainObject(raw.received) ? raw.received : wrongShape())) {
+        if (PEER_ITEM_ID_RE.test(k) && isPlainObject(v)) out.received[k] = { label: cleanStr(v.label, MAX_LABEL_CHARS), at: Number(v.at) || 0, items: items(v.items) }; else lost();
       }
-    }
-  } catch { /* first run */ }
-  if (!data.selfId) data.selfId = `p_${randomBytes(9).toString("base64url")}`;
-  const save = () => atomicWriteJson(file, data);
+      return out;
+    },
+    adopt(v) {
+      const was = data.selfId;
+      Object.assign(data, v || { peers: [], remotes: [], shared: [], received: {} });
+      data.selfId ||= was;
+      for (const p of data.peers) if (revokedNow.has(p.tokenHash)) p.revoked = true;
+    },
+    write: (doc) => atomicWriteJson(file, doc),
+  });
+  /** This PC's id. While the file cannot be read, none is made up: the other PCs know the saved one. */
+  function selfId() {
+    disk.fresh();
+    if (!data.selfId && disk.status() === "busy") disk.ready();
+    return (data.selfId ||= `p_${randomBytes(9).toString("base64url")}`);
+  }
+  const save = () => { selfId(); disk.save(data); };
   let invites = []; // in memory only: { hash, expiresAt } — a restart voids every unused code
   const joinAttempts = new Map(); // remote address -> [timestamps]
 
@@ -530,6 +570,7 @@ export function createPeerSyncState({ dataDir, now = Date.now } = {}) {
   /** Burn a one-time invite (constant-time compare over every pending code) and mint a peer token. */
   function redeemInvite(code, { label = "", clientId = "" } = {}) {
     if (typeof code !== "string" || code.length > 200) return null;
+    disk.ready(); // before the code is used up
     const t = now();
     const h = sha256(code);
     let match = null;
@@ -547,6 +588,7 @@ export function createPeerSyncState({ dataDir, now = Date.now } = {}) {
   }
   function verifyToken(token) {
     if (typeof token !== "string" || !token.startsWith("hmps_") || token.length > 200) return null;
+    disk.fresh();
     const h = sha256(token);
     let match = null;
     for (const p of data.peers) if (hashEquals(p.tokenHash, h)) match = p;
@@ -555,9 +597,10 @@ export function createPeerSyncState({ dataDir, now = Date.now } = {}) {
     return match;
   }
   function revokePeer(peerId) {
+    disk.ready();
     const p = data.peers.find((x) => x.peerId === peerId && !x.revoked);
     if (!p) return false;
-    p.revoked = true;
+    p.revoked = true; revokedNow.add(p.tokenHash);
     delete data.received[peerId];
     save();
     return true;
@@ -565,6 +608,7 @@ export function createPeerSyncState({ dataDir, now = Date.now } = {}) {
   /** Replace a peer's received snapshot. Callers only reach this with a fully validated payload (R2-H1). */
   function receive(peerKey, label, items) {
     if (!Array.isArray(items)) throw Object.assign(new Error("peer snapshot must carry an items array"), { status: 400 });
+    disk.ready();
     data.received[peerKey] = { label: cleanStr(label, MAX_LABEL_CHARS) || "Peer", at: now(), items: cleanSharedItems(items, { now }) };
     save();
     return data.received[peerKey].items.length;
@@ -572,11 +616,13 @@ export function createPeerSyncState({ dataDir, now = Date.now } = {}) {
   function share(raw) {
     const it = cleanSharedItem({ ...raw, id: raw?.id || `s_${randomBytes(6).toString("hex")}`, updatedAt: now() }, { now });
     if (!it) throw Object.assign(new Error("shared item must be { kind: plan|note|summary, title, body }"), { status: 400 });
+    disk.ready();
     data.shared = [...data.shared.filter((x) => x.id !== it.id), it].slice(-PEER_MAX_ITEMS);
     save();
     return { ...it };
   }
   function unshare(id) {
+    disk.ready();
     const before = data.shared.length;
     data.shared = data.shared.filter((x) => x.id !== id);
     if (data.shared.length !== before) save();
@@ -589,6 +635,7 @@ export function createPeerSyncState({ dataDir, now = Date.now } = {}) {
     const hid = typeof hostId === "string" && PEER_ITEM_ID_RE.test(hostId) ? hostId : undefined;
     // R2-H2: re-pairing the same origin (or the same host id at a new address) supersedes the old remote id — prune
     // its received collection too, never leave an orphan behind.
+    disk.ready();
     const superseded = (r) => r.url === origin || (hid && r.hostId === hid);
     for (const r of data.remotes) if (superseded(r)) delete data.received[r.remoteId];
     data.remotes = [...data.remotes.filter((r) => !superseded(r)), { remoteId, url: origin, token, label: cleanStr(label, MAX_LABEL_CHARS) || "Peer", createdAt: now(), lastSyncAt: null, lastError: null, ...(hid ? { hostId: hid } : {}) }];
@@ -596,19 +643,21 @@ export function createPeerSyncState({ dataDir, now = Date.now } = {}) {
     return remoteId;
   }
   function removeRemote(remoteId) {
+    disk.ready();
     const before = data.remotes.length;
     data.remotes = data.remotes.filter((r) => r.remoteId !== remoteId);
     delete data.received[remoteId];
     if (data.remotes.length !== before) save();
     return data.remotes.length !== before;
   }
-  const getRemote = (remoteId) => data.remotes.find((r) => r.remoteId === remoteId) || null;
-  function noteRemote(remoteId, patch) { const r = getRemote(remoteId); if (r) { Object.assign(r, patch); save(); } }
+  const getRemote = (remoteId) => { disk.fresh(); return data.remotes.find((r) => r.remoteId === remoteId) || null; };
+  function noteRemote(remoteId, patch) { disk.ready(); const r = getRemote(remoteId); if (r) { Object.assign(r, patch); save(); } }
   /** Public view: never a token or token hash. */
   function view() {
+    disk.fresh();
     const t = now();
     return {
-      selfId: data.selfId,
+      selfId: disk.status() === "busy" ? data.selfId : selfId(),
       pendingInvites: invites.filter((i) => i.expiresAt > t).length,
       peers: data.peers.map((p) => ({ peerId: p.peerId, label: p.label, createdAt: p.createdAt, lastSeenAt: p.lastSeenAt, revoked: Boolean(p.revoked) })),
       remotes: data.remotes.map((r) => ({ remoteId: r.remoteId, url: r.url, label: r.label, createdAt: r.createdAt, lastSyncAt: r.lastSyncAt, lastError: r.lastError })),
@@ -617,8 +666,8 @@ export function createPeerSyncState({ dataDir, now = Date.now } = {}) {
     };
   }
   return {
-    file, selfId: () => data.selfId, createInvite, allowJoinAttempt, redeemInvite, verifyToken, revokePeer, receive, share, unshare,
-    sharedItems: () => data.shared.map((x) => ({ ...x })), addRemote, removeRemote, getRemote, noteRemote, view,
+    file, selfId, createInvite, allowJoinAttempt, redeemInvite, verifyToken, revokePeer, receive, share, unshare,
+    sharedItems: () => { disk.fresh(); return data.shared.map((x) => ({ ...x })); }, addRemote, removeRemote, getRemote, noteRemote, view,
   };
 }
 

@@ -2,7 +2,7 @@
 //  1. pure: folder names, target folder checks, prompts, question parsing, blueprint files;
 //  2. service + API: pictures from the seat / API / upload, SAVE and END NOW, the scaffold, everything it refuses;
 //  3. real browser: both launch points, every step (v2.9.0: with the method left open; tests/v290_phase6_wizard.test.mjs has step 4), one owner of #modalBack, Escape, and the Launch button.
-// Scaffold targets live in <repo>/.tmp (gitignored), because os.tmpdir() is inside AppData and the creator refuses it.
+// Scaffold targets live in a folder of tests/work_dirs.mjs, because os.tmpdir() is inside AppData and the creator refuses it.
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -24,14 +24,13 @@ import { enablePromptHtml, studioBarHtml } from "../web/studio_hive_view.js";
 import { findBrowser, rmDirRetry } from "../scripts/boot_probe.mjs";
 import { startDemo } from "../scripts/demo_server.mjs";
 import { openCdpPage } from "../scripts/v1210_scrubber_proof.mjs";
+import { workDir } from "./work_dirs.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BROWSER = findBrowser();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(fn, what, ms = 8000) { const t0 = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t0 > ms) throw new Error(`timed out waiting for ${what}`); await sleep(15); } }
-fs.mkdirSync(path.join(ROOT, ".tmp"), { recursive: true });
-const WORK = fs.mkdtempSync(path.join(ROOT, ".tmp", "hmd-v270-"));
-after(() => rmDirRetry(WORK));
+const WORK = workDir("hmd-v270-");
 let seq = 0;
 const parentDir = () => { const d = path.join(WORK, `parent-${++seq}`); fs.mkdirSync(d, { recursive: true }); return d; };
 /** Smallest real PNG / JPEG header bytes the magic check accepts. */

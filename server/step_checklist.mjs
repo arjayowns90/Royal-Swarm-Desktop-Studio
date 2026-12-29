@@ -4,6 +4,8 @@
 //   - automatic: every batch of 3 or more bees, flipped pending -> in_progress -> done | failed as they start and finish.
 // Fewer than STEP_MIN steps is ordinary chat and never gets a card.
 
+import { safeSlice } from "./context_meter.mjs";
+
 export const STEP_MIN = 3;
 export const STEP_MAX = 20;
 export const STEP_TITLE_MAX = 120;
@@ -11,7 +13,7 @@ export const STEP_STATUSES = Object.freeze(["pending", "in_progress", "done", "f
 const ALIASES = { completed: "done", complete: "done", finished: "done", active: "in_progress", running: "in_progress", working: "in_progress", doing: "in_progress", todo: "pending", queued: "pending", error: "failed", cancelled: "skipped", canceled: "skipped" };
 
 const oneLine = (v) => String(v ?? "").replace(/[\x00-\x1f\x7f]+/g, " ").replace(/\s{2,}/g, " ").trim();
-const clip = (s, max) => (s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s);
+const clip = (s, max) => (s.length > max ? `${safeSlice(s, 0, max - 1).trimEnd()}…` : s);
 
 export function stepStatus(v) {
   const k = String(v ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");

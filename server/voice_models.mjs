@@ -11,6 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
+import { createSafeJson, isPlainObject, wrongShape } from "./safe_json_store.mjs";
 import { extractArchive } from "./untar.mjs";
 
 export const SHERPA_VERSION = "1.13.8"; // last 1.x: 2.x dropped the built-in espeak phonemizer Kokoro / Piper need
@@ -434,21 +435,36 @@ export const MODELS_DIR_UNAVAILABLE_ERROR = "Models folder unavailable — recon
 /** Only these catalog subfolders are ever copied / removed by a models-folder move (never unrelated files). */
 export const MODEL_SUBFOLDERS = Object.freeze(MODEL_CATALOG.map((m) => m.id));
 
-export function readMachineLocal(dataDir) {
-  try { const v = JSON.parse(fs.readFileSync(path.join(dataDir, MACHINE_LOCAL_FILE), "utf8")); return v && typeof v === "object" && !Array.isArray(v) ? v : {}; } catch { return {}; }
-}
-/** Durable atomic write (fsync'd temp file + rename) of machine_local.json. */
-export function writeMachineLocal(dataDir, patch) {
-  const next = { ...readMachineLocal(dataDir), ...patch };
-  for (const [k, v] of Object.entries(next)) if (v === null || v === undefined) delete next[k];
+/** v1.1.10 (DAT-21): get() is what the file holds; set(patch) (null removes a name) refuses while the file is busy, so the other settings in it stay. */
+export function openMachineLocal(dataDir) {
+  let doc = {};
   const fp = path.join(dataDir, MACHINE_LOCAL_FILE);
-  fs.mkdirSync(dataDir, { recursive: true });
-  const tmp = `${fp}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
-  const fd = fs.openSync(tmp, "w");
-  try { fs.writeSync(fd, JSON.stringify(next, null, 2), null, "utf8"); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-  try { fs.renameSync(tmp, fp); } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ } throw e; }
-  return next;
+  const disk = createSafeJson({
+    file: fp, dataDir, what: "The folders of this PC",
+    decode: (v) => (isPlainObject(v) ? v : wrongShape()),
+    adopt: (v) => { doc = v || {}; },
+    /** Durable atomic write (fsync'd temp file + rename). */
+    write(next) {
+      fs.mkdirSync(dataDir, { recursive: true });
+      const tmp = `${fp}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
+      const fd = fs.openSync(tmp, "w");
+      try { fs.writeSync(fd, JSON.stringify(next, null, 2), null, "utf8"); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      try { fs.renameSync(tmp, fp); } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ } throw e; }
+    },
+  });
+  return {
+    get() { disk.fresh(); return doc; },
+    ready: () => disk.ready(),
+    set(patch) {
+      disk.ready();
+      const next = Object.fromEntries(Object.entries({ ...doc, ...patch }).filter(([, v]) => v !== null && v !== undefined));
+      disk.save(next); doc = next;
+      return next;
+    },
+  };
 }
+export const readMachineLocal = (dataDir) => openMachineLocal(dataDir).get();
+export const writeMachineLocal = (dataDir, patch) => openMachineLocal(dataDir).set(patch);
 
 const canonPath = (p) => { const r = path.resolve(p).replace(/[\\/]+$/, "") || path.resolve(p); return process.platform === "win32" ? r.toLowerCase() : r; };
 const sameOrInside = (child, parent) => { const c = canonPath(child); const p = canonPath(parent); return c === p || c.startsWith(p.endsWith(path.sep) ? p : p + path.sep); };

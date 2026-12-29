@@ -4,6 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { mediaProblem } from "./media_shape.mjs";
 
 /**
  * Whole-app style presets (settings.style). minimal = Antigravity-like default, command = Command Center Gen 2;
@@ -203,6 +204,8 @@ export function validateBackgroundUpload(body) {
   if (!buf.length) fail("background image is empty");
   if (buf.length > BG_MAX_BYTES) fail(`background image is larger than ${BG_MAX_BYTES / 1024 / 1024} MB`, 413);
   if (magicType(buf) !== mime) fail("file content does not match its image type", 415);
+  const why = mediaProblem(buf, mime); // v1.1.10 (M1): before anything is replaced, so the background in use stays
+  if (why) fail(`this picture cannot be opened: ${why}`, 415);
   return { buf, ext, mime };
 }
 

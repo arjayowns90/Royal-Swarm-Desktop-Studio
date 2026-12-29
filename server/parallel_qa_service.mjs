@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { git } from "./checkpoints.mjs";
 import { cliPromptMaxBytes } from "./context_meter.mjs";
+import { endOpenRecords } from "./council_end.mjs";
 import { COUNCIL_META } from "./council_presets.mjs";
 import { createLiveLane, exportCommit, liveTurns } from "./live_test.mjs";
 import { chunkDiff, confirmPrompt, FINDINGS_ASK, freezeCommit, parseFindings, parseVerdicts, runParallelQa } from "./parallel_qa.mjs";
@@ -99,8 +100,9 @@ export function createParallelQaService({ studio, engine, turn, queenSeat, queen
       result: { kind: o.kind, name: info.name, stage: "live_test", roundsTotal: info.rounds, turns: info.turns, turnsUsed: 0, seats: info.seats, excluded: info.out, seatStates: {}, failures: [], rounds: [], qa: { hash: prep.frozen.hash, base: prep.frozen.base, status: "running", rounds: [], findings: [], live: [] } },
     };
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "hmd-qa-")));
+    const over = () => run.status !== "running"; // v1.1.10: what a stopped check still hears from a slow seat changes nothing any more
     const save = () => engine.saveRun(run);
-    const count = async (r) => { const x = await r; run.result.turnsUsed++; return x; };
+    const count = async (r) => { const x = await r; if (!over()) run.result.turnsUsed++; return x; };
     const limits = { stallMs: COUNCIL_META[o.kind].quietMs };
     const seatTurn = ({ seat, prompt, cwd, task }) => {
       const provider = providersNow()[seat.provider];
@@ -112,7 +114,7 @@ export function createParallelQaService({ studio, engine, turn, queenSeat, queen
       if (!provider) return Promise.resolve({ ok: false, error: "Queen Bee's own model is not available" });
       return count(turn({ provider, model: q.model || null, effort: queenEffort(), strictEffort: false, prompt, cwd, limits, signal, runId: run.id, projectId: project.id, threadId: null, task, name: "Live test: Queen Bee" }));
     };
-    const lane = liveLane({ root, seats: live.seats, topic: o.topic, heavySlot, browserShot, seatTurn, queenTurn, signal, keep: (round, sheet, shots) => pictures.keep(run.id, round, sheet, shots), onUpdate: (l) => { const at = run.result.qa.live.findIndex((x) => x.round === l.round); if (at >= 0) run.result.qa.live[at] = l; else run.result.qa.live.push(l); save(); } });
+    const lane = liveLane({ root, seats: live.seats, topic: o.topic, heavySlot, browserShot, seatTurn, queenTurn, signal, keep: (round, sheet, shots) => pictures.keep(run.id, round, sheet, shots), onUpdate: (l) => { if (over()) return; const at = run.result.qa.live.findIndex((x) => x.round === l.round); if (at >= 0) run.result.qa.live[at] = l; else run.result.qa.live.push(l); save(); } });
     const copies = new Map(); // hash -> { dir, hash }: both halves read the same files
     const copyOf = async (frozen) => {
       if (!copies.has(frozen.hash)) copies.set(frozen.hash, exportCommit({ cwd: prep.source.cwd, hash: frozen.hash, dest: path.join(root, `copy_${copies.size + 1}`), git }).then((dir) => ({ dir, hash: frozen.hash })));
@@ -127,7 +129,7 @@ export function createParallelQaService({ studio, engine, turn, queenSeat, queen
         projectId: project.id, threadId: null, kind: o.kind, stage: "code_check", topic: part.total > 1 ? `${run.topic} (part ${part.index} of ${part.total})` : run.topic, source: "parallel_qa", target: run.id, targetHash: frozen.hash,
         directiveIds: run.source.directiveIds, contextText: part.text, builders: prep.builders, note: FINDINGS_ASK, signal,
       });
-      run.result.turnsUsed += r.turnsUsed || 0;
+      if (!over()) run.result.turnsUsed += r.turnsUsed || 0;
       if (!r.targetHash) throw new Error(r.message || r.error || "the council did not say which commit it read");
       const f = findingsOfRun(r);
       return { hash: r.targetHash, runId: r.runId, findings: f.findings, missing: f.missing, ...(r.ok ? (f.lists < 2 ? { error: "fewer than two models handed in a readable list" } : {}) : { error: r.message || r.error || "the council did not finish" }) };
@@ -157,7 +159,12 @@ export function createParallelQaService({ studio, engine, turn, queenSeat, queen
     }
     const fix = o.fixOnce && prep.canFix ? ({ findings, frozen }) => studio.fixFindings(job.id, { findings, hash: frozen.hash, userInitiated: true, signal }) : null; // the tick on the start card is the user's go-ahead for exactly one pass
 
-    const end = (status, more = {}) => { run.status = status; Object.assign(run.result, more); save(); return run; };
+    const end = (status, more = {}) => {
+      if (over()) return run;
+      run.status = status; Object.assign(run.result, more);
+      endOpenRecords(run.result, status === "cancelled" ? "cancelled" : "failed", status === "cancelled" ? "stopped" : more.message || "the check ended");
+      save(); return run;
+    };
     save();
     const done = (async () => {
       try {
@@ -167,7 +174,7 @@ export function createParallelQaService({ studio, engine, turn, queenSeat, queen
           partsOf: async (frozen, { only = null }) => partsFor(code, o.topic, frozen, only), codeCheck,
           liveTest: async ({ frozen, again }) => lane.run({ frozen, copy: await copyOf(frozen), again }),
           confirm, fix, signal,
-          onUpdate: (s) => { run.targetHash = s.hash; run.result.qa = { ...run.result.qa, ...structuredClone(s) }; save(); },
+          onUpdate: (s) => { if (over()) return; run.targetHash = s.hash; run.result.qa = { ...run.result.qa, ...structuredClone(s) }; save(); },
         });
         const by = (st) => state.findings.filter((f) => f.status === st).length;
         const real = by("confirmed"); const open = by("open"); const unchecked = by("fixed_unchecked");

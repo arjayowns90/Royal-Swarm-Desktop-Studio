@@ -447,12 +447,12 @@ test("listener: off until start(), companion shell + 9 routes only, exact-bindin
     // ---- companion HTML / JS with strict headers
     const html = WEB("remote_companion.html");
     const metaCsp = /http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(html)[1];
-    assert.equal(REMOTE_GATEWAY_CSP, metaCsp);
+    assert.equal(REMOTE_GATEWAY_CSP, `${metaCsp}; frame-ancestors 'none'`);
     for (const p of ["/", "/remote/companion"]) {
       const r = await req(port, "GET", p);
       assert.equal(r.status, 200, p);
       assert.equal(r.headers["content-type"], "text/html; charset=utf-8");
-      assert.equal(r.headers["content-security-policy"], metaCsp);
+      assert.equal(r.headers["content-security-policy"], REMOTE_GATEWAY_CSP);
       assert.equal(r.headers["x-content-type-options"], "nosniff");
       assert.equal(r.headers["cache-control"], "no-store");
       assert.equal(r.headers["referrer-policy"], "no-referrer");

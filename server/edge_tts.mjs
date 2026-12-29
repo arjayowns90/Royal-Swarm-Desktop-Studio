@@ -141,7 +141,10 @@ export function secMsGecV2(unixSeconds = Date.now() / 1000) {
 }
 
 // ------------------------------------------------------------------ synthesis
-const xmlEscape = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+/** v1.1.10 (V2): the characters XML 1.0 forbids, also as an entity: most control characters, half an emoji, U+FFFE and U+FFFF. */
+const XML_ILLEGAL_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+export const stripXmlIllegal = (s) => String(s ?? "").replace(XML_ILLEGAL_RE, "");
+const xmlEscape = (s) => stripXmlIllegal(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 const pct = (n) => { const v = Math.max(-50, Math.min(100, Math.round(Number(n) || 0))); return `${v >= 0 ? "+" : ""}${v}%`; };
 
 /** SSML for one utterance. rate is a percentage offset (-50..+100). */
@@ -205,7 +208,7 @@ const transientError = (message, extra = {}) => Object.assign(new Error(message)
  * { timeout: true, transient: true }. Metrics carry timings only - the spoken text is never logged.
  */
 export function edgeSynthesize(text, { voice = EDGE_DEFAULT_VOICE, rate = 0, timeoutMs, totalMs = timeoutMs ?? EDGE_ATTEMPT_TIMEOUT_MS, idleMs = EDGE_IDLE_TIMEOUT_MS, signal = null, now = () => Date.now(), wsFactory = defaultWsFactory } = {}) {
-  const clean = String(text || "").trim();
+  const clean = stripXmlIllegal(text || "").trim();
   if (!clean) return Promise.reject(new Error("nothing to speak"));
   if (signal?.aborted) return Promise.reject(edgeAbortError());
   return new Promise((resolve, reject) => {

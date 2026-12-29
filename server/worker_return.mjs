@@ -4,6 +4,7 @@
 //   Still open: what the bee left undone or unchecked
 // A blocked bee adds BLOCKED: as the final line (wave_planner.mjs extractBlockedQuestion()).
 // Pure text in, text out. The full reply must be read here BEFORE anybody flattens or clips it.
+import { safeSlice } from "./context_meter.mjs";
 import { extractBlockedQuestion, neutralizeControlMarkers } from "./wave_planner.mjs";
 
 export const RETURN_LINES = Object.freeze(["Changed", "Proof", "Still open"]);
@@ -21,7 +22,7 @@ const LABEL_ANYWHERE_RE = /\b(changed|proof|still[\s_-]+open)\b([\s*_`~]*(?:\(\s
 /** Text of a bee in which nothing reads like a line of the server's report any more. The words themselves stay. */
 export const neutralizeReturnLabels = (s) => String(s ?? "").replace(/\p{Cf}/gu, "").replace(LABEL_ANYWHERE_RE, "$1$2 -");
 
-const flat = (s, max) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
+const flat = (s, max) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${safeSlice(t, 0, max - 1)}…` : t; };
 
 /** The instruction a bee gets. */
 export const RETURN_INSTRUCTION = [

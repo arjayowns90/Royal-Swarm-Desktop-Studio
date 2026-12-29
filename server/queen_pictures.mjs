@@ -6,7 +6,22 @@ import path from "node:path";
 export const QUEEN_PICTURE_LIMIT = 8;
 const EXT = "png|jpe?g|gif|webp|bmp|tiff?|avif|heic";
 const PICTURE_RE = new RegExp(`\\.(?:${EXT})$`, "i");
-const LISTED_RE = new RegExp(`[^\\s"'\`<>|*?()\\[\\]]+\\.(?:${EXT})(?![\\w.-])`, "gi");
+/** What stands between two names in a text. */
+const BETWEEN_RE = /[\s"'`<>|*?()[\]]+/;
+const ENDING_RE = new RegExp(`\\.(?:${EXT})(?![\\w.-])`, "gi");
+/**
+ * Every picture a text names, each up to its last picture ending. v1.1.10: the text is split once and every piece is read once. One pattern
+ * for the whole name went back to the start at every letter, so a long text without spaces (Japanese, base64) stopped the server for seconds.
+ */
+export function listedPictures(text) {
+  const out = [];
+  for (const piece of String(text ?? "").split(BETWEEN_RE)) {
+    let end = 0;
+    for (const m of piece.matchAll(ENDING_RE)) if (m.index > 0) end = m.index + m[0].length;
+    if (end) out.push(piece.slice(0, end));
+  }
+  return out;
+}
 /** Tools that load a file into the model's context. A search or a shell command only names files. */
 const OPEN_TOOL_RE = /read|view|open|image/i;
 
@@ -39,7 +54,7 @@ export function planQueenPictures(paths, { attached = [], limit = QUEEN_PICTURE_
 /** The extra lines for a prompt that names more pictures than she may open ("" when it does not). */
 export function queenPictureNote(prompt, { attached = [] } = {}) {
   const own = new Set(attached.map((p) => norm(path.basename(p))));
-  const listed = (String(prompt || "").match(LISTED_RE) || []).filter((p) => !own.has(norm(path.basename(p.replace(/\\/g, "/")))));
+  const listed = listedPictures(prompt).filter((p) => !own.has(norm(path.basename(p.replace(/\\/g, "/")))));
   const { load, handOff } = planQueenPictures(listed);
   if (!handOff.length) return "";
   return `## Picture limit\nThis turn names ${load.length + handOff.length} pictures. Open at most ${QUEEN_PICTURE_LIMIT} of them yourself, hand the other ${handOff.length} to read-only scout bees that report in words, and tell the user that you did.`;

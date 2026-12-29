@@ -13,7 +13,7 @@ export const MAX_MOCKUPS = 8;
 const MAX_MOCKUP_BYTES = 12 * 1024 * 1024;
 const RELEASE_DIFF_CHARS = 60_000;
 const refuse = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
-const inside = (root, p) => { const r = path.relative(root, p); return Boolean(r) && !r.startsWith("..") && !path.isAbsolute(r); };
+const inside = (root, p) => { const r = path.relative(root, p); return Boolean(r) && !/^\.\.(?:[\\/]|$)/.test(r) && !path.isAbsolute(r); }; // "..mockup.png" is an ordinary name
 const real = (p) => { try { return fs.realpathSync.native(p); } catch { return null; } };
 
 /** pictures: paths inside the project, or /api/attachments/<file>. -> [{ name, source, sha256, buffer }], checked by content. */

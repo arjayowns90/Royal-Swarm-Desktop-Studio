@@ -543,6 +543,8 @@ describe("5. P2 & Low Hardening", () => {
       h.write(size.toString(8).padStart(11, "0") + "\0", 124, "ascii");
       h.write(type, 156, "ascii");
       h.write("ustar\0", 257, "ascii");
+      h.fill(0x20, 148, 156); // the checksum counts its own field as spaces
+      h.write(`${h.reduce((sum, b) => sum + b, 0).toString(8).padStart(6, "0")}\0 `, 148, "ascii");
       return h;
     };
 

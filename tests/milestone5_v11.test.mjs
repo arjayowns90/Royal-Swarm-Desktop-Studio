@@ -18,6 +18,7 @@ import { normalizeAppearance, migrateAppearance, DEFAULT_APPEARANCE, validateBac
 import { StateStore, normalizeUiSettings } from "../server/state_store.mjs";
 import * as runners from "../server/runners.mjs";
 import { startServer } from "../server/index.mjs";
+import { jpegBytes } from "./media_fixtures.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (...p) => fs.readFileSync(path.join(ROOT, ...p), "utf8");
@@ -479,7 +480,7 @@ describe("visual & surface customizer: settings.appearance validation", () => {
   });
   test("background upload validation: type allow-list, magic bytes, 8 MB cap", () => {
     const ok = validateBackgroundUpload({ dataUrl: dataUrl("image/png", PNG_1PX) }); assert.equal(ok.ext, "png"); assert.equal(ok.buf.length, PNG_1PX.length);
-    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64)]); assert.equal(validateBackgroundUpload({ dataUrl: dataUrl("image/jpeg", jpeg) }).ext, "jpg");
+    const jpeg = jpegBytes({ scan: 64 }); assert.equal(validateBackgroundUpload({ dataUrl: dataUrl("image/jpeg", jpeg) }).ext, "jpg");
     const webp = Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WEBP"), Buffer.alloc(16)]); assert.equal(validateBackgroundUpload({ dataUrl: dataUrl("image/webp", webp) }).ext, "webp");
     const status = (body) => { try { validateBackgroundUpload(body); return 200; } catch (e) { return e.status; } };
     assert.equal(status({ dataUrl: dataUrl("image/svg+xml", Buffer.from("<svg onload=alert(1)>")) }), 415, "svg not allowed");
@@ -492,7 +493,7 @@ describe("visual & surface customizer: settings.appearance validation", () => {
     const d = tmp("bg");
     saveBackground(d, validateBackgroundUpload({ dataUrl: dataUrl("image/png", PNG_1PX) }));
     assert.deepEqual(findBackground(d)?.ext, "png");
-    const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(32)]);
+    const jpeg = jpegBytes();
     const meta = saveBackground(d, validateBackgroundUpload({ dataUrl: dataUrl("image/jpeg", jpeg) }), 1234);
     assert.deepEqual(meta, { ext: "jpg", version: 1234 });
     assert.deepEqual(fs.readdirSync(d).filter((f) => f.startsWith("bg_image")), ["bg_image.jpg"]);

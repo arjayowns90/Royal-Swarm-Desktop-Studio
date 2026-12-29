@@ -5,6 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { isPathContained, isRemoteOrNetworkPath } from "./platform.mjs";
+import { createSafeJson, isPlainObject, wrongShape } from "./safe_json_store.mjs";
 
 export const PLUGIN_PERMISSIONS = Object.freeze([
   "read_project", "write_project", "network", "notifications", "ui_panel", "commands", "skills",
@@ -56,8 +57,6 @@ export function pluginEntryStagingError(entry, { size = 0, text = "" } = {}) {
   return null;
 }
 const MAX_COPY_BYTES = 50 * 1024 * 1024;
-
-const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
 /** Shared relative-path safety check (entry fields and archive entries). Returns an error string or null. */
 function unsafeRelativePathReason(p) {
@@ -173,23 +172,27 @@ export function createPluginRegistry({ dataDir, now = Date.now, hooks = {} } = {
   const registryFile = path.join(dataDir, "plugins.json");
   const pluginsRoot = path.join(dataDir, PLUGINS_V2_DIR);
 
-  function load() {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(registryFile, "utf8"));
-      if (isPlainObject(parsed) && isPlainObject(parsed.plugins)) return parsed;
-    } catch { /* fresh */ }
-    return { version: 1, localOnly: true, plugins: {} };
-  }
-  let state = load();
-  state.localOnly = true;
-  // v2.4 Wave C2: a record from an older build that installed into the shared <dataDir>/plugins folder is never served
-  // from there again: it stays listed, disabled, flagged for a reinstall into plugins-v2.
-  for (const rec of Object.values(state.plugins)) {
-    if (rec && typeof rec === "object" && (typeof rec.installDir !== "string" || !isPathContained(pluginsRoot, rec.installDir).ok)) {
-      rec.enabled = false; rec.needsReinstall = true;
-    }
-  }
-  const save = () => atomicWriteJson(registryFile, { version: 1, localOnly: true, plugins: state.plugins });
+  const state = { plugins: {} };
+  const recordOk = (id, r) => ID_RE.test(id) && isPlainObject(r) && isPlainObject(r.manifest) && typeof r.manifest.entry === "string" && Array.isArray(r.manifest.permissions) && Array.isArray(r.approvedPermissions);
+  // v1.1.10 (DAT-21): a registry that is busy or damaged is never taken for "no plugins yet"
+  const disk = createSafeJson({
+    file: registryFile, dataDir, what: "Your plugins", now,
+    decode: (j, lost) => (isPlainObject(j) && isPlainObject(j.plugins) ? Object.fromEntries(Object.entries(j.plugins).filter(([id, r]) => recordOk(id, r) || lost())) : wrongShape()),
+    adopt(plugins) {
+      state.plugins = plugins || {};
+      // v2.4 Wave C2: a record from an older build that installed into the shared <dataDir>/plugins folder is never served
+      // from there again: it stays listed, disabled, flagged for a reinstall into plugins-v2.
+      for (const rec of Object.values(state.plugins)) {
+        if (typeof rec.installDir !== "string" || !isPathContained(pluginsRoot, rec.installDir).ok) { rec.enabled = false; rec.needsReinstall = true; }
+      }
+    },
+    write: (plugins) => atomicWriteJson(registryFile, { version: 1, localOnly: true, plugins }),
+  });
+  const save = () => disk.save(state.plugins);
+  /** Only a plugin of this registry. An id like "constructor" is allowed by its rule and must not find what every object inherits. */
+  const own = (id) => (typeof id === "string" && Object.hasOwn(state.plugins, id) ? state.plugins[id] : undefined);
+  const seen = (id) => { disk.fresh(); return own(id); };
+  const mine = (id) => { disk.ready(); return own(id); };
   const clone = (r) => (r ? JSON.parse(JSON.stringify(r)) : null);
   let swapSeq = 0;
   // v2.4.2 R2-H3: an upgrade interrupted between "old folder -> backup" and "new folder in place" (crash / power loss)
@@ -231,6 +234,7 @@ export function createPluginRegistry({ dataDir, now = Date.now, hooks = {} } = {
    * previous registry record) intact, so a failed upgrade never destroys the working plugin.
    */
   function commitInstall(manifest, fill, source) {
+    disk.ready(); // before a folder is moved
     fs.mkdirSync(pluginsRoot, { recursive: true });
     const installDir = path.join(pluginsRoot, manifest.id);
     const tag = `${now()}-${process.pid}-${++swapSeq}`;
@@ -274,7 +278,7 @@ export function createPluginRegistry({ dataDir, now = Date.now, hooks = {} } = {
   /** Record (or update) the registry entry; a failed write restores the previous in-memory record (R2-H3). */
   function recordInstall(manifest, installDir, source) {
     const ts = now();
-    const prev = state.plugins[manifest.id];
+    const prev = mine(manifest.id);
     let record;
     if (prev) {
       const diff = diffPermissions(prev.approvedPermissions, manifest.permissions);
@@ -341,7 +345,7 @@ export function createPluginRegistry({ dataDir, now = Date.now, hooks = {} } = {
 
   /** v2.4 Wave C2 Reload: re-read <pluginsRoot>/<id>/plugin.json; new permissions disable it until re-approved. */
   function reload(id) {
-    const rec = state.plugins[id];
+    const rec = mine(id);
     if (!rec) throw new Error("unknown plugin");
     if (!ID_RE.test(id)) throw new Error("invalid plugin id");
     const dir = path.join(pluginsRoot, id);
@@ -361,7 +365,7 @@ export function createPluginRegistry({ dataDir, now = Date.now, hooks = {} } = {
    * .html entries are served as-is; .js entries are wrapped in a minimal page. null when disabled / missing / too big.
    */
   function frameDocument(id) {
-    const rec = typeof id === "string" && ID_RE.test(id) ? state.plugins[id] : null;
+    const rec = typeof id === "string" && ID_RE.test(id) ? seen(id) : null;
     if (!rec || !rec.enabled || rec.needsReinstall) return null;
     const dir = path.join(pluginsRoot, id);
     const entryAbs = path.join(dir, rec.manifest.entry);
@@ -377,7 +381,7 @@ export function createPluginRegistry({ dataDir, now = Date.now, hooks = {} } = {
   }
 
   function approveAndEnable(id, approvedPermissions = []) {
-    const rec = state.plugins[id];
+    const rec = mine(id);
     if (!rec) throw new Error("unknown plugin");
     if (rec.needsReinstall) throw new Error("this plugin was installed by an older version; install it again first");
     if (!Array.isArray(approvedPermissions)) throw new Error("approvedPermissions must be an array");
@@ -398,7 +402,7 @@ export function createPluginRegistry({ dataDir, now = Date.now, hooks = {} } = {
   }
 
   function disable(id) {
-    const rec = state.plugins[id];
+    const rec = mine(id);
     if (!rec) throw new Error("unknown plugin");
     rec.enabled = false;
     rec.updatedAt = now();
@@ -407,7 +411,7 @@ export function createPluginRegistry({ dataDir, now = Date.now, hooks = {} } = {
   }
 
   function uninstall(id) {
-    const rec = state.plugins[id];
+    const rec = mine(id);
     if (!rec) return false;
     if (!ID_RE.test(id)) throw new Error("invalid plugin id");
     const dir = path.join(pluginsRoot, id);
@@ -421,8 +425,8 @@ export function createPluginRegistry({ dataDir, now = Date.now, hooks = {} } = {
     return true;
   }
 
-  const list = () => Object.values(state.plugins).map(clone);
-  const get = (id) => clone(state.plugins[id]);
+  const list = () => { disk.fresh(); return Object.values(state.plugins).map(clone); };
+  const get = (id) => clone(seen(id));
 
   function createBroker(id, handlers = {}) {
     const methods = new Map();
@@ -430,7 +434,7 @@ export function createPluginRegistry({ dataDir, now = Date.now, hooks = {} } = {
       if (typeof fn === "function" && Object.hasOwn(BROKER_METHOD_PERMISSIONS, name)) methods.set(name, fn);
     }
     async function call(method, args) {
-      const rec = state.plugins[id];
+      const rec = seen(id);
       if (!rec) throw new Error("unknown plugin");
       if (!rec.enabled) throw new Error("plugin is disabled");
       if (typeof method !== "string" || !Object.hasOwn(BROKER_METHOD_PERMISSIONS, method)) throw new Error(`method not allowed: ${String(method).slice(0, 60)}`);

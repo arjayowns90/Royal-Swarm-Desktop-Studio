@@ -525,7 +525,11 @@ describe("Tauri 2 frameless Windows shell", () => {
   test("server exits by itself when the desktop shell (ROYALSWARM_PARENT_PID) disappears", () => {
     assert.match(read("server", "index.mjs"), /brandEnv\(process\.env, "PARENT_PID"\)\);[\s\S]{0,200}process\.kill\(parentPid, 0\)/);
   });
-  test("release executable src-tauri/target/release/royal-swarm-desktop-studio.exe exists and is non-empty", { skip: process.platform !== "win32" && "Windows build only" }, () => {
+  // v1.1.10 (BUG-07): only on request, after a release build. A clean clone has no program yet, and a leftover build folder proves nothing.
+  test("the release build is configured for exactly the program this file checks", () => {
+    assert.match(read("src-tauri", "Cargo.toml"), /^name = "royal-swarm-desktop-studio"$/m); assert.match(read("package.json"), /"desktop:build": "cargo build --release --manifest-path src-tauri\/Cargo\.toml"/);
+  });
+  test("release executable src-tauri/target/release/royal-swarm-desktop-studio.exe exists and is non-empty", { skip: process.env.RSDS_VERIFY_RELEASE_EXE !== "1" && "set RSDS_VERIFY_RELEASE_EXE=1 after a release build" }, () => {
     const exe = path.join(ROOT, "src-tauri", "target", "release", "royal-swarm-desktop-studio.exe");
     const st = fs.statSync(exe);
     assert.ok(st.isFile() && st.size > 1024 * 1024, `${(st.size / 1024 / 1024).toFixed(2)} MB`);

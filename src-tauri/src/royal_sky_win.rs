@@ -301,7 +301,7 @@ fn grab_dxgi(monitor: HMONITOR, size: &Rect) -> windows::core::Result<Option<Fra
                     };
                     let frame = read_texture(&device, &ctx, &tex);
                     let _ = dup.ReleaseFrame();
-                    return Ok(frame?.filter(|f| f.w as i32 == size.w() && f.h as i32 == size.h() && !f.all_black()));
+                    return Ok(frame?.filter(|f| size.span() == (i64::from(f.w), i64::from(f.h)) && !f.all_black()));
                 }
                 return Ok(None);
             }
@@ -336,7 +336,7 @@ unsafe fn read_texture(device: &ID3D11Device, ctx: &ID3D11DeviceContext, tex: &I
 
 /// The older way. Works on turned screens, in remote sessions, and while another program holds Desktop Duplication.
 fn grab_gdi(r: &Rect) -> Res<Frame> {
-    let (w, h) = (r.w(), r.h());
+    let Some((w, h)) = r.size() else { return fail("no_picture", "Windows reports no usable size for this screen.") };
     unsafe {
         let screen = GetDC(None);
         let mem = CreateCompatibleDC(Some(screen));
@@ -631,7 +631,7 @@ fn blackouts(seen: &Seen, screen: &Rect) -> Vec<Blackout> {
 }
 
 fn look_of(seen: &Seen, id: &str, screen: &Rect, black: Vec<Blackout>, image: Option<String>, source: &'static str, t0: Instant) -> Look {
-    let (dx, dy) = (-screen.0, -screen.1);
+    let (width, height) = screen.size().unwrap_or_default();
     let target = seen.target.map(|i| &seen.windows[i]);
     let scan = target.and_then(|w| seen.scans.get(&(w.hwnd.0 as usize)));
     let in_front = target.is_some_and(|w| unsafe { GetForegroundWindow() } == w.hwnd);
@@ -643,22 +643,23 @@ fn look_of(seen: &Seen, id: &str, screen: &Rect, black: Vec<Blackout>, image: Op
     };
     Look {
         capture_id: id.to_string(),
-        width: screen.w() as u32,
-        height: screen.h() as u32,
+        width: width as u32,
+        height: height as u32,
         windows: seen
             .windows
             .iter()
             .filter(|w| !w.through && !w.rect.cut(screen).empty())
             .chain(seen.windows.iter().filter(|w| !w.through && w.rect.cut(screen).empty()))
+            .filter_map(|w| Some((w, w.rect.on(screen)?)))
             .take(80)
-            .map(|w| SeenWindow { hwnd: id_of(w.hwnd), title: w.title.clone(), process: w.process.clone(), rect: w.rect.shift(dx, dy), elevated: w.elevated, own: w.own, desktop: w.desktop })
+            .map(|(w, rect)| SeenWindow { hwnd: id_of(w.hwnd), title: w.title.clone(), process: w.process.clone(), rect, elevated: w.elevated, own: w.own, desktop: w.desktop })
             .collect(),
         target_hwnd: target.map(|w| id_of(w.hwnd)).unwrap_or_default(),
-        elements: scan.map(|s| s.elements.iter().map(|e| SeenElement { rect: e.rect.shift(dx, dy), ..e.clone() }).collect()).unwrap_or_default(),
+        elements: scan.map(|s| s.elements.iter().filter_map(|e| Some(SeenElement { rect: e.rect.on(screen)?, ..e.clone() })).collect()).unwrap_or_default(),
         elements_ok: scan.is_some(),
         focus_password,
         redacted: black.len(),
-        redactions: black.into_iter().map(|b| Blackout { rect: b.rect.shift(dx, dy), ..b }).collect(),
+        redactions: black.into_iter().map(|b| Blackout { rect: b.rect.on(screen).unwrap_or(EVERYWHERE), ..b }).collect(),
         image,
         source,
         changed_px: None,
@@ -688,7 +689,7 @@ pub fn capture(sky: &RoyalSky, max_w: u32) -> Res<Look> {
                 black.push(b);
             }
         }
-        let rects: Vec<Rect> = black.iter().map(|b| b.rect.shift(-screen.0, -screen.1)).collect();
+        let rects: Vec<Rect> = black.iter().map(|b| b.rect.on(&screen).unwrap_or(EVERYWHERE)).collect();
         rects.iter().for_each(|r| frame.blackout(*r)); // SKY-02: before encode_png(), and before the frame is kept
         let (w, h, rgb) = frame.to_rgb(max_w);
         let image = format!("data:image/png;base64,{}", crate::native_browser::base64(&encode_png(w, h, &rgb)?));
@@ -699,8 +700,7 @@ pub fn capture(sky: &RoyalSky, max_w: u32) -> Res<Look> {
         }
         if let Ok(mut f) = sky.frame.lock() {
             if let (Some(old), Some(i)) = (f.as_ref().filter(|k| k.rect == screen), after.target) {
-                let area = after.windows[i].rect.shift(-screen.0, -screen.1);
-                look.changed_px = frame_change(&old.frame, &old.black, &frame, &rects, area);
+                look.changed_px = after.windows[i].rect.on(&screen).and_then(|area| frame_change(&old.frame, &old.black, &frame, &rects, area));
                 look.took_ms = t0.elapsed().as_millis() as u64;
             }
             *f = Some(KeptFrame { id, rect: screen, frame, black: rects });
@@ -1073,7 +1073,7 @@ fn controls_at(h: HWND, points: &[(i32, i32)]) -> Option<Vec<Control>> {
     points.iter().map(|p| control_in(&scan.elements, *p)).collect()
 }
 fn control_in(all: &[SeenElement], (x, y): (i32, i32)) -> Option<Control> {
-    let e = all.iter().filter(|e| e.rect.has(x, y)).min_by_key(|e| i64::from(e.rect.w()) * i64::from(e.rect.h()))?;
+    let e = all.iter().filter(|e| e.rect.has(x, y)).min_by_key(|e| e.rect.area())?;
     (!e.password).then(|| (e.name.clone(), e.role, e.rect, e.enabled))
 }
 
@@ -1183,7 +1183,8 @@ impl Aim {
         if matches!(t.action, Some(Action::Click { .. } | Action::Drag { .. } | Action::Stroke { .. })) {
             let mut expect = t.expect.clone();
             for e in expect.iter_mut().flatten() {
-                e.rect = e.rect.shift(screen.0, screen.1);
+                let Some(rect) = e.rect.shift(screen.0.into(), screen.1.into()) else { return fail("ticket", "The place of this control is not valid.") };
+                e.rect = rect;
             }
             probe_targets(h, points, expect, t.sensitive && t.confirmed)?;
         }
@@ -1253,7 +1254,7 @@ pub fn execute(sky: &RoyalSky, run: Run, t: &Ticket) -> Res<()> {
             _ => return fail("no_picture", "The picture is out of date. Take a new one."),
         }
     };
-    let rect = rect.shift(screen.0, screen.1);
+    let Some(rect) = rect.shift(screen.0.into(), screen.1.into()) else { return fail("ticket", "The place of this window is not valid.") };
     if !unsafe { IsWindow(Some(h)).as_bool() && IsWindowVisible(h).as_bool() } || bounds(h) != Some(rect) {
         return fail("moved", "The window moved or was closed.");
     }
@@ -1267,7 +1268,7 @@ pub fn execute(sky: &RoyalSky, run: Run, t: &Ticket) -> Res<()> {
         return fail("admin", "This window runs as administrator. This step needs its own approval.");
     }
     // 2. The place still looks like the picture the user approved, and 3. the input.
-    let abs = |x: i32, y: i32| (x + screen.0, y + screen.1);
+    let abs = |x: i32, y: i32| (x.saturating_add(screen.0), y.saturating_add(screen.1)); // a place that does not exist is on no screen
     let take = |points: &[(i32, i32)], look: bool| Aim::take(sky, run, h, rect, &screen, points, look, t);
     match action {
         Action::Click { x, y, button, count } => {
@@ -1317,8 +1318,9 @@ pub fn execute(sky: &RoyalSky, run: Run, t: &Ticket) -> Res<()> {
             {
                 let kept = sky.frame.lock().map_err(|_| SkyError { code: "no_picture", message: "Take a new picture.".into() })?;
                 let Some(k) = kept.as_ref() else { return fail("no_picture", "Take a new picture.") };
+                let (w, h) = screen.size().unwrap_or_default();
                 for &(x, y) in points.iter().chain(&path) {
-                    if !Rect(0, 0, screen.w(), screen.h()).has(x, y) {
+                    if !Rect(0, 0, w, h).has(x, y) {
                         return fail("off_screen", "The stroke leaves the picture.");
                     }
                     if !rect.has(x + screen.0, y + screen.1) || k.black.iter().any(|r| r.has(x, y)) {
@@ -1359,7 +1361,7 @@ pub fn execute(sky: &RoyalSky, run: Run, t: &Ticket) -> Res<()> {
                     let windows = list_windows()?;
                     let Some(c) = shown_parts(&windows, &screen).into_iter()
                         .find(|(i, _)| windows[*i].hwnd == h)
-                        .and_then(|(_, parts)| parts.into_iter().max_by_key(|p| i64::from(p.w()) * i64::from(p.h()))) else {
+                        .and_then(|(_, parts)| parts.into_iter().max_by_key(|p| p.area())) else {
                         return fail("covered", "No part of this window is visible.");
                     };
                     ((c.0 + c.w() / 2, c.1 + c.h() / 2), false)
@@ -1456,7 +1458,7 @@ fn check_drift(sky: &RoyalSky, screen: &Rect, points: &[(i32, i32)]) -> Res<()> 
     let Ok(kept) = sky.frame.lock() else { return fail("no_picture", "Take a picture of the screen first.") };
     let Some(k) = kept.as_ref() else { return fail("no_picture", "Take a picture of the screen first.") };
     // The kept picture has the same places black. Our own window, when it could not be left out, never counts as a match.
-    let own = exposed.iter().map(|r| r.shift(-screen.0, -screen.1));
+    let own = exposed.iter().map(|r| r.on(screen).unwrap_or(EVERYWHERE));
     k.black.iter().copied().chain(own).for_each(|r| now.blackout(r));
     for (x, y) in points.iter().map(|(x, y)| (x - screen.0, y - screen.1)) {
         if k.black.iter().any(|r| r.has(x, y)) {

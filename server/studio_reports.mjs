@@ -6,6 +6,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { safeSlice } from "./context_meter.mjs";
 
 /** Characters of worker reports in one review. */
 export const REVIEW_REPORT_CHARS = 24_000;
@@ -42,7 +43,7 @@ export function clipReport(text, max, { file = null } = {}) {
   const mark = (n) => `\n[Truncated at ${n}/${s.length} chars]${file ? ` The whole report: ${file}` : ""}\n`;
   const room = Math.max(80, max - mark(s.length).length);
   const head = Math.ceil(room * 0.6);
-  return { text: `${s.slice(0, head).trimEnd()}${mark(room)}${s.slice(s.length - (room - head)).trimStart()}`, clipped: true };
+  return { text: `${safeSlice(s, 0, head).trimEnd()}${mark(room)}${safeSlice(s, s.length - (room - head)).trimStart()}`, clipped: true };
 }
 
 /**
@@ -51,8 +52,13 @@ export function clipReport(text, max, { file = null } = {}) {
  */
 export function withoutPaths(text, root = null) {
   let s = String(text ?? "");
-  for (const [dir, as] of [[root, "<project>"], [os.homedir(), "<home>"]]) if (dir) for (const d of new Set([dir, dir.replace(/\\/g, "/")])) for (let at = s.toLowerCase().indexOf(d.toLowerCase()); at >= 0; at = s.toLowerCase().indexOf(d.toLowerCase(), at + as.length)) s = s.slice(0, at) + as + s.slice(at + d.length);
-  return s.replace(/(["'])(?:\\\\\?\\)?(?:[A-Za-z]:[\\/]|\\\\|<home>)[^"'\r\n]*?([^\\/"'\r\n]*)\1/g, "$1$2$1").replace(/[A-Za-z]:[\\/]+Users[\\/]+(?:[^\\/:*?"'<>|\r\n]+(?=[\\/])|[^\\/\s"']+)/gi, "<home>"); // a name may hold spaces: up to the next separator
+  // v1.1.10: a pattern finds the place in the text itself; toLowerCase() makes a text with "İ" longer, and then every place behind it is wrong
+  for (const [dir, as] of [[root, "<project>"], [os.homedir(), "<home>"]]) if (dir) {
+    const slashes = dir.replace(/\\/g, "/"); const bash = slashes.replace(/^([A-Za-z]):\//, "/$1/"); // Git Bash: /c/Users/...
+    for (const d of new Set([dir, slashes, ...(bash.length > 3 ? [bash] : [])])) s = s.replace(new RegExp((d === bash && bash !== slashes ? "(?<![\\w.~/-])" : "") + d.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), () => as);
+  }
+  // A quoted path keeps its last part. The pattern reads each character once; which part is the last one is looked up afterwards.
+  return s.replace(/(["'])(?:\\\\\?\\)?(?:[A-Za-z]:[\\/]|\\\\|<home>)([^"'\r\n]*)\1/g, (_, q, rest) => `${q}${rest.slice(Math.max(rest.lastIndexOf("/"), rest.lastIndexOf("\\")) + 1)}${q}`).replace(/(?:[A-Za-z]:[\\/]+|(?<![\w.~/-])\/[A-Za-z]\/)Users[\\/]+(?:[^\\/:*?"'<>|\r\n]+(?=[\\/])|[^\\/\s"']+)/gi, "<home>"); // a name may hold spaces: up to the next separator
 }
 
 const bytes = (s) => Buffer.byteLength(s, "utf8");

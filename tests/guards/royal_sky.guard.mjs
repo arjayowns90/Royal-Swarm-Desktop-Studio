@@ -66,7 +66,9 @@ export async function run(ctx) {
 
   // ---- SKY-03: Dry-Run after every start and stop, sensitive steps one by one, one signed ticket per step
   need(RULE.gate, /export const DEFAULT_MODE = "dry_run";/.test(safety) && /export const MODES = Object\.freeze\(\["dry_run", "approve_each"\]\);/.test(safety), `${SAFETY}: Dry-Run is the default and there is no mode without approval`);
-  need(RULE.gate, /let mode = DEFAULT_MODE;/.test(engine) && !/\bmode\b/.test((/function load\(\) \{[\s\S]*?\n {2}\}/.exec(engine) || ["mode"])[0]) && !/\bmode\b/.test((/const persist = [^\n]*/.exec(engine) || ["mode"])[0]), `${ENGINE}: the mode is never saved, so every start is Dry-Run`);
+  need(RULE.gate, /let mode = DEFAULT_MODE;/.test(engine) && !/\bmode\b/.test((/const disk = createSafeJson\(\{[\s\S]*?\n {2}function keep\([^\n]*/.exec(engine) || ["mode"])[0]) && !/keep\([^\n]*\bmode\b|prefs\.mode/.test(engine), `${ENGINE}: the mode is never saved, so every start is Dry-Run`);
+  const set = (/\n    settings\(b = \{\}\) \{[\s\S]*?\n    \},/.exec(engine) || [""])[0]; const saves = set.indexOf("keep((was)");
+  need(RULE.gate, saves > 0 && set.lastIndexOf("throw err(") < saves && set.indexOf("mode = b.mode") > saves && set.indexOf("waiting = []") > saves && set.indexOf("zoom = null") > saves, `${ENGINE}: settings() checks the whole request, saves, and only then changes the mode, the plan and the queue`);
   need(RULE.gate, /lock: rank\(risk\) >= rank\("high"\)/.test(safety) && inOrder(body(RULE.gate, SAFETY, "decide(action, ctx"), "c.blocked", 'this.mode !== "approve_each"', 'batch && !c.lock ? "run" : "confirm"'), `${SAFETY}: a high or critical step is always asked alone`);
   need(RULE.gate, inOrder(body(RULE.gate, ENGINE, "async approve("), "mustRun()", "due(s)", "sig !== s.sig", '!x.lock && ["low", "medium"].includes(x.risk)', "issue(s)"), `${ENGINE}: approve() checks what the card showed and never takes a locked step along`);
   need(RULE.gate, inOrder(body(RULE.gate, ENGINE, "async next("), "mustRun()", "if (s.lock) throw", "issue(s)"), `${ENGINE}: next() never carries out a locked step`);

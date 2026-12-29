@@ -1,16 +1,17 @@
 // v2.15.0: contact sheets. All pictures of a live test as one numbered grid. Whoever judges looks at the grid first and opens at
 // most three pictures at full size, so a test with twenty pictures costs one picture and not twenty.
 import crypto from "node:crypto";
+import { mediaProblem } from "./media_shape.mjs";
 
 export const SHEET_MAX_PICTURES = 30;
 /** Full-size pictures Queen Bee may open after she saw the grid. */
 export const SHEET_MAX_DETAILS = 3;
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const TYPES = [["png", Buffer.from([0x89, 0x50, 0x4e, 0x47])], ["jpeg", Buffer.from([0xff, 0xd8, 0xff])], ["webp", Buffer.from("RIFF")]];
-/** "png", "jpeg", "webp" or null, from the first bytes and never from the name. */
+/** "png", "jpeg", "webp" or null, from the bytes and never from the name. A picture that was cut off is null too (v1.1.10, M1). */
 export function pictureType(buffer) {
   const hit = Buffer.isBuffer(buffer) && buffer.length > 16 ? TYPES.find(([, head]) => buffer.subarray(0, head.length).equals(head))?.[0] : null;
-  return hit === "webp" && buffer.subarray(8, 12).toString("latin1") !== "WEBP" ? null : hit || null;
+  return hit === "webp" && buffer.subarray(8, 12).toString("latin1") !== "WEBP" || mediaProblem(buffer, `image/${hit}`) ? null : hit || null;
 }
 /** The grid fills its window exactly, so picture n is always at the same share of the sheet, at any size. */
 export const gridOf = (count) => { const cols = Math.max(1, Math.ceil(Math.sqrt(count))); return { cols, rows: Math.max(1, Math.ceil(count / cols)) }; };

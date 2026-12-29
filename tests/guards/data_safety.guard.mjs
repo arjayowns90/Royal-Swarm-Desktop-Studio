@@ -3,7 +3,8 @@
 // drafts/diff comments + New Chat isolation, and no personal literals in shipped code
 // incremental SQLite row writes, debounced compact browser_data.json, slim sequence-guarded state refreshes
 // (docs/DESIGN_RULES.md DAT-01..08, CTX-01..05), bounded backup hygiene (DAT-09), safe attachment GC (DAT-10) the confined project scaffold (DAT-11), the tidy data folder (DAT-12),
-// the vault that is never replaced on its own (DAT-15), and secrets kept out of worker output (DAT-16) and the Diffs tab (DAT-17).
+// the vault that is never replaced on its own (DAT-15), and secrets kept out of worker output (DAT-16) and the Diffs tab (DAT-17),
+// one server per data folder (DAT-20), the one careful reader of small JSON files (DAT-21), and an Undo that costs no file (HST-35).
 import os from "node:os";
 import { contractProblems } from "./_contracts.mjs";
 import { verdict, blockAfter, matchParen, stripJsComments } from "./_scan.mjs";
@@ -28,6 +29,12 @@ const BACKUP_NAME_ALLOWED = [
   ["studio.mjs", /^const bak = `\$\{file\}\.bak`;/], // a project file
 ];
 
+/** DAT-21: every small JSON file of the data folder and the module that opens it through createSafeJson(). A new store is added here. */
+const SAFE_JSON_STORES = Object.freeze({
+  "server/account_pool.mjs": 2, "server/keystore.mjs": 1, "server/peer_collab.mjs": 2, "server/plugins.mjs": 1, "server/remote_gateway.mjs": 1, "server/royal_sky.mjs": 1,
+  "server/scheduler.mjs": 1, "server/storage_hygiene.mjs": 1, "server/ui_memory.mjs": 1, "server/v2_routes.mjs": 1, "server/voice_models.mjs": 1,
+});
+
 export const guardMeta = {
   id: "data_safety",
   mechanism: "Data & Isolation",
@@ -51,6 +58,7 @@ export const guardMeta = {
     "data_safety:clean-data-layout",
     "data_safety:legacy-data-copied-once", "data_safety:legacy-cleanup-verified",
     "data_safety:vault-never-reset", "data_safety:worker-secrets-masked", "data_safety:diff-secrets-hidden",
+    "data_safety:one-server-per-folder", "data_safety:safe-json-stores", "data_safety:undo-keeps-user-files",
   ],
 };
 
@@ -122,7 +130,7 @@ export async function run(ctx) {
   if (!/maxAttachmentBytes: body\?\.maxAttachmentBytes/.test(idx)) bak.push("server/index.mjs: POST /api/backup/export must pass maxAttachmentBytes through");
   // v2.4.3 (DAT-03 extension): machine-local config + hygiene ledger / trash never travel; quarantine reconciled first
   if (!/export const BACKUP_MACHINE_LOCAL = Object\.freeze\(\[[^\]]*MACHINE_LOCAL_FILE\]\)/.test(bsync)) bak.push("server/backup_sync.mjs: BACKUP_MACHINE_LOCAL must list MACHINE_LOCAL_FILE (machine_local.json is never exported or restored)");
-  if (!/export const BACKUP_DISPOSABLE = Object\.freeze\(\[HYGIENE_TRASH_DIR, HYGIENE_STATE_FILE, MODELS_CATALOG_CACHE_FILE, CLI_PLUGINS_CACHE_FILE\]\);/.test(bsync)) bak.push("server/backup_sync.mjs: BACKUP_DISPOSABLE must exclude hygiene-trash/, the hygiene ledger, the model catalog cache and the CLI plugin cache from portable backups");
+  if (!/export const BACKUP_DISPOSABLE = Object\.freeze\(\[HYGIENE_TRASH_DIR, HYGIENE_STATE_FILE, MODELS_CATALOG_CACHE_FILE, CLI_PLUGINS_CACHE_FILE, LOCK_FILE\]\);/.test(bsync)) bak.push("server/backup_sync.mjs: BACKUP_DISPOSABLE must exclude hygiene-trash/, the hygiene ledger, the model catalog cache, the CLI plugin cache and the lock file from portable backups");
   if (!/export const CLI_PLUGINS_CACHE_FILE = "cli_plugins_cache\.json";/.test(bsync) || /BACKUP_STORES = Object\.freeze\(\[[^\]]*cli_plugins_cache/.test(bsync)) bak.push("server/backup_sync.mjs: cli_plugins_cache.json must be listed in BACKUP_DISPOSABLE (never in BACKUP_STORES)");
   // v2.5.0 (MOD-02): the per-machine model catalog cache never travels in a backup
   if (!/export const MODELS_CATALOG_CACHE_FILE = "models_catalog_cache\.json";/.test(bsync) || /BACKUP_STORES = Object\.freeze\(\[[^\]]*models_catalog_cache/.test(bsync)) bak.push("server/backup_sync.mjs: models_catalog_cache.json must be listed in BACKUP_DISPOSABLE (never in BACKUP_STORES)");
@@ -325,6 +333,17 @@ export async function run(ctx) {
   if (!/if \(!isPrivate && shouldPersistDownload\(row\.state\)\)/.test(bdata) || !/visitCoalescer\.push\(/.test(bdata)) brw.push("web/browser_data.js: must post only shouldPersistDownload() states and coalesce page-load visits");
   const thr = /const DOWNLOAD_PROGRESS_MIN_INTERVAL_MS: u64 = (\d+);/.exec(nb);
   if (!thr || Number(thr[1]) < 100 || Number(thr[1]) > 1000 || !/if !download_progress_due\(last_progress\.get\(\), now\)/.test(nb)) brw.push("src-tauri/src/native_browser.rs: download progress events must be throttled through download_progress_due() (100-1000 ms)");
+  // v1.1.10 (B4): deleting needs exactly one clear choice, in the route, in the store and on the page
+  for (const [route, fn] of [["history", "deleteHistory"], ["downloads", "deleteDownloads"]]) {
+    const calls = idx.match(new RegExp(`browserStore\\.${fn}\\([^\\n]*`, "g")) || [];
+    if (calls.length !== 1 || !calls[0].startsWith(`browserStore.${fn}(deleteSelector(url.searchParams, await readBody(req, 16 * 1024)))`)) brw.push(`server/index.mjs: DELETE ${route} must pass its request through deleteSelector(), and a broken body is an error`);
+    if (!new RegExp(`\\n    ${fn}\\(which\\) \\{\\n[^}]*removedBy\\(which, `).test(bstore)) brw.push(`server/browser_store.mjs: ${fn}() must choose its rows with removedBy()`);
+  }
+  const sel = body(bstore, "export function deleteSelector(", "\n}\n") || "";
+  if (!/if \(raw !== \(inBody \? true : "1"\)\) throw/.test(sel) || !/!Number\.isFinite\(n\) \|\| n <= 0\) throw/.test(sel) || !/if \(Object\.keys\(picked\)\.length !== 1\) throw/.test(sel)) brw.push("server/browser_store.mjs: deleteSelector() must ask for exactly one of id, a time above 0 or all (?all=1, JSON true)");
+  if (!/!== 1 \|\| [^\n]*\) throw httpErr\(/.test(body(bstore, "function removedBy(", "\n}\n") || "")) brw.push("server/browser_store.mjs: removedBy() must refuse an unclear choice as well");
+  const clears = bdata.match(/reqDelete\([`"]\/api\/browser-data\/(?:history|downloads)[^)]*\)/g) || [];
+  if (clears.length < 3 || clears.some((c) => !/\?(?:all=1|id=|\$\{which\})/.test(c)) || !/const which = sinceMs \? `sinceMs=\$\{sinceMs\}` : "all=1";/.test(bdata)) brw.push("web/browser_data.js: a clear request must say what it clears (all=1, id or a time)");
   out.push(verdict("data_safety:browser-store-debounced", brw));
 
   // DAT-08: compact /api/state for the open threads + a monotonic sequence guard in refreshState()
@@ -557,7 +576,18 @@ export async function run(ctx) {
     if (/^\s*import\b/m.test(sp)) p.push(`${S}: must import nothing (every module may use it)`);
     const at = ks.indexOf("export function scrubWorkerText("); const b = at < 0 ? -1 : ks.indexOf(") {\n", at);
     if (b < 0 || !/for \(const re of SERVICE_TOKENS_ALL\) s = s\.replace\(re, "\[redacted\]"\);/.test(blockAfter(ks, b + 2))) p.push(`${K}: scrubWorkerText() must remove every shape of SERVICE_TOKENS_ALL`);
-    if (!/const CRED_PREFIXES = Object\.freeze\(\[[^\]]*\.\.\.SERVICE_TOKEN_STARTS\]\)/.test(ks)) p.push(`${K}: CRED_PREFIXES must hold back the start of every service token`);
+    // v1.1.10: AWS, Stripe, OpenAI, sign-in tokens, addresses and npm lines; and a private key as a whole, in saved and in live text
+    const keyShapes = /const KEY_SHAPES = \[([\s\S]*?)\n\];/.exec(sp)?.[1] || ""; const all = /KEY_SHAPES_ALL = Object\.freeze\(\[([\s\S]*?)\n\]\);/.exec(sp)?.[1] || "";
+    for (const [name, text] of [["AWS", "\\b(?:AKIA|ASIA)["], ["Stripe", "\\b[sr]k_live_["], ["OpenAI", "\\bsk-(?="], ["sign-in token (JWT)", "\\beyJ["]]) if (!keyShapes.includes(text)) p.push(`${S}: KEY_SHAPES lost the ${name} shape`);
+    for (const [name, text] of [["KEY_SHAPES", "...KEY_SHAPES.map("], ["address with a password", ":\\/\\/["], ["npm line", "_auth(?:Token)?"]]) if (!all.includes(text)) p.push(`${S}: KEY_SHAPES_ALL lost the ${name}`);
+    if (!/export const SECRET_TEXT = \[\s*PRIVATE_KEY, \.\.\.KEY_SHAPES,/.test(sp)) p.push(`${S}: SECRET_TEXT must use KEY_SHAPES`);
+    const keyStarts = /KEY_SHAPE_STARTS = Object\.freeze\(\[([^\]]*)\]\)/.exec(sp)?.[1] || "";
+    for (const s of ["akia", "asia", "sk_live_", "rk_live_", "eyj", "_auth"]) if (!keyStarts.includes(`"${s}"`)) p.push(`${S}: KEY_SHAPE_STARTS must hold back ${s}`);
+    const scrubber = b < 0 ? "" : blockAfter(ks, b + 2);
+    if (!/s = maskKeyBlocks\(s\);/.test(scrubber) || !/for \(const \[re, as\] of KEY_SHAPES_ALL\) s = s\.replace\(re, as\);/.test(scrubber)) p.push(`${K}: scrubWorkerText() must take out whole private keys and every shape of KEY_SHAPES_ALL`);
+    const live = ks.slice(Math.max(0, ks.indexOf("export function createStreamScrubber(")));
+    if (!/const keys = createKeyBlockFilter\(\);/.test(live) || !/pending \+= keys\.push\(String\(chunk\)\);/.test(live) || !/flush\(\) \{\s*pending \+= keys\.end\(\);/.test(live) || !/if \(!keys\.open\) pending \+= keys\.end\(\);/.test(live) || (live.match(/\bpending \+=/g) || []).length !== 3) p.push(`${K}: live text must go through createKeyBlockFilter() before anything else, and an open private key stays in it`);
+    if (!/const CRED_PREFIXES = Object\.freeze\(\[[^\]]*\.\.\.KEY_SHAPE_STARTS, \.\.\.SERVICE_TOKEN_STARTS\]\)/.test(ks)) p.push(`${K}: CRED_PREFIXES must hold back the start of every service token and key`);
     if (!/from "\.\/secret_patterns\.mjs"/.test(uf) || /const SECRET_(?:TEXT|NAMES) = /.test(uf)) p.push(`${U}: must use server/secret_patterns.mjs and keep no own list`);
     out.push(verdict("data_safety:worker-secrets-masked", p));
   }
@@ -588,6 +618,69 @@ export async function run(ctx) {
     const masked = (route.match(/maskSecretParts\(\s*r\.stdout\s*,\s*SCREEN_SECRETS\s*\)/g) || []).length;
     if (!masked || (route.match(/\bstdout\b/g) || []).length !== masked) p.push(`${I}: /api/git/diff must mask what it sends`);
     out.push(verdict("data_safety:diff-secrets-hidden", p));
+  }
+
+  // DAT-20 (v1.1.10): the data folder belongs to one server, from before the first read until after the last write
+  {
+    const L = "server/data_lock.mjs"; const I = "server/index.mjs"; const R = "src-tauri/src/lib.rs";
+    const lock = stripJsComments(ctx.text(L) || ""); const rs = ctx.rust(R) || ""; const p = [];
+    const start = /export async function startServer\(\{ dataDir = defaultDataDir\(\), lockWaitMs = LOCK_WAIT_MS, \.\.\.options \} = \{\}\) \{\n([\s\S]*?)\n\}\n/.exec(idx)?.[1] || "";
+    if (!/^  const dataLock = await acquireDataLock\(dataDir, \{ waitMs: lockWaitMs \}\);\n/.test(start) || !/return await runServer\(\{ \.\.\.options, dataDir, dataLock, undoStart \}\);/.test(start)) p.push(`${I}: startServer() must take the lock of the data folder before anything else`);
+    if (!/for \(const step of undoStart\.reverse\(\)\)[^\n]*\n    dataLock\.release\(\);\n    throw namePortError\(e\);/.test(start)) p.push(`${I}: a start that fails must close what it opened, then let go of the folder`);
+    if ((idx.match(/\brunServer\(/g) || []).length !== 2 || /export (?:async )?function runServer/.test(idx)) p.push(`${I}: only startServer() may call runServer()`);
+    if (!/try \{ await closeAll\(\); \} finally \{ dataLock\.release\(\); \}/.test(idx)) p.push(`${I}: close() must let go of the folder last`);
+    if (!/db\.exec\("BEGIN EXCLUSIVE;"\);/.test(lock) || /\b(?:rmSync|unlinkSync|renameSync|rm|unlink)\(/.test(lock) || /process\.pid|process\.kill/.test(lock)) p.push(`${L}: the lock is an open SQLite transaction; no process number, and the file is never removed`);
+    if (!/export const EXIT_DATA_BUSY = 75;/.test(lock) || !/export const EXIT_PORT_BUSY = 77;/.test(lock) || !/const EXIT_PORT_BUSY: i32 = 77;/.test(rs)) p.push(`${L}, ${R}: exit code 75 = folder in use, 77 = port taken`);
+    if (!/code == Some\(EXIT_PORT_BUSY\) && attempt < BACKEND_STARTS && waited < limit/.test(rs)) p.push(`${R}: only a taken port is worth another start, a few times and inside one time limit`);
+    if (!/&& body\.contains\(&format!\("\\"launch\\":\\"\{launch_id\}\\""\)\)/.test(rs) || !/\.env\("ROYALSWARM_LAUNCH_ID", launch_id\)/.test(rs) || !/launchId \? \{ launch: launchId \}/.test(idx)) p.push(`${R}: the shell must take only the server of its own start for ready ("launch")`);
+    const ask = body(rs, "fn health_request(", "\n}\n") || "token"; const once = body(rs, "fn start_backend_once(", "\n}\n") || ""; const known = once.indexOf("*g = Some((port, token.clone()))");
+    if (/token|launch_id/.test(ask) || !(known > once.indexOf("if health_ok(port, &launch_id) {") && once.indexOf("if health_ok(port, &launch_id) {") > 0) || once.indexOf("*g = Some((port,") !== known) p.push(`${R}: the ready question holds no secret, and the endpoint with the access token is set only after the right answer`);
+    if (!/"server\.lock"/.test(ctx.text("server/data_layout.mjs") || "") || !/export const LOCK_FILE = "server\.lock";/.test(lock)) p.push("server/data_layout.mjs: server.lock stays at the top of the data folder");
+    out.push(verdict("data_safety:one-server-per-folder", p));
+  }
+
+  // DAT-21 (v1.1.10): a small JSON file that cannot be read is never taken for an empty one
+  {
+    const S = "server/safe_json_store.mjs"; const s = stripJsComments(ctx.text(S) || ""); const p = [];
+    for (const [file, n] of Object.entries(SAFE_JSON_STORES)) {
+      const src = ctx.text(file) || ""; const opened = src.split("createSafeJson({").length - 1;
+      if (opened !== n) p.push(`${file}: ${n} small JSON file(s) must be opened through createSafeJson(), found ${opened}`);
+      if (src.split(".ready()").length - 1 < 1) p.push(`${file}: a change must ask ready() first`);
+    }
+    for (const f of ctx.files.keys()) if (/^server\/[^/]+\.mjs$/.test(f) && f !== S && !Object.hasOwn(SAFE_JSON_STORES, f) && ctx.files.get(f).includes("createSafeJson({")) p.push(`${f}: add this store to SAFE_JSON_STORES in tests/guards/data_safety.guard.mjs`);
+    if (!/const BUSY_CODES = Object\.freeze\(\["EBUSY", "EACCES", "EPERM"\]\);/.test(s) || !/if \(e\?\.code === "ENOENT"\) break;/.test(s) || !/status = "busy"; cause = e; return;/.test(s)) p.push(`${S}: only a missing file is empty; every other read error is "busy"`);
+    if (/log\([^\n]*(?:\.message|String\(e)/.test(s) || !/is damaged \(\$\{damageOf\(e\)\}\)/.test(s)) p.push(`${S}: the log never holds the message of JSON.parse(), which quotes the file`);
+    if (!/replace\(\/\^\\uFEFF\/, ""\)/.test(s)) p.push(`${S}: a byte mark in front of the text is not damage`);
+    if (!/if \(status === "busy"\) throw unavailable\(/.test(s) || !/try \{ keepOriginal\(\); \} catch \(e\) \{ throw unavailable\(/.test(s) || !/if \(status === "busy" \|\| \(original && !copied\)\) throw unavailable\(/.test(s)) p.push(`${S}: nothing is written over a file that cannot be read, nor over a damaged one without a copy`);
+    if (!/backupFile\(dataDir, `\$\{prefix\}\$\{at\}`\), original, \{ flag: "wx", mode: 0o600 \}/.test(s)) p.push(`${S}: the damaged original is copied byte for byte and replaces no older copy`);
+    // browser_data.json keeps its own reader (DAT-07), with the same promises
+    if (!/replace\(\/\^\\uFEFF\/, ""\)/.test(bstore) || !/\.corrupt-\$\{/.test(bstore) || !/if \(damaged \|\| repaired\)|repaired = true/.test(bstore)) p.push("server/browser_store.mjs: a damaged or repaired browser_data.json is copied before it is written");
+    out.push(verdict("data_safety:safe-json-stores", p));
+  }
+
+  // HST-35 (v1.1.10): Undo, Honey Climb and proof pictures never cost the user a file
+  {
+    const C = "server/checkpoints.mjs"; const c = stripJsComments(ctx.text(C) || ""); const p = [];
+    const back = body(c, "export async function restoreFiles(", "\n}\n") || "";
+    const gone = back.indexOf("fs.unlinkSync(abs)") >= 0 ? back.indexOf("fs.unlinkSync(abs)") : back.indexOf("fs.rmSync(abs");
+    const ahead = (re) => { const i = back.search(re); return i >= 0 && gone > i; };
+    if (!/ignored = await ignoredBefore\(root, from, entries, \[\.\.\.added\]\)/.test(back) || !/"check-ignore", "--no-index", "--"/.test(c)) p.push(`${C}: restoreFiles() must ask the ignore rules of the state before the turn`);
+    if (!ahead(/if \(ignored\.has\(rel\)\) \{/)) p.push(`${C}: a file the old rules covered is kept, before anything is deleted`);
+    if (!ahead(/if \(unsure\) \{/)) p.push(`${C}: without an answer about the old rules no added file is deleted`);
+    if (!ahead(/sameFile\(lstatOf\(abs\), lstatOf\(path\.resolve\(rootAbs, twin\)\)\)/)) p.push(`${C}: a name that differs only in letter case may be the same file, and is never deleted then`);
+    if (!/const why = blockedBy\(rel\); if \(why\) failed\.push/.test(back)) p.push(`${C}: a folder in a file's place is looked into before it is replaced`);
+    const shield = back.indexOf("const files = wanted.filter((f) => !shielded(f.path));");
+    if (shield < 0 || !/const shield = new Map\(\[\.\.\.nested/.test(back) || back.indexOf("checkout-index") < shield || gone < shield) p.push(`${C}: a Git project inside the project is taken out of the list before anything is written or deleted`);
+    if (!/"-c", "core\.autocrlf=false", "-c", "core\.eol=lf"/.test(back)) p.push(`${C}: files that had LF line ends get LF back`);
+    const climb = stripJsComments(ctx.text("server/hill_climb.mjs") || "");
+    if (!/checkpointTree as snapshotTree/.test(idx) || !/restoreFiles\(root, cp\.beforeTree, cp\.afterTree, \{[^\n]*lfPaths:[^\n]*beganAt:[^\n]*nested: \[\.\.\.\(cp\.omitted \|\| \[\]\), \.\.\.\(safety\.omitted \|\| \[\]\)\]/.test(idx) || !/restoreFiles\(s\.root, to, s\.tree, \{ beganAt:[^\n]*lfPaths:[^\n]*nested: \[\.\.\.\(was\?\.omitted \|\| \[\]\), \.\.\.s\.omitted\]/.test(climb)) p.push("server/index.mjs, server/hill_climb.mjs: every way back must pass on what the checkpoint remembered (beganAt, lfPaths) and the nested Git projects of every snapshot");
+    if ((idx.match(/\$\{keptSentence\(out\.kept\)\}/g) || []).length !== 2) p.push("server/index.mjs: the chat must name the files Undo kept");
+    const shots = stripJsComments(ctx.text("server/proof_capture.mjs") || ""); const shot = body(shots, "async function captureCommand(", "\n}\n") || "";
+    if (!/for \(const from of familyOf\(file, \{ strict: true \}\)\) \{[\s\S]*?moveFile\(from, to\);\s*kept\.push\(\{ from, to \}\);/.test(shot) || !/if \(aside && inside\(\)\) for \(const f of familyOf\(file\)\)/.test(shot) || (shots.match(/if \(holdsKept\(slot\.dir\)\) return;/g) || []).length !== 2) p.push("server/proof_capture.mjs: the project's own pictures are noted one by one, put back one by one, and a copy that could not go back is never removed");
+    const snap = stripJsComments(ctx.text("server/scoped_snapshots.mjs") || "");
+    if (!/for \(const \[k, l\] of oldNames\)/.test(snap) || !/ctx\.links\.has\(keyOf\(segs\.slice\(0, i \+ 1\)\.join\("\/"\)\)\)\)\) return skip\("link"\);/.test(snap)) p.push("server/scoped_snapshots.mjs: a link that is gone is a change too, and what took its place is never removed");
+    if (!/for \(const l of scan\.links\)/.test(snap) || !/const blocker = firstInside\(target, relPath\);/.test(snap)) p.push("server/scoped_snapshots.mjs: a new link is a change, and a folder in a file's place is looked into first");
+    out.push(verdict("data_safety:undo-keeps-user-files", p));
   }
 
   return out;

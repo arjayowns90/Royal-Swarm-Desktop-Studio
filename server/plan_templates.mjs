@@ -33,7 +33,7 @@ export function planMarkdown(raw) {
 /** Why a saved text may not be used as a plan, or null. Only a text that has all four headings is judged. */
 export function planTextProblem(text) {
   const blocks = new Map(); let cur = null;
-  for (const line of String(text ?? "").split(/\r?\n/)) { const h = line.length <= 400 && /^#{1,6}\s+\S/.test(line); if (h) { const t = line.replace(/[#*_:]/g, "").trim().toLowerCase(); cur = PLAN_BLOCKS.find(([, name]) => name.toLowerCase() === t)?.[0] || (/^#{1,2}\s/.test(line) ? null : cur); if (cur && !blocks.has(cur)) blocks.set(cur, []); } else if (cur) blocks.get(cur).push(line); }
+  for (const line of String(text ?? "").replace(/^\uFEFF/, "").split(/\r?\n/)) { const h = line.length <= 400 && /^#{1,6}\s+\S/.test(line); if (h) { const t = line.replace(/[#*_:]/g, "").trim().toLowerCase(); cur = PLAN_BLOCKS.find(([, name]) => name.toLowerCase() === t)?.[0] || (/^#{1,2}\s/.test(line) ? null : cur); if (cur && !blocks.has(cur)) blocks.set(cur, []); } else if (cur) blocks.get(cur).push(line); }
   return blocks.size === PLAN_BLOCKS.length && !entries(blocks.get("must").join("\n")).length ? NO_MUST_HAVE : null;
 }
 

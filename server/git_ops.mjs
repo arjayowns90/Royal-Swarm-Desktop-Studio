@@ -156,11 +156,22 @@ export async function commit(projectPath, { message, stageAll = false, paths = n
   return { ok: true, commit: head, branch: await currentBranch(root), summary: c.stdout.split(/\r?\n/)[0] || "" };
 }
 
+/**
+ * One git command for exact file names. v1.1.10 (#9): every caller puts "--" in front of the names and Git takes them literally, so a file
+ * called "-draft.md" or ":(glob)x" is that file, never an option or a pattern. A name Git does not know is the caller's mistake (400).
+ */
+async function gitOnPaths(root, args, paths, what) {
+  const r = await git(["--literal-pathspecs", ...args, "--", ...paths], { cwd: root, env: { LC_ALL: "C", LANGUAGE: "C" } });
+  if (r.ok) return r;
+  if (/did not match any file/.test(r.stderr || "")) throw fail(`invalid file path: ${/pathspec '(.+?)' did not match/.exec(r.stderr)?.[1]?.slice(0, 80) || "a file"} is not a file Git knows here`);
+  throw fail(`git ${what} failed: ${errText(r, "unknown error")}`, 500);
+}
+
 function validatePaths(paths) {
   if (!Array.isArray(paths) || !paths.length || paths.length > 200) throw fail("paths must be a non-empty list of 1–200 repo-relative file paths");
   const clean = [];
   for (const p of paths) {
-    if (typeof p !== "string" || !p || p.startsWith("-") || !safeRelPath(p)) throw fail(`invalid file path: ${String(p).slice(0, 80)}`);
+    if (typeof p !== "string" || !p || !safeRelPath(p)) throw fail(`invalid file path: ${String(p).slice(0, 80)}`);
     clean.push(p);
   }
   return [...new Set(clean)];
@@ -170,38 +181,55 @@ function validatePaths(paths) {
 export async function stageFiles(projectPath, { paths } = {}) {
   const clean = validatePaths(paths);
   const root = await needRoot(projectPath);
-  for (let i = 0; i < clean.length; i += 100) {
-    const r = await git(["add", "-A", "--", ...clean.slice(i, i + 100)], { cwd: root, env: { GIT_LITERAL_PATHSPECS: "1" } });
-    if (!r.ok) throw fail(`git stage failed: ${errText(r, "unknown error")}`, 500);
-  }
+  for (let i = 0; i < clean.length; i += 100) await gitOnPaths(root, ["add", "-A"], clean.slice(i, i + 100), "stage");
   return { ok: true, staged: clean };
 }
 
-/** v1.3.0: Unstage specific repo-relative paths (`git reset HEAD -- <paths>`, or `git rm --cached` on unborn HEAD). */
+/**
+ * v1.3.0: Unstage specific repo-relative paths (`git reset HEAD -- <paths>`, or `git rm --cached -f` when there is no commit yet).
+ * The f in -qf (v1.1.10, B-54): a file edited after staging is refused without it. --cached never touches the file on disk.
+ */
 export async function unstageFiles(projectPath, { paths } = {}) {
   const clean = validatePaths(paths);
   const root = await needRoot(projectPath);
   const hasHead = Boolean(await headCommit(root));
   for (let i = 0; i < clean.length; i += 100) {
-    const batch = clean.slice(i, i + 100);
-    const args = hasHead ? ["reset", "HEAD", "--", ...batch] : ["rm", "--cached", "--quiet", "--", ...batch];
-    const r = await git(args, { cwd: root, env: { GIT_LITERAL_PATHSPECS: "1" } });
-    if (!r.ok) throw fail(`git unstage failed: ${errText(r, "unknown error")}`, 500);
+    await gitOnPaths(root, hasHead ? ["reset", "--quiet", "HEAD"] : ["rm", "--cached", "-qf"], clean.slice(i, i + 100), "unstage");
   }
   return { ok: true, unstaged: clean };
 }
 
-/** v1.3.0: Discard unstaged changes / remove untracked files for specific repo-relative paths (strict realpath containment). */
+/**
+ * What stands where a file has to go back, or null: a folder with something in it, or a file or link where one of its folders was.
+ * Git would delete that without a word (B-55). A Git project inside the project is a folder too, and Git leaves it alone by itself.
+ */
+async function inTheWay(root, rel) {
+  const parts = rel.split(/[\\/]+/);
+  const statOf = (p) => { try { return fs.lstatSync(path.join(root, p)); } catch { return null; } };
+  for (let i = 1; i < parts.length; i++) { const up = parts.slice(0, i).join("/"); const st = statOf(up); if (!st) return null; if (!st.isDirectory()) return up; }
+  if (!statOf(rel)?.isDirectory() || !fs.readdirSync(path.join(root, rel)).length) return null;
+  return (await gitOnPaths(root, ["ls-files", "--stage"], [rel], "revert")).stdout.startsWith("160000 ") ? null : `the folder ${rel}`;
+}
+
+/**
+ * v1.3.0: Discard unstaged changes / remove untracked files for specific repo-relative paths (strict realpath containment).
+ * v1.1.10 (B-54): a project without a commit has no earlier version of anything, so it is refused and nothing is changed or deleted.
+ */
 export async function revertFiles(projectPath, { paths } = {}) {
   const clean = validatePaths(paths);
   const root = await needRoot(projectPath);
   const realRoot = fs.realpathSync(root);
-  const hasHead = Boolean(await headCommit(root));
+  if (!(await headCommit(root))) throw fail(`There is no earlier version of ${clean.length === 1 ? clean[0] : "these files"} to go back to, because this project has no commit yet. Nothing was changed.`, 409);
   const reverted = [];
   for (const rel of clean) {
-    const st = await git(["status", "--porcelain=v1", "-z", "--", rel], { cwd: root, env: { GIT_LITERAL_PATHSPECS: "1" } });
-    const entry = st.ok ? st.stdout.split("\0").filter(Boolean)[0] || "" : "";
-    const code = entry.slice(0, 2);
+    const st = await gitOnPaths(root, ["status", "--porcelain=v1", "-z"], [rel], "revert");
+    const entries = st.stdout.split("\0").filter(Boolean);
+    const code = (entries[0] || "").slice(0, 2);
+    // Git lists a deleted file and a new one with the same name as two entries, so every entry counts: the new one is nobody's to overwrite.
+    for (const gone of entries.filter((e) => e.startsWith("D ")).map((e) => e.slice(3))) {
+      let there = null; try { there = fs.lstatSync(path.join(realRoot, gone)); } catch (e) { if (e?.code !== "ENOENT" && e?.code !== "ENOTDIR") throw fail(`${gone} was not put back, because its place could not be checked (${e?.code}). Nothing was changed.`, 409); }
+      if (there && !there.isDirectory()) throw fail(`${gone} was not put back, because a newer file with the same name is in its place now and would be overwritten. Move it away first.`, 409);
+    }
     if (code === "??") {
       const target = path.resolve(realRoot, rel);
       const relCheck = path.relative(realRoot, target);
@@ -221,15 +249,18 @@ export async function revertFiles(projectPath, { paths } = {}) {
       reverted.push(rel);
       continue;
     }
-    if (code.startsWith("A") && !hasHead) {
-      await git(["rm", "--cached", "--quiet", "--", rel], { cwd: root, env: { GIT_LITERAL_PATHSPECS: "1" } });
+    const blocker = code.startsWith("A") ? null : await inTheWay(realRoot, rel);
+    if (blocker) throw fail(`${rel} was not put back, because ${blocker} is in its place now and would be deleted. Move it away first.`, 409);
+    if (code === "D ") {
+      // B-55: a staged deletion comes back from the last commit. The file first: when that fails, what is staged is still as it was.
+      await gitOnPaths(root, ["restore", "--source=HEAD", "--worktree"], [rel], "revert");
+      await gitOnPaths(root, ["reset", "--quiet", "HEAD"], [rel], "revert");
       reverted.push(rel);
       continue;
     }
     if (code.startsWith("A")) {
       // Newly staged file not in HEAD: unstage first, then remove working-tree copy inside repo
-      const ur = await git(["reset", "HEAD", "--", rel], { cwd: root, env: { GIT_LITERAL_PATHSPECS: "1" } });
-      if (!ur.ok) throw fail(`git revert failed: ${errText(ur, "unknown error")}`, 500);
+      await gitOnPaths(root, ["reset", "--quiet", "HEAD"], [rel], "revert");
       const target = path.resolve(realRoot, rel);
       if (fs.existsSync(target)) {
         const parentReal = fs.realpathSync(path.dirname(target));
@@ -239,8 +270,7 @@ export async function revertFiles(projectPath, { paths } = {}) {
       reverted.push(rel);
       continue;
     }
-    const r = await git(["checkout", "--", rel], { cwd: root, env: { GIT_LITERAL_PATHSPECS: "1" } });
-    if (!r.ok) throw fail(`git revert failed: ${errText(r, "unknown error")}`, 500);
+    await gitOnPaths(root, ["checkout"], [rel], "revert");
     reverted.push(rel);
   }
   return { ok: true, reverted };

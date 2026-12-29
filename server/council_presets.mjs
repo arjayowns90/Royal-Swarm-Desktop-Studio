@@ -33,8 +33,10 @@ const isObj = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 /** A sentence that is safe to show: the settings route turns it into a 400. */
 const bad = (message) => Object.assign(new Error(message), { status: 400 });
 
+/** v1.1.10: only what really is in the list. "constructor" is a name every object answers to. */
+const own = (o, id) => (o && Object.hasOwn(o, id) ? o[id] : null);
 /** The model list entry of a saved seat. A seat without a model id follows its CLI's own default model. */
-const knownEntry = (provider, model) => seatModelEntry({ id: provider, model: PROVIDER_CATALOG[provider]?.model || "" }, model);
+const knownEntry = (provider, model) => seatModelEntry({ id: provider, model: own(PROVIDER_CATALOG, provider)?.model || "" }, model);
 /** The council's own level, or the model's top one when it has no such level. null = a model without effort levels. */
 function defaultEffort(kind, provider, model) {
   const want = COUNCIL_META[kind].effort;
@@ -59,7 +61,7 @@ function cleanSeat(raw, seen, strict, where) {
   if (!isObj(raw)) return no("a seat must have a model");
   let provider = raw.provider;
   const model = raw.model ?? "";
-  if (typeof provider !== "string" || !PROVIDER_RE.test(provider)) return no("a seat has no known CLI");
+  if (typeof provider !== "string" || !PROVIDER_RE.test(provider) || provider in {}) return no("a seat has no known CLI");
   if (typeof model !== "string" || (model && (!MODEL_ID_RE.test(model) || model.startsWith("-")))) return no("a seat has an invalid model name");
   if (provider === "claude" && /fable/i.test(model)) provider = "fable"; // Fable has a seat of its own, whatever list it was picked from
   const effort = raw.effort ?? null;
@@ -179,10 +181,10 @@ export function resolveCouncil({ kind = "hc", stage = "planning", council = null
   const seats = [];
   const out = [];
   for (const s of cfg.seats.filter((x) => x.enabled)) {
-    const p = providers?.[s.provider] || null;
-    const model = s.model || p?.model || PROVIDER_CATALOG[s.provider]?.model || "";
+    const p = own(providers, s.provider);
+    const model = s.model || p?.model || own(PROVIDER_CATALOG, s.provider)?.model || "";
     const entry = p ? seatModelEntry(p, model) : knownEntry(s.provider, model);
-    const label = entry?.label || model || p?.label || PROVIDER_CATALOG[s.provider]?.label || s.provider;
+    const label = entry?.label || model || p?.label || own(PROVIDER_CATALOG, s.provider)?.label || s.provider;
     let reason = null;
     if (wrote.has(modelFamily(model || s.provider))) reason = "built this code";
     else if (known) reason = providerBlock(p, quotaBlocked) || modelBlock(p, model) || pictureBlock(stage, p);

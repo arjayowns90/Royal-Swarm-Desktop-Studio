@@ -14,7 +14,7 @@
 import crypto from "node:crypto";
 import { COUNCIL_META, modelFamily, resolveCouncil } from "./council_presets.mjs";
 import { EXTRA_STAGE_BRIEF, sawNoPictures, stageGaps, stageOutcome, SUMMARY_ASK } from "./council_stages.mjs";
-import { cliPromptMaxBytes } from "./context_meter.mjs";
+import { cliPromptMaxBytes, safeSlice } from "./context_meter.mjs";
 import { createStudioStore } from "./studio_store.mjs";
 
 /** Benchmark weights. Information only: they are shown next to the headcount and never settle anything. */
@@ -349,7 +349,7 @@ function withAbort(promise, signal) {
   });
 }
 
-const clip = (s) => (s.length > STORED_TEXT_CAP ? `${s.slice(0, STORED_TEXT_CAP)}\n…[${s.length - STORED_TEXT_CAP} more characters were not stored]` : s);
+const clip = (s) => (s.length > STORED_TEXT_CAP ? `${safeSlice(s, 0, STORED_TEXT_CAP)}\n…[${s.length - STORED_TEXT_CAP} more characters were not stored]` : s);
 
 /** True when the reviewed code has changed since the run (drives the "Outdated — code changed" badge). */
 export const isCouncilRunOutdated = (run, currentTargetHash) => Boolean(run?.targetHash && currentTargetHash && run.targetHash !== currentTargetHash);
@@ -497,6 +497,7 @@ export function createCouncilEngine({ runSeat, summarize = null, store = null, g
     };
     const finish = (status, more = {}) => {
       extra = { ...extra, ...more };
+      if (extra.summary?.status === "running") extra.summary = { ...extra.summary, status: status === "cancelled" ? "cancelled" : "failed", error: "stopped" };
       run.status = status;
       for (const r of history) for (const o of r.outputs) if (o.status === "running") { o.status = "failed"; o.error = "stopped"; }
       for (const s of seats) if (seatStates[s.id].status === "running") seatStates[s.id] = { ...seatStates[s.id], status: seatStates[s.id].round ? "failed" : "skipped", error: "stopped" };

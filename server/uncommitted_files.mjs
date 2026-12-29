@@ -51,15 +51,23 @@ export async function withProjectLock(root, fn) {
 export { SECRET_TEXT, isSourceCode, secretName, secretText }; // server/secret_patterns.mjs: the one list
 const scanned = new Map(); // file|size|mtime -> true (looks like a secret) | false
 const scanKey = (file, st) => `${file}|${st.size}|${st.mtimeMs}`;
-/** utf8 | utf16le | utf16be, or null for a binary file. Without a mark, UTF-16 shows in its zero bytes: (nearly) all on the same side of each pair. */
+/**
+ * utf8 | utf16le | utf16be, or null for a binary file. Without a mark, UTF-16 shows in its zero bytes: many, and (nearly) all on the same side
+ * of each pair. v1.1.10: a few zero bytes in a text that is otherwise clean are damage, and the text is still a text.
+ */
 export function textEncoding(head) {
   if (head[0] === 0xff && head[1] === 0xfe) return "utf16le";
   if (head[0] === 0xfe && head[1] === 0xff) return "utf16be";
   const zeros = [0, 0];
   for (let i = 0; i < Math.min(head.length, 8192); i++) if (!head[i]) zeros[i % 2]++;
   if (!zeros[0] && !zeros[1]) return "utf8";
-  if (zeros[1] > zeros[0] * 20) return "utf16le";
-  return zeros[0] > zeros[1] * 20 ? "utf16be" : null;
+  const n = Math.min(head.length, 8192);
+  const many = Math.max(zeros[0], zeros[1]) >= n / 20; // one in ten pairs
+  if (many && zeros[1] > zeros[0] * 20 && (zeros[1] > 1 || n <= 4)) return "utf16le";
+  if (many && zeros[0] > zeros[1] * 20 && (zeros[0] > 1 || n <= 4)) return "utf16be";
+  let odd = 0;
+  for (let i = 0; i < n; i++) if (head[i] && (head[i] < 9 || (head[i] > 13 && head[i] < 32 && head[i] !== 27) || head[i] === 127)) odd++;
+  return zeros[0] + zeros[1] <= Math.max(2, n / 20) && odd <= n / 100 ? "utf8" : null;
 }
 /**
  * Looks for tokens in a file that arrives in pieces of any size. add(piece) and end() answer true once something was found. A binary
@@ -67,12 +75,15 @@ export function textEncoding(head) {
  */
 function secretScanner(name) {
   const code = isSourceCode(name);
-  let enc; let waiting = []; let size = 0; let tail = ""; let hit = false;
+  let enc; let waiting = []; let size = 0; let tail = ""; let tailPlain = ""; let marked = false; let hit = false;
   const look = (part) => {
-    if (enc === undefined) enc = textEncoding(part);
+    if (enc === undefined) { enc = textEncoding(part); marked = (part[0] === 0xff && part[1] === 0xfe) || (part[0] === 0xfe && part[1] === 0xff); }
+    // v1.1.10: UTF-16 without a mark is a guess, so its bytes are read as plain text too, without the zeros
+    const plain = enc?.startsWith("utf16") && !marked ? tailPlain + part.toString("latin1").replaceAll("\0", "") : "";
     if (enc === "utf16be") part.subarray(0, part.length & ~1).swap16();
-    const text = tail + (enc ? part.toString(enc === "utf8" ? "utf8" : "utf16le") : part.toString("latin1").replaceAll("\0", ""));
-    hit ||= enc ? secretText(text, { code }) : PRIVATE_KEY.test(text);
+    const text = tail + (enc ? (enc === "utf8" ? part.toString("utf8").replaceAll("\0", "") : part.toString("utf16le")) : part.toString("latin1").replaceAll("\0", ""));
+    hit ||= enc ? secretText(text, { code }) || (plain !== "" && secretText(plain, { code })) : PRIVATE_KEY.test(text);
+    tailPlain = plain.slice(-OVERLAP);
     tail = text.slice(-OVERLAP);
   };
   const flush = (keep) => { // whole pairs of bytes only, so a UTF-16 sign is never cut in half

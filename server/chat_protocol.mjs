@@ -52,9 +52,44 @@ function cleanUserText(text) {
     .replace(/[‘’]/g, "'")
     .replace(/```[\s\S]*?(?:```|$)/g, " ")
     .replace(/`[^`\n]*`/g, " ")
-    .replace(/^\s*>.*$/gm, " ")
+    .replace(/^[^\S\n]*>.*$/gm, " ")
     .replace(/\bhttps?:\/\/\S+/gi, " ")
     .slice(0, 4000);
+}
+
+// ==== v1.1.10: a message ABOUT the app is no order to it ("the Proceed button is broken", "open it and set it to normal") ====
+/** Words in quotes are talked about. A mark stays where they stood, so the words around them never join. */
+const dropQuotes = (s) => s.replace(/(^|\s)(["“])(?!\s)[^"“”\n]*["”]/g, " \u0000 ").replace(/(^|\s)'(?!\s)[^'\n]*'(?=$|[\s.,;:!?)])/g, " \u0000 ");
+/** The steps of a bug report: a list up to the next blank line, or the one sentence that starts with "to reproduce". */
+const dropRepro = (s) => s
+  .replace(/\b(?:steps\s+to\s+repro(?:duce)?|repro(?:duction)?(?:\s+steps)?)\s*:[\s\S]*?(?=\n[^\S\n]*\n|$)/gi, " ")
+  .replace(/(^|[.!?\n])[^\S\n]*(?:steps\s+|how\s+)?to\s+repro(?:duce)?\b[^.!?\n]*/gi, "$1 ");
+/** The words are the name of something on a screen: "the Proceed button". "Go ahead label them" is still an order. */
+const UI_NAME = String.raw`["'”)]*\s*(?:(?:mode|protocol)\s+)?(?:button|btn|toggle|label|pill|icon|checkbox|tooltip|caption|screen|dialog|popup|hotkey|shortcut)s?\b(?!\s+(?:it|them|the|this|that|these|those|all|every)\b)`;
+const UI_NAME_RE = new RegExp(`^${UI_NAME}`, "i");
+const UI_MODE_RE = new RegExp(String.raw`\b(?:normal|${FT})${UI_NAME}`, "gi");
+/** ... or what the rest of the clause is about: "normal mode is broken", "keep going is what the label says". */
+const ABOUT_AFTER_RE = /^\s*(?:is|are|was|were|looks?|seems?|isn'?t|doesn'?t|does\s+not|does\s+nothing)\b(?:\s+(?:still|just|now|always|also|really|so|too|completely|totally))*(?:\s+(?:broken|wrong|missing|gone|stuck|slow|buggy|dead|disabled|hidden|cut\s+off|gr[ae]yed)\b|\s+(?:what|how)\s+(?:it|the|this|that)\b|\s+(?:work|do|respond|show|fire|react|start)\b|\s*$)/i;
+/** What stands right in front of the words when somebody describes: "it says ...", "crashes on ...", "I click ...", "the bees keep going". */
+const ABOUT_BEFORE_RES = [
+  /\b(?:says|reads|shows|displays|prints|called|named|label+ed|titled|(?:should|must|to|will|would|does|doesn'?t)\s+(?:say|read|show|display))\s+$/i,
+  /\b(?:it|they|he|she|label|button|log|page|screen|message)\s+said\s+$/i,
+  /(?<!\b(?:come|go|hold|carry|move|right|later|and\s+so)\s)\bon\s+$/i,
+  /\b(?:during|upon|of|at)\s+$/i,
+  /(?<!\b(?:have|has|got|get|give|giving|given|gave|is|are|here'?s|that'?s|there'?s)\s(?:you\s|me\s|it\s|them\s|queen\s)?)\b(?:the|an?|its)\s+$/i,
+  /\b(?:click|clicks|clicked|clicking|press|presses|pressed|pressing|tap|taps|tapped|tapping|hover|hovering|hovered)\s+(?:(?:on|over|the)\s+)*$/i,
+  /\bi\s+(?:(?:just|still|always|also|then|only)\s+)?$/i,
+  /(?:^|\b(?:and|but|that|because|where|so|does|did|since|then)\s+)(?:it|they|he|she)\s+(?:(?:just|still|always|also|only)\s+)?$/i,
+];
+/** "The bees keep going" describes, "let the bees keep going" is an order. */
+const SUBJECT_RE = /\b(?:bees?|workers?|agents?|animation|spinner|loader|app|page|screen|sound|music|video|timer|process|script|server|loop)\s+(?:(?:just|still|always|also|only)\s+)?$/i;
+const TOLD_RE = /\b(?:let|make(?:\s+sure)?|have|get|tell|ask|want|need|help)\s+(?:that\s+)?(?:(?:the|my|your|our|all|these|those|every|other|\d+|two|three)\s+)*[\w-]+\s+(?:(?:just|still|always|also|only)\s+)?$/i;
+const WHY_RE = /^\s*(?:(?:ok(?:ay)?|so|but|and|hey)\s+)*(?:why|how(?:\s+come)?|what|where)\s+(?:do|does|did|is|are|was|were|can|could)\s+(?:i|it|they|the|he|she|this|these|that|those|my)\b/i;
+/** Is the match in this clause only talked about? */
+function onlyMentioned(clause, m) {
+  const before = clause.slice(0, m.index); const after = clause.slice(m.index + m[0].length);
+  return UI_NAME_RE.test(after) || ABOUT_AFTER_RE.test(after) || WHY_RE.test(clause)
+    || ABOUT_BEFORE_RES.some((re) => re.test(before)) || (SUBJECT_RE.test(before) && !TOLD_RE.test(before));
 }
 
 /** Split into clauses, keeping each clause's ending punctuation so questions can be told apart. */
@@ -80,7 +115,7 @@ function triggerIn(clause) {
   }
   if (!best) return null;
   const before = clause.slice(0, best.index);
-  if (NEGATION_RE.test(before) || DEFERRAL_RE.test(clause)) return null;
+  if (NEGATION_RE.test(before) || DEFERRAL_RE.test(clause) || onlyMentioned(clause, best)) return null;
   return best;
 }
 
@@ -90,7 +125,7 @@ function triggerIn(clause) {
  * normal) or null (use the last running protocol, else Normal).
  */
 export function detectChatStartIntent(text) {
-  const clean = cleanUserText(text);
+  const clean = dropRepro(dropQuotes(cleanUserText(text)));
   if (!clean.trim()) return null;
   const wantsMode = (s) => {
     if (new RegExp(FT, "i").test(s)) return "full_tilt";
@@ -103,14 +138,14 @@ export function detectChatStartIntent(text) {
     const m = triggerIn(c);
     if (!m) continue;
     hit = hit || m[0];
-    protocol = protocol || wantsMode(c);
+    protocol = protocol || wantsMode(c.replace(UI_MODE_RE, " "));
   }
   if (!hit) return null;
   // "switch to full tilt. then run them" - a mode named in another un-negated, non-question clause still counts
   if (!protocol) {
     for (const c of clauses(clean)) {
       if (isQuestionClause(c) || NEGATION_RE.test(c) || DEFERRAL_RE.test(c)) continue;
-      protocol = wantsMode(c);
+      protocol = wantsMode(c.replace(UI_MODE_RE, " "));
       if (protocol) break;
     }
   }
@@ -180,21 +215,49 @@ function changeIn(s, { command = true } = {}) {
   return null;
 }
 
+// v1.1.10: "set it to normal" alone is an order to Royal-Swarm. After other words, "it" is the thing those words are about.
+/** "it" (or no object at all) in front of the mode. */
+const VAGUE_RE = new RegExp(String.raw`\b(?:(?:switch|swap|go|move|flip|put|set|change|turn|bring|get)\s+(?:it|this|that|them|those|these|things)|(?:move|flip|put|set|change|turn|bring|get))\s+(?:back\s+|over\s+)?(?:to|into|in|on|onto)\s+(?:the\s+)?${MODE_ANY}`, "i");
+const NO_THING_RE = /^\s*(?:(?:looks?|sounds?)\s+(?:good|great|fine|right)|thanks?(?:\s+you)?|thank\s+you|perfect|great|good(?:\s+(?:job|work|idea))?|nice|cool|awesome|no|wait|fine|done|got\s+it)?[\s.!,;]*$/i;
+/** Steps in some app: "open the panel and hit end now". "Open a PR" is work. */
+const UI_STEP_RE = /\b(?:open(?:s|ed|ing)?(?!\s+(?:an?\s+)?(?:new\s+)?(?:pr|pull|issue|chat)\b)|click(?:s|ed|ing)?|tap(?:s|ped|ping)?|hover(?:s|ed|ing)?|scroll(?:s|ed|ing)?|drag(?:s|ged|ging)?)\b/i;
+/** Another program is named: "in Chrome, switch to normal mode", "switch to normal mode in Excel". */
+const OTHER_APP = String.raw`(?:in|on|inside|for)\s+(?:the\s+|my\s+|your\s+)?(?:google\s+|microsoft\s+|ms\s+)?(?:chrome|firefox|edge|safari|brave|opera|excel|word|powerpoint|outlook|teams|notepad|photoshop|blender|unity|unreal|godot|vs\s?code|visual\s+studio|windows|obs|discord|spotify|steam|slack|zoom)\b`;
+const OTHER_APP_LEAD_RE = new RegExp(`^\\s*${LEAD}${OTHER_APP}[^,]{0,30}[,;]\\s*$`, "i");
+const OTHER_APP_TAIL_RE = new RegExp(`^\\s*(?:(?:mode|protocol)\\s+)?${OTHER_APP}`, "i");
+
+/**
+ * Is this order only a step in, or a wish about, something that is not Royal-Swarm? earlier = the user's words before it, head = the ones in
+ * the same clause. Many things can be normal, but only the hive has a Full Tilt: there "it" is something else only inside one clause.
+ */
+function aboutSomethingElse(part, hit, earlier, head, clauseBefore) {
+  const at = part.toLowerCase().indexOf(hit.phrase.toLowerCase());
+  if (OTHER_APP_LEAD_RE.test(clauseBefore) || (at >= 0 && OTHER_APP_TAIL_RE.test(part.slice(at + hit.phrase.length)))) return true;
+  const nothing = (s) => NO_THING_RE.test(s.replace(LEAD_STRIP_RE, ""));
+  if (VAGUE_RE.test(part) && !nothing(hit.protocol === "normal" ? earlier + head : head)) return true;
+  return UI_STEP_RE.test((earlier + head).split(/[.!?\n]/).pop());
+}
+
 /**
  * v1.2.34: does this user-typed text explicitly order a change to a NAMED protocol? Works from every protocol.
  * Returns { protocol, phrase } or null. Questions, negations, deferrals, quotes and plain mentions never match.
  */
 export function detectProtocolChange(text) {
-  const clean = cleanUserText(text).replace(/(^|\s)(["“])(?!\s)[^"“”\n]*["”]/g, " ");
+  const clean = dropRepro(dropQuotes(cleanUserText(text)));
+  let said = ""; let last = "";
   for (const c of clauses(clean)) {
+    const earlier = said; const clauseBefore = last;
+    said += `${c} `; last = c;
     if (isQuestionClause(c) || NEGATION_RE.test(c) || DEFERRAL_RE.test(c) || CHANGE_DEFERRAL_RE.test(c) || CHANGE_NEGATION_RE.test(c)) continue;
     const body = c.replace(LEAD_STRIP_RE, "");
-    const bare = /\?\s*$/.test(c) ? null : CHANGE_BARE_RE.exec(body);
+    const bare = /\?\s*$/.test(c) || OTHER_APP_LEAD_RE.test(clauseBefore) ? null : CHANGE_BARE_RE.exec(body);
     if (bare) return { protocol: modeOf(bare[1]), phrase: body.trim().slice(0, 60) };
     // "fix the header and switch to full tilt": an order after "and" / "then" counts too
+    let head = "";
     for (const part of c.split(/\s+(?=(?:and|then)\s+)/i)) {
       const hit = changeIn(part);
-      if (hit) return hit;
+      if (hit && !aboutSomethingElse(part, hit, earlier, head, clauseBefore)) return hit;
+      head += `${part} `;
     }
   }
   return null;

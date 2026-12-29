@@ -27,6 +27,7 @@ import { claudeCredentialCandidates, createClaudeLoginWatch, readMacKeychainCred
 import { createSignInState } from "./signin_state.mjs";
 import { codexCredentialCandidates } from "./codex_oauth_usage.mjs";
 import { listSlideFolder, resolveSlideFile, allowedSlideFolders, sameFolder, bgImageKey, savePanelImage, clearPanelImage, findPanelImage } from "./backgrounds.mjs";
+import { planWavesOf } from "./plan_text.mjs"; // v1.1.10: the one reader of planned.md
 import { buildRouterState, capabilityCommandPrompt, nextResetDelayMs, parseSlash, PROTOCOLS, slashCommandTable } from "./router.mjs";
 import * as realRunners from "./runners.mjs";
 import { Orchestrator } from "./orchestrator.mjs";
@@ -45,8 +46,9 @@ import { leaseGuard, pictureCheck } from "./gpu_lease.mjs"; // v2.11.0 (MED-02)
 import { planTextProblem } from "./plan_templates.mjs"; // v2.16.0: four-block plans
 import { signInSecretsOf, TOKEN_BLOB } from "./mcp_oauth.mjs"; // v2.11.0 (MED-04)
 import { KLING_KEY } from "./provider_kling.mjs"; // v2.17.0 (MED-11)
-import { createModelManager, readMachineLocal, writeMachineLocal, modelsDirStatus, validateModelsDirPath, switchModelsDir } from "./voice_models.mjs";
+import { createModelManager, openMachineLocal, modelsDirStatus, validateModelsDirPath, switchModelsDir } from "./voice_models.mjs";
 import { bothBrandEnv, brandEnv, dropBrandEnv, windowToken } from "./brand_names.mjs"; // v1.1.9 (DAT-19) old and new names of this product
+import { LOCK_WAIT_MS, acquireDataLock, namePortError } from "./data_lock.mjs"; // v1.1.10 (DAT-20) one server per data folder
 import { adoptLegacyDbName } from "./db_rename.mjs"; // v1.1.9 (DAT-18) hivemind.db -> RoyalSwarm.db
 import { importLegacyData } from "./legacy_import.mjs"; // v1.0.0 (DAT-13) one copy of the older app's data
 import { cleanUpLegacyData } from "./legacy_cleanup.mjs"; // v1.0.0 (DAT-14) then its old folder goes, once the copy is proven
@@ -72,7 +74,7 @@ import { PROOF_LIMITS } from "./methods.mjs";
 import { createFreshStart } from "./fresh_start.mjs"; // v2.12.0 (CTX-05)
 import { proofSeats } from "./studio.mjs";
 import { createStudioServices } from "./studio_services.mjs"; // v2.6.0 Hive Studio, Honey Climb, Ever-Buzz, Council
-import { createCheckpointService, snapshotTree, restoreFiles, changedFiles, diffTrees, uncommittedDiff, branchDiff, resolveBaseBranch, repoRoot, findCheckpoint, pushCheckpoint, patchCheckpoint, newCheckpointId, safeRelPath } from "./checkpoints.mjs";
+import { createCheckpointService, checkpointTree as snapshotTree, checkpointFacts, keptSentence, lfFilesOf, restoreFiles, changedFiles, diffTrees, uncommittedDiff, branchDiff, resolveBaseBranch, repoRoot, findCheckpoint, pushCheckpoint, patchCheckpoint, newCheckpointId, safeRelPath } from "./checkpoints.mjs";
 import * as gitOps from "./git_ops.mjs";
 import { extensionsSnapshot, writeClaudeMcpConfig, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, loadPluginCss, previewBridge, applyBridge, isPortableSkill, computeReach, BRIDGE_TARGETS, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE, loadRulesText, readGlobalRules, writeGlobalRules, buildRulesImport, globalRuleSources, GLOBAL_RULES_MAX, HMD_RULES_FILE, RULES_TEXT_CAP } from "./extensions.mjs";
 import { scanImportableChats, loadChat, importedKey, importChatIntoStore, autoImportChats, importRootLists, IMPORT_SOURCES, ALL_IMPORT_SOURCES } from "./chat_import.mjs";
@@ -85,9 +87,10 @@ import { createLocalImageService, LOCAL_IMAGE_BODY_MAX, LOCAL_IMAGE_ROUTE, LOCAL
 import { createToolCooldowns, isImageToolLimit } from "./tool_cooldowns.mjs"; // v2.8.4 (HST-12)
 import { createAgentBrowser, isScopedBrowserPath, BROWSER_TOKEN_HEADER } from "./agent_browser.mjs"; // v2.3 (BRW-03/04) one signed-in native Browser
 import { applyPermissionsPatch } from "./browser_approvals.mjs"; // v2.4.4 (BRW-04) revocable approval scopes
-import { createBrowserStore } from "./browser_store.mjs";
+import { createBrowserStore, deleteSelector, savePageFile } from "./browser_store.mjs";
 import { detectInstalledBrowsers, importFromBrowsers } from "./browser_import.mjs";
 import { createPasswordVault, isVaultUnreadable } from "./password_vault.mjs";
+import { isStoreUnavailable } from "./safe_json_store.mjs";
 import { createEncryptedBackup, inspectEncryptedBackup, stageEncryptedRestore, applyStagedRestore, publishSyncForDataDir, syncStatusForDataDir } from "./backup_sync.mjs"; // v2.0 Pass 1B
 import { createWorkTimerEngine, applyWorkTimersPatch, clearWorkTimers, workTimersView, hhmmOf } from "./work_timers.mjs";
 import { fixGrammar } from "./grammar.mjs";
@@ -358,38 +361,31 @@ export function parsePlannedWaves(text) {
 }
 
 /** v1.2.24: detailed planned.md parser including 0-based line numbers & checkbox items for the dockable Plan panel. */
-export function parsePlannedDetailed(text) {
-  const waves = [];
-  let cur = null;
-  const lines = String(text || "").split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const h = /^#{1,6}\s+(.*)$/.exec(line);
-    if (h) {
-      cur = { title: h[1].trim(), line: i, done: 0, total: 0, items: [] };
-      waves.push(cur);
-      continue;
-    }
-    const c = /^\s*[-*+]\s+\[([ xX])\]\s+(.*)$/.exec(line);
-    if (c && cur) {
-      const done = c[1] !== " ";
-      cur.total++;
-      if (done) cur.done++;
-      cur.items.push({ line: i, text: c[2].trim(), done });
-    }
-  }
-  return waves.filter((w) => w.total > 0);
-}
+export const parsePlannedDetailed = (text) => planWavesOf(text);
 
 // ==== Start-up — build every service once and connect them, then listen ====
 /**
  * Start the server. All dependencies are injectable for tests.
  * Returns { server, url, port, store, close() }.
+ * v1.1.10 (DAT-20): the data folder belongs to this server before anything in it is read, moved or opened, and until everything is closed
+ * again. A start that fails closes what it had opened (newest first), then lets go of the folder.
  */
-export async function startServer({
+export async function startServer({ dataDir = defaultDataDir(), lockWaitMs = LOCK_WAIT_MS, ...options } = {}) {
+  const dataLock = await acquireDataLock(dataDir, { waitMs: lockWaitMs });
+  const undoStart = [];
+  try { return await runServer({ ...options, dataDir, dataLock, undoStart }); } catch (e) {
+    for (const step of undoStart.reverse()) { try { await step(); } catch { /* the first error counts */ } }
+    dataLock.release();
+    throw namePortError(e);
+  }
+}
+
+/** The server itself. Only startServer() calls it, because it needs the lock of the data folder. */
+async function runServer({
+  dataLock, undoStart,
   port = Number(process.env.PORT ?? 4789),
   host = "127.0.0.1",
-  dataDir = defaultDataDir(),
+  dataDir,
   legacyDataDir = null, // v1.0.0 (DAT-13): only the program itself (below) names one, so no test or tool ever starts a copy
   swarmStatePath = defaultSwarmStatePath(),
   runners = realRunners,
@@ -449,6 +445,8 @@ export async function startServer({
   dropBrandEnv(process.env, "ACCESS_TOKEN");
   // v1.1.0 (SKY-03): the key that signs Royal-Sky steps, shared with the desktop shell only. Also kept in memory only.
   const skyKey = royalSkyOptions.signKey ?? brandEnv(process.env, "SKY_KEY") ?? null; dropBrandEnv(process.env, "SKY_KEY");
+  // v1.1.10 (DAT-20): the mark of this start. The shell reads it back from /api/health before it trusts the port or sends the access token.
+  const launchId = brandEnv(process.env, "LAUNCH_ID")?.trim() || null; dropBrandEnv(process.env, "LAUNCH_ID");
   const clients = new Set();
   const nativeHosts = new Set(); // v2.3: SSE clients that host the native signed-in Browser (the main desktop window)
   const sseFrame = (type, data) => `event: ${type}\ndata: ${JSON.stringify({ type, at: Date.now(), data })}\n\n`;
@@ -476,6 +474,7 @@ export async function startServer({
     broadcast(type, data);
     if (type === "worker") updateGate?.check();
   } });
+  undoStart.push(() => { chatImportStop = true; clearTimeout(chatImportTimer); store.close?.(); });
   // v2.5.0 (V2M-04): ONE shared per-CLI lock. Busy = working / queued / launching / starting bees PLUS every live run
   // (runners.listRuns(): presence means active), normalized separately. Updates / installs hold it; runs wait for it.
   const cliLock = createCliLock({ getWorkers: () => store.state.workers, getRuns: () => (runners.listRuns ? runners.listRuns() : []) });
@@ -686,6 +685,7 @@ export async function startServer({
 
   // ---- live system metrics (zero polling while OFF) ----
   const metrics = new MetricsService({ ...metricsOptions, onSample: (sample) => broadcast("metrics", { sample, enabled: true }) });
+  undoStart.push(() => metrics.close());
   if (store.state.settings.metricsEnabled) metrics.setEnabled(true);
 
   // ---- hardware spec awareness + anti-lockup guards ----
@@ -983,11 +983,12 @@ export async function startServer({
     return { openai, gemini: Boolean(envKey("GEMINI_API_KEY", "GOOGLE_API_KEY")) };
   };
   // v2.8.4 (WRK-25): the one generator on this PC. The folder is machine-local (never in a backup), like the voice models folder.
-  let machineLocal = readMachineLocal(dataDir);
+  const machineLocal = openMachineLocal(dataDir);
+  const machineDir = (name) => { const v = machineLocal.get()[name]; return typeof v === "string" && v ? v : null; };
   let endingNow = 0; // END NOW runs that still tear things down: no picture is admitted, whatever the protocol says meanwhile
   const localImage = createLocalImageService({
     dataDir,
-    getSavedDir: () => (typeof machineLocal.localImageGenDir === "string" && machineLocal.localImageGenDir ? machineLocal.localImageGenDir : null),
+    getSavedDir: () => machineDir("localImageGenDir"),
     getProjectPaths: () => (store.state.projects || []).map((x) => x?.path),
     getBlockedRoots: () => (store.state.projects || []).flatMap((x) => [x?.path, ...(Array.isArray(x?.extraFolders) ? x.extraFolders : [])]),
     getSettings: () => store.state.settings.localImage, getProtocol: () => (endingNow ? "end_now" : store.getProtocol()), isHeld: () => Boolean(orchestrator.updateHold),
@@ -1070,7 +1071,7 @@ export async function startServer({
   const media = createMediaStudio({
     store, dataDir, homeDir, keystore, orchestrator: () => orchestrator, listRuns: () => (runners.listRuns ? runners.listRuns() : []), checkHardware: (o) => hardware.check(store.getSafety(), o),
     getProtocol: () => (endingNow > 0 ? "end_now" : store.getProtocol()), emit: (type, data) => broadcast(type, data), refreshSecrets, voice: () => voice, localImage: () => localImage, clientVersion: PKG.version, sessionToken: token || "",
-    getMachine: () => machineLocal, setMachine: (patch) => { machineLocal = writeMachineLocal(dataDir, patch); }, openFolder: (dir) => launchOpen(openCommand("explorer", dir, { isDir: true })), ...mediaOptions,
+    getMachine: () => machineLocal.get(), setMachine: (patch) => { machineLocal.set(patch); }, openFolder: (dir) => launchOpen(openCommand("explorer", dir, { isDir: true })), ...mediaOptions,
   });
   let sky = null; // v1.1.0 Royal-Sky, created below (it opens links and speaks)
   const jobRegistry = { ...hive.registry, stopAll: (reason) => { const own = media.stopAll(reason); sky?.emergencyStop(reason === "shutdown" ? "shutdown" : "end_now"); return Promise.all([hive.stopAll(reason), own]).then(([r]) => r); }, activeCount: () => hive.activeCount() + media.activeCount() };
@@ -1391,7 +1392,7 @@ export async function startServer({
   // v2.4.3 (SET-06): a machine-local custom folder (<dataDir>/machine_local.json, never exported / restored) may point
   // elsewhere; ONE dynamic resolver feeds the model manager and the Sherpa worker's runtime thunk.
   const voiceModelsDir = voiceModelOptions.modelsDir || path.join(dataDir, "models");
-  const customModelsDir = () => (typeof machineLocal.modelsDir === "string" && machineLocal.modelsDir ? machineLocal.modelsDir : null);
+  const customModelsDir = () => machineDir("modelsDir");
   const resolveModelsDir = () => customModelsDir() || voiceModelsDir;
   const modelsFolderStatus = () => modelsDirStatus({ customDir: customModelsDir(), defaultDir: voiceModelsDir });
   const sherpa = sherpaHost || createSherpaHost({ runtimeDir: () => path.join(resolveModelsDir(), "runtime") });
@@ -1423,12 +1424,13 @@ export async function startServer({
     try {
       const reset = body?.reset === true || body?.path === null;
       const target = reset ? voiceModelsDir : validateModelsDirPath(body?.path, { dataDir, installDir: ROOT, winDir: process.env.WINDIR || process.env.SystemRoot || null });
+      machineLocal.ready(); // before anything is copied
       const from = modelsFolderStatus();
       await sherpa.stop();
       if (voiceModels.busy() || voice.sherpaBusy()) throw mdErr("Wait for the running voice model download or offline voice call to finish, then try again");
       const migrate = body?.migrate !== false && (from.state === "ok" || from.state === "default");
       const r = await switchModelsDir({ fromDir: from.dir, toDir: target, migrate, commit: async () => {
-        machineLocal = writeMachineLocal(dataDir, { modelsDir: reset ? null : target });
+        machineLocal.set({ modelsDir: reset ? null : target });
       } });
       broadcast("voiceModels", { models: voiceModels.status() });
       return { ...r, ...voice.modelStatus() };
@@ -1675,25 +1677,26 @@ export async function startServer({
     if (undoInFlight.has(threadId)) throw httpErr("an Undo is already running for this thread", 409);
     undoInFlight.add(threadId);
     try {
-      const safety = await snapshotTree(root);
+      const beganAt = Date.now(); const safety = await snapshotTree(root);
       if (!safety.ok) throw httpErr(`could not snapshot the current state: ${safety.error}`, 500);
       if (!allowBusy && orchestrator.isThreadBusy(threadId))
         throw httpErr("Queen Bee is still working on this thread — wait for the turn to finish before undoing", 409);
       const retryPaths = cp.partialRevertAt && Array.isArray(cp.failedFiles) && cp.failedFiles.length
         ? cp.failedFiles.map((f) => (typeof f === "string" ? f : f?.path)).filter(Boolean)
         : null;
-      const out = await restoreFiles(root, cp.beforeTree, cp.afterTree, retryPaths?.length ? { onlyPaths: retryPaths } : {});
+      const lf = await lfFilesOf(root, (await changedFiles(root, cp.beforeTree, cp.afterTree)).map((f) => f.path).filter(safeRelPath)); // for "Undo again"
+      const out = await restoreFiles(root, cp.beforeTree, cp.afterTree, { onlyPaths: retryPaths?.length ? retryPaths : null, lfPaths: Array.isArray(cp.lfPaths) ? cp.lfPaths : null, beganAt: cp.beganAt ?? null, nested: [...(cp.omitted || []), ...(safety.omitted || [])] });
       const after = await snapshotTree(root);
       let undo = null;
       if (after.ok && after.tree !== safety.tree) {
         const files = await changedFiles(root, safety.tree, after.tree);
-        undo = { checkpointId: newCheckpointId(), kind: "undo", undoOf: cp.checkpointId, turnIndex: cp.turnIndex ?? null, msgId: null, projectId: cp.projectId || null, root, beforeTree: safety.tree, afterTree: after.tree, at: Date.now(), filesChanged: files.length, files: files.slice(0, 200) };
+        undo = { checkpointId: newCheckpointId(), kind: "undo", undoOf: cp.checkpointId, turnIndex: cp.turnIndex ?? null, msgId: null, projectId: cp.projectId || null, root, beforeTree: safety.tree, afterTree: after.tree, at: Date.now(), filesChanged: files.length, files: files.slice(0, 200), ...checkpointFacts({ beganAt, lf, files, omitted: [...(safety.omitted || []), ...(after.omitted || [])] }) };
         pushCheckpoint(store, threadId, undo);
         const undoNames = [...(out.restored || []), ...(out.removed || [])].map((x) => (typeof x === "string" ? x : x?.path)).filter(Boolean);
         const undoList = undoNames.length ? ` [${undoNames.slice(0, 8).join(", ")}${undoNames.length > 8 ? ` (+${undoNames.length - 8} more)` : ""}]` : "";
-        const msg = store.addMessage(threadId, { role: "system", text: `↩ Undid this turn's file changes: ${out.restored.length} restored, ${out.removed.length} removed${undoList}${out.skipped?.length ? `, ${out.skipped.length} skipped (folder links outside the project)` : ""}${out.failed?.length ? `, ${out.failed.length} could not be restored (in use or locked?)` : ""}. (Undo again to bring them back.)`, meta: { checkpoint: { id: undo.checkpointId, filesChanged: undo.filesChanged, undo: true } } });
+        const msg = store.addMessage(threadId, { role: "system", text: `↩ Undid this turn's file changes: ${out.restored.length} restored, ${out.removed.length} removed${undoList}${out.skipped?.length ? `, ${out.skipped.length} skipped (folder links outside the project)` : ""}${out.failed?.length ? `, ${out.failed.length} could not be restored (in use or locked?)` : ""}.${keptSentence(out.kept)} (Undo again to bring them back.)`, meta: { checkpoint: { id: undo.checkpointId, filesChanged: undo.filesChanged, undo: true } } });
         patchCheckpoint(store, threadId, undo.checkpointId, { msgId: msg.id });
-      }
+      } else if (out.kept.length) store.addMessage(threadId, { role: "system", text: `Nothing had to be changed for this Undo.${keptSentence(out.kept)}` });
       if (out.partial) {
         // v2.2.1: partial undo leaves failed files retryable instead of marking the checkpoint fully reverted.
         patchCheckpoint(store, threadId, cp.checkpointId, { partialRevertAt: Date.now(), failedFiles: out.failed || [], undoCheckpointId: undo?.checkpointId || null });
@@ -2060,8 +2063,9 @@ export async function startServer({
       }
 
       if (m === "GET" && p === "/api/health") {
-        // Always reachable (splash / shell readiness probe); reveals nothing beyond liveness.
-        return send(res, 200, { ok: true, name: PKG.name, version: PKG.version, pid: process.pid, uptimeSec: Math.round(process.uptime()), protocol: store.getProtocol(), storage: store.syncOn ? "antigravity-sync" : "standalone", auth: Boolean(token) });
+        // Always reachable (splash / shell readiness probe); reveals nothing beyond liveness. launch: the mark the shell gave this very
+        // start, so it never takes another server on the same port for its own (v1.1.10). It opens nothing, and the probe sends no token.
+        return send(res, 200, { ok: true, name: PKG.name, version: PKG.version, ...(launchId ? { launch: launchId } : {}), pid: process.pid, uptimeSec: Math.round(process.uptime()), protocol: store.getProtocol(), storage: store.syncOn ? "antigravity-sync" : "standalone", auth: Boolean(token) });
       }
       // Per-launch access token: every other /api/* call needs X-RoyalSwarm-Token (or ?token= for EventSource / <img>).
       // v1.2.7: GET /api/file/viz also takes a per-file token (HMAC of the access token + path) so the sandboxed iframe
@@ -2181,7 +2185,7 @@ export async function startServer({
         const dir = body?.path === null || body?.path === "" ? null : body?.path;
         const v = dir === null ? { ok: true, dir: null } : localImage.validate(dir);
         if (!v.ok) return send(res, 400, { error: `This folder cannot be used: ${v.error}` });
-        machineLocal = writeMachineLocal(dataDir, { localImageGenDir: v.dir });
+        machineLocal.set({ localImageGenDir: v.dir });
         return send(res, 200, localImage.refresh());
       }
       if (m === "GET" && p === "/api/tool-cooldowns") return send(res, 200, toolCooldowns.snapshot());
@@ -2700,6 +2704,12 @@ export async function startServer({
       if (m !== "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)(?:\/|$)/)) && store.getThread(mm[1])?.kind === "dept")
         return send(res, 409, { error: "This is a department's own thread. Talk to Queen Bee instead." });
       // ==== Routes: chats, schedules, messages and the queue ====
+      /** v1.1.10: why this chat cannot lose its project right now, or null. Messages held by Stop are no running work. */
+      const chatWork = (tid) => {
+        const bee = (store.state?.workers || []).some((w) => w?.threadId === tid && ["working", "queued", "starting"].includes(w.status));
+        if (bee || orchestrator.isThreadBusy(tid) || (orchestrator.hasQueued(tid) && !orchestrator.isQueueHeld(tid))) return "Stop the running work of this chat first.";
+        return hive.busyReason({ threadId: tid });
+      };
       // ---- v1.2.2 thread / project context-menu actions
       // v1.2.6: PATCH /api/threads/:id (same validated fields as /update, plus directModel checked against the live catalog)
       if ((m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/update$/))) || (m === "PATCH" && (mm = p.match(/^\/api\/threads\/([\w-]+)$/)))) {
@@ -2714,6 +2724,10 @@ export async function startServer({
           }
           body.directModel = canonicalDirectModel(body.directModel, catalog);
         }
+        if (body && typeof body === "object" && "projectId" in body && body.projectId !== (store.getThread(mm[1])?.projectId ?? null)) {
+          const busy = chatWork(mm[1]); // v1.1.10: its bees and its Studio job stay in the folder they started in. A new name or a pin is always fine
+          if (busy) return send(res, 409, { error: `${busy} Then move it to another project.` });
+        }
         return send(res, 200, store.patchThread(mm[1], body));
       }
       if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/fork$/))) {
@@ -2723,6 +2737,8 @@ export async function startServer({
       // v1.2.18: 1-click folder-to-project (native thread -> moved; imported CLI thread -> copied as a native thread)
       if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/assign-project$/))) {
         const body = await readBody(req, 16 * 1024);
+        const busy = store.getThread(mm[1])?.importedFrom ? null : chatWork(mm[1]); // v1.1.10 (an imported chat is copied, it does not move)
+        if (busy) return send(res, 409, { error: `${busy} Then move it to another project.` });
         return send(res, 200, store.assignThreadToProject(mm[1], { path: body?.path }));
       }
       if (m === "DELETE" && (mm = p.match(/^\/api\/threads\/([\w-]+)$/))) {
@@ -2733,6 +2749,8 @@ export async function startServer({
         const studioBusy = hive.busyReason({ threadId: tid });
         if (studioBusy) return send(res, 409, { error: studioBusy });
         const deleted = store.deleteThread(tid);
+        orchestrator.forgetChat(tid); // v1.1.10: its waiting messages, and the runs of saved workflows that lived in it, end with it
+        await v2.settleRuns().catch(() => {});
         // v2.5.2: remove the empty per-thread standalone working folder if unused (non-recursive: never deletes files a chat wrote).
         if (dataDir && /^[\w-]+$/.test(tid)) {
           try { fs.rmdirSync(path.join(dataDir, "standalone-cwd", tid)); } catch { /* absent or non-empty */ }
@@ -2753,6 +2771,8 @@ export async function startServer({
       if (m === "DELETE" && (mm = p.match(/^\/api\/projects\/([\w-]+)$/))) {
         const studioBusy = hive.busyReason({ projectId: mm[1] });
         if (studioBusy) return send(res, 409, { error: studioBusy });
+        const working = (store.state?.threads || []).find((t) => t?.projectId === mm[1] && chatWork(t.id)); // v1.1.10
+        if (working) return send(res, 409, { error: `Work is still running in the chat "${String(working.title || "Chat").slice(0, 80)}" of this project. Stop it before you remove the project.` });
         return send(res, 200, store.removeProject(mm[1]));
       }
       // ---- v1.2.2 Context Window Meter & Auto-Compact
@@ -3524,11 +3544,7 @@ export async function startServer({
             return send(res, 200, { item });
           }
           if (m === "DELETE") {
-            const body = await readBody(req, 16 * 1024).catch(() => ({}));
-            const id = url.searchParams.get("id") || body?.id || null;
-            const sinceRaw = url.searchParams.get("sinceMs") ?? body?.sinceMs;
-            const sinceMs = sinceRaw !== null && sinceRaw !== undefined && sinceRaw !== "" ? Number(sinceRaw) : null;
-            return send(res, 200, browserStore.deleteHistory({ id, sinceMs, all: Boolean(body?.all) || (!id && sinceMs === null) }));
+            return send(res, 200, browserStore.deleteHistory(deleteSelector(url.searchParams, await readBody(req, 16 * 1024))));
           }
           return send(res, 405, { error: "method not allowed" });
         }
@@ -3562,11 +3578,7 @@ export async function startServer({
             return send(res, 200, { item: browserStore.recordDownload(body, { isPrivate: false }) });
           }
           if (m === "DELETE") {
-            const body = await readBody(req, 16 * 1024).catch(() => ({}));
-            const id = url.searchParams.get("id") || body?.id || null;
-            const sinceRaw = url.searchParams.get("sinceMs") ?? body?.sinceMs;
-            const sinceMs = sinceRaw !== null && sinceRaw !== undefined && sinceRaw !== "" ? Number(sinceRaw) : null;
-            return send(res, 200, browserStore.deleteDownloads({ id, sinceMs, all: Boolean(body?.all) || (!id && sinceMs === null) }));
+            return send(res, 200, browserStore.deleteDownloads(deleteSelector(url.searchParams, await readBody(req, 16 * 1024))));
           }
           return send(res, 405, { error: "method not allowed" });
         }
@@ -3598,15 +3610,13 @@ export async function startServer({
           const body = await readBody(req, 16 * 1024 * 1024);
           const mhtml = typeof body?.mhtml === "string" ? body.mhtml : "";
           if (!mhtml) return send(res, 400, { error: "mhtml snapshot is empty" });
-          const rawName = String(body?.name || "page").replace(/[^\w .-]/g, "_").trim().slice(0, 80) || "page";
-          const fileName = rawName.toLowerCase().endsWith(".mhtml") ? rawName : `${rawName}.mhtml`;
           const cfgDir = browserStore.getSettings().settings.downloadsDir;
           const outDir = cfgDir && fs.existsSync(cfgDir) && fs.statSync(cfgDir).isDirectory() ? cfgDir : path.join(dataDir, "saved-pages");
           fs.mkdirSync(outDir, { recursive: true });
-          const dest = path.join(outDir, fileName);
-          fs.writeFileSync(dest, mhtml, "utf8");
+          const { name: fileName, path: dest } = savePageFile(outDir, body?.name, mhtml);
           if (body?.private !== true) {
-            browserStore.recordDownload({ name: fileName, url: body?.url || "", path: dest, state: "done", receivedBytes: Buffer.byteLength(mhtml), totalBytes: Buffer.byteLength(mhtml) }, { isPrivate: false });
+            try { browserStore.recordDownload({ name: fileName, url: body?.url || "", path: dest, state: "done", receivedBytes: Buffer.byteLength(mhtml), totalBytes: Buffer.byteLength(mhtml) }, { isPrivate: false }); }
+            catch { /* the page is saved; the list is written with the next save */ }
           }
           return send(res, 200, { ok: true, name: fileName, path: dest });
         }
@@ -3747,9 +3757,11 @@ export async function startServer({
           res.end(m === "HEAD" ? undefined : out);
         });
       }
+      // BUG-05 (v1.1.10): the start page asks whether the user added a clip of their own. "No" is a normal answer, not an error in the console.
+      if (m === "HEAD" && /^\/assets\/bee_buzz\.(?:ogg|mp3|wav)$/.test(rel) && !fs.existsSync(full)) { res.writeHead(204, { "cache-control": "no-cache" }); return res.end(); }
       return await sendFileStream(req, res, full, { headers: { "content-type": MIME[path.extname(full).toLowerCase()] || "application/octet-stream", "cache-control": "no-cache", "x-content-type-options": "nosniff" } });
     } catch (e) {
-      send(res, e.status || 400, { error: String(e?.message || e), ...(isVaultUnreadable(e) ? { code: e.code } : {}) });
+      send(res, e.status || 400, { error: String(e?.message || e), ...(isVaultUnreadable(e) || isStoreUnavailable(e) ? { code: e.code } : {}) });
     }
   });
 
@@ -3759,36 +3771,13 @@ export async function startServer({
   }, 15_000);
   heartbeat.unref();
 
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, host, () => {
-      server.off("error", reject);
-      resolve();
-    });
-  });
-  boundPort = server.address().port;
-  liveSync?.start();
-  // v1.0.0 (DAT-14): in the background, and only after the store opened the copied data and this server answers
-  const legacyCleanup = cleanUpLegacyData({ dataDir, legacyDir: legacyDataDir, log: (line) => console.log(line) });
-  // v2.1.4: work interrupted by an update restart resumes once (the payload is cleared before anything is dispatched)
-  setImmediate(() => {
-    if (closed) return;
-    try {
-      const r = updateGate.resumeOnBoot({ stagedRestore });
-      if (r) broadcast("update_resumed", r);
-    } catch (e) { broadcast("error", { error: `update auto-resume failed: ${String(e?.message || e)}` }); }
-  });
-  workTimers?.start(); // v1.2.29: a timer that came due while RSDS was closed / the PC slept fires right now
-  if (storageHygiene !== false) hygiene.startSchedule(storageHygiene || {}); // v2.4.3: one .unref()'d weekly timer
-  // v1.3.0: arm quota-reset auto-resume timer on startup if persisted quota-paused work exists.
-  if (orchestrator.quotaPaused.size > 0 && ["full_tilt", "normal"].includes(store.getProtocol())) {
-    scheduleResetWake();
-  }
-  const url = `http://${host}:${boundPort}`;
-
+  // v1.1.10 (DAT-20): the folder is free for the next server only when nothing here can write to it any more
   const close = async () => {
     if (closed) return;
     closed = true;
+    try { await closeAll(); } finally { dataLock.release(); }
+  };
+  const closeAll = async () => {
     try {
       await localImage.close();
       toolCooldowns.close();
@@ -3845,6 +3834,34 @@ export async function startServer({
     server.closeAllConnections?.();
     await closeP;
   };
+  undoStart.push(close); // a taken port: everything above is running already
+
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  boundPort = server.address().port;
+  liveSync?.start();
+  // v1.0.0 (DAT-14): in the background, and only after the store opened the copied data and this server answers
+  const legacyCleanup = cleanUpLegacyData({ dataDir, legacyDir: legacyDataDir, log: (line) => console.log(line) });
+  // v2.1.4: work interrupted by an update restart resumes once (the payload is cleared before anything is dispatched)
+  setImmediate(() => {
+    if (closed) return;
+    try {
+      const r = updateGate.resumeOnBoot({ stagedRestore });
+      if (r) broadcast("update_resumed", r);
+    } catch (e) { broadcast("error", { error: `update auto-resume failed: ${String(e?.message || e)}` }); }
+  });
+  workTimers?.start(); // v1.2.29: a timer that came due while RSDS was closed / the PC slept fires right now
+  if (storageHygiene !== false) hygiene.startSchedule(storageHygiene || {}); // v2.4.3: one .unref()'d weekly timer
+  // v1.3.0: arm quota-reset auto-resume timer on startup if persisted quota-paused work exists.
+  if (orchestrator.quotaPaused.size > 0 && ["full_tilt", "normal"].includes(store.getProtocol())) {
+    scheduleResetWake();
+  }
+  const url = `http://${host}:${boundPort}`;
 
   return { server, url, localImage, toolCooldowns, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, stagedRestore, legacyCleanup, hygiene, installerPreset, chatImportDone, hive, jobRegistry, orchestrator, appActions, worktrees, checkpoints, updates, updateInstaller, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, voiceModels, sherpa, secretsReady, endNow, getDiscovery, broadcast, syncTick, scheduleResetWake, liveSync, agentBrowser, browserStore, close };
 }

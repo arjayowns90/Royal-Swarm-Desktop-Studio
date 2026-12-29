@@ -66,6 +66,8 @@ const TEXT_SET_RE = /\.(?:text|bbcode_text|textContent|innerText)\s*\+?=(?![=>])
 const SCENE_TEXT_RE = /^\s*(?:[\w/]+\/)?(?:text|bbcode_text)\s*=(?!=)/g;
 /** So many lines of one call are read. */
 const MAX_CALL_LINES = 60;
+/** v1.1.10: so many characters of one file are read in search of shown text. Past that the file is named as not completely checked (LIMIT_KEY). */
+const MAX_SHOWN_SCAN = 16 * 1024 * 1024;
 /** Words that mark a stand-in. "sure" ones are never written by accident; the others can be ordinary code. drawn: an ordinary noun, so it only counts where it is drawn as a label. */
 const PLACEHOLDER_WORDS = Object.freeze([
   { word: "TODO_ART", sure: true }, { word: "TEMP_ART", sure: true }, { word: "DUMMY_ART", sure: true }, { word: "PLACEHOLDER_ART", sure: true }, { word: "STAND_IN", sure: true },
@@ -120,8 +122,11 @@ export function findToken(text, token) {
 }
 const HASH_COMMENTS = new Set([".gd", ".gdshader", ".py", ".rb", ".sh", ".yaml", ".yml", ".toml", ".ps1"]);
 const DASH_COMMENTS = new Set([".lua", ".sql"]);
-/** A line that is only a comment cannot draw anything. ("#" starts a comment in some files and a selector in others.) */
-const commentOnly = (l, ext) => /^\s*(?:\/\/|\/\*|\*(?!\w)|<!--)/.test(l) || (HASH_COMMENTS.has(ext) && /^\s*#/.test(l)) || (DASH_COMMENTS.has(ext) && /^\s*--/.test(l));
+/**
+ * A line that is only a comment cannot draw anything. ("#" starts a comment in some files and a selector in others.) A line inside a block
+ * comment starts with "*". v1.1.10: "*(out) = …" and "**out = …" are code of C and C++.
+ */
+const commentOnly = (l, ext) => /^\s*(?:\/\/|\/\*|\*+(?![\w(*])|<!--)/.test(l) || (HASH_COMMENTS.has(ext) && /^\s*#/.test(l)) || (DASH_COMMENTS.has(ext) && /^\s*--/.test(l));
 
 // ------------------------------------------------------------------------------------------------ code without its comments
 
@@ -166,11 +171,26 @@ function codeLines(text, ext) {
   out.push(text.slice(last));
   return out.join("").split(/\r?\n/);
 }
-/** For every line: the part of it that is put on the screen, by a call up to its closing bracket or by an assignment. "" = none. */
-function shownText(code, ext) {
-  const shown = code.map(() => "");
+/** The one line or its parts, each character once: [[from, to]] -> " a b". */
+function joinParts(line, parts) {
+  let out = ""; let from = 0; let to = -1;
+  for (const [a, b] of parts.sort((x, y) => x[0] - y[0])) {
+    if (a > to) { if (to > from) out += ` ${line.slice(from, to)}`; from = a; to = b; } else if (b > to) to = b;
+  }
+  return to > from ? `${out} ${line.slice(from, to)}` : out;
+}
+/**
+ * For every line: the part of it that is put on the screen, by a call up to its closing bracket or by an assignment. "" = none.
+ * v1.1.10: a call or assignment inside a part that was already read is not read again, and an assignment ends at its comma. So a script in one
+ * long line costs its length, not its square. cut(): the limit was reached, so nobody may call this file clean.
+ */
+function shownText(code, ext, cut = null) {
+  const parts = code.map(() => null); let left = MAX_SHOWN_SCAN;
+  let done = { line: -1, col: 0, start: -1, whole: true }; // where the last part ended
   /** From a place on line i to the end of the brackets that are open there. depth 0 = an assignment: it ends with its line, unless brackets or "\" carry on. */
   const take = (i, from, depth) => {
+    if (left <= 0) return;
+    if ((i < done.line || (i === done.line && from <= done.col)) && (done.whole || done.start === i)) return;
     const isCall = depth > 0; // a call ends at its own bracket; a bracket inside an assigned text ends nothing
     for (let n = 0, at = from, quote = ""; n < MAX_CALL_LINES && i + n < code.length; n++, at = 0) {
       const l = code[i + n]; let j = at;
@@ -179,18 +199,21 @@ function shownText(code, ext) {
         if (quote) { if (c === "\\") j++; else if (c === quote) quote = ""; } else if (c === '"' || c === "'" || c === "`") quote = c;
         else if ("([{".includes(c)) depth++;
         else if (")]}".includes(c) && --depth <= 0) { if (depth < 0 || isCall) { j++; break; } }
-        else if (c === ";" && depth <= 0) break;
+        else if ((c === ";" || c === ",") && depth <= 0) break;
+        if (--left <= 0) { cut?.(); return; }
       }
       if (quote !== "`") quote = "";
-      shown[i + n] += ` ${l.slice(at, j)}`;
-      if (depth <= 0 && !(j >= l.length && /[=+\\]\s*$/.test(l))) return;
+      (parts[i + n] ||= []).push([at, Math.min(j, l.length)]);
+      const over = depth <= 0 && !(j >= l.length && /[=+\\]$/.test(l.slice(-200).trimEnd()));
+      done = { line: i + n, col: j, start: i, whole: over || i + n + 1 >= code.length };
+      if (over) return;
     }
   };
-  code.forEach((l, i) => {
-    for (const m of l.matchAll(TEXT_DRAW_RE)) take(i, m.index + m[0].length, 1);
-    for (const re of ext === ".tscn" || ext === ".tres" ? [TEXT_SET_RE, SCENE_TEXT_RE] : [TEXT_SET_RE]) for (const m of l.matchAll(re)) take(i, m.index + m[0].length, 0);
-  });
-  return shown.map((l) => l.replace(/[=!]=\s*(?:"[^"]*"|'[^']*')/g, "").replace(/(?<=[\w)\]])\[\s*(?:"[^"]*"|'[^']*')\s*\]/g, "")); // compared with, or looked up by: nobody reads that word
+  code.forEach((l, i) => { for (const m of l.matchAll(TEXT_DRAW_RE)) take(i, m.index + m[0].length, 1); });
+  done = { line: -1, col: 0, start: -1, whole: true };
+  const SETS = ext === ".tscn" || ext === ".tres" ? [TEXT_SET_RE, SCENE_TEXT_RE] : [TEXT_SET_RE];
+  code.forEach((l, i) => { for (const at of SETS.flatMap((re) => [...l.matchAll(re)].map((m) => m.index + m[0].length)).sort((a, b) => a - b)) take(i, at, 0); });
+  return code.map((l, i) => (parts[i] ? joinParts(l, parts[i]) : "")).map((l) => l.replace(/[=!]=\s*(?:"[^"]*"|'[^']*')/g, "").replace(/(?<=[\w)\]])\[\s*(?:"[^"]*"|'[^']*')\s*\]/g, "")); // compared with, or looked up by: nobody reads that word
 }
 
 // ------------------------------------------------------------------------------------------------ pictures
@@ -225,7 +248,7 @@ export function inspectImage(buffer) {
   const no = (problem, sure, detail, size = {}) => ({ problem, sure, detail, width: size.width ?? null, height: size.height ?? null });
   if (!buffer?.length) return no("unreadable", true, "the file is empty");
   let img = null;
-  try { img = decodePng(buffer); } catch { /* another format, or a PNG kind that is not decoded here */ }
+  try { img = decodePng(buffer, { expand: true }); } catch { /* another format, or a PNG kind that is not decoded here */ }
   if (img) {
     const flat = [0, 1, 2].every((c) => { let lo = 255; let hi = 0; for (let i = c; i < img.data.length; i += img.channels) { const a = img.channels === 4 ? img.data[i - c + 3] : 255; const v = (img.data[i] * a) / 255; if (v < lo) lo = v; if (v > hi) hi = v; } return hi - lo <= FLAT_SPREAD; })
       && meanAndDeviation(luminance(img)).deviation <= FLAT_SPREAD;
@@ -263,7 +286,7 @@ const RUN = {
   },
   placeholder_wording_scan(rel, d, io) {
     const text = io.text(rel); if (text === null) return [];
-    const words = [...PLACEHOLDER_WORDS, ...arr(d.literals).map((word) => ({ word, sure: true }))]; const out = []; const code = codeLines(text, extOf(rel)); const shown = shownText(code, extOf(rel));
+    const words = [...PLACEHOLDER_WORDS, ...arr(d.literals).map((word) => ({ word, sure: true }))]; const out = []; const code = codeLines(text, extOf(rel)); const shown = shownText(code, extOf(rel), io.cut);
     text.split(/\r?\n/).forEach((l, i) => {
       const drawn = commentOnly(code[i], extOf(rel)) ? "" : shown[i];
       const w = words.find((x) => findToken(x.drawn ? drawn : l, x.word) >= 0);
@@ -334,6 +357,7 @@ export function runDetectors({ contract, root, files, grants = [], ownFiles = []
   let blind = false; let large = 0; const failed = () => { blind = true; };
   const io = {
     text: (rel) => { const size = insideFile(root, rel)?.size || 0; if (size > MAX_CONSUMER_BYTES && (large += size) > MAX_LARGE_TEXT_TOTAL && isScript(rel)) { failed(); return null; } return readText(root, rel, { failed }); },
+    cut: failed, // MTH-10: a script that was only read in part counts as not seen
     bytes: (rel) => { const f = insideFile(root, rel); if (!f || f.size > MAX_IMAGE_BYTES) return null; try { return fs.readFileSync(f.abs); } catch { failed(); return null; } },
   };
   const hits = []; const waived = []; const inherited = []; const dropped = new Set(); const unread = new Set(); let unclear = 0; const list = [...new Set(arr(files).map(slash).filter(Boolean).flatMap((f) => filesIn(root, f, (dir) => { if (arr(contract?.rules).some((r) => r?.detector)) unread.add(dir); })))];
@@ -415,7 +439,7 @@ export function findConsumers(root, wanted, { skip = null } = {}) {
         if (r.toLowerCase() === w.file.toLowerCase() || (w.consumers.length && !matchesAny(r, w.consumers))) continue;
         if (!w.names.some((n) => findToken(low, n) >= 0)) continue;
         let code = null;
-        const real = text.split(/\r?\n/).some((l, i) => { const say = commentOnly(l, extOf(r)) ? (code ||= codeLines(text, extOf(r)))[i] : l; return !commentOnly(say, extOf(r)) && w.names.some((n) => findToken(say.toLowerCase(), n) >= 0); }); // code may follow a comment on the same line
+        const real = text.split(/\r?\n/).some((l, i) => { const say = commentOnly(l, extOf(r)) || /^\s*\*/.test(l) ? (code ||= codeLines(text, extOf(r)))[i] : l; return !commentOnly(say, extOf(r)) && w.names.some((n) => findToken(say.toLowerCase(), n) >= 0); }); // code may follow a comment on the same line
         if (real) { found.set(key, r); left.delete(key); }
       }
     }
@@ -447,7 +471,7 @@ export function auditObligations({ contract, root, delivered = {}, pillarId = nu
     if (gone.length) return { ...base, state: "missing", reason: `not on disk: ${gone.slice(0, 3).join(", ")}` };
     for (const f of files) if (RASTER.has(extOf(f))) {
       const r = inspectImageFile(root, f);
-      if (r.problem === "flat" || r.problem === "unreadable") return { ...base, state: "placeholder", reason: `${f}: ${r.detail}` };
+      if ((r.problem === "flat" && r.sure === true) || r.problem === "unreadable") return { ...base, state: "placeholder", reason: `${f}: ${r.detail}` };
     }
     return { ...base, state: "final", reason: null, consumers: arr(o.consumers) };
   });

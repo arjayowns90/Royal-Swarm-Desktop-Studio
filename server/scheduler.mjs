@@ -1,6 +1,7 @@
-import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { safeSlice } from "./context_meter.mjs";
+import { createSafeJson, isPlainObject, wrongShape } from "./safe_json_store.mjs";
 import { writeJsonAtomic } from "./state_store.mjs";
 import { parseSlash } from "./router.mjs";
 
@@ -159,13 +160,19 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
   };
   const file = path.join(dataDir, "scheduled_tasks.json");
   let tasks = [];
-  try { const raw = JSON.parse(fs.readFileSync(file, "utf8")); if (Array.isArray(raw)) tasks = raw.filter(t => t && typeof t.id === "string"); } catch { /* missing or unreadable: start empty */ }
+  // v1.1.10 (DAT-21): a file that is busy or damaged is never taken for "no tasks yet"
+  const disk = createSafeJson({
+    file, dataDir, what: "Your scheduled tasks", now: clock,
+    decode: (raw, lost) => (Array.isArray(raw) ? raw : wrongShape()).filter((t) => (isPlainObject(t) && typeof t.id === "string") || lost()),
+    adopt: (rows) => { tasks = rows || []; },
+    write: (rows) => writeJsonAtomic(file, rows),
+  });
   const runningIds = new Set();
   const staggeredIds = new Set(); // due, waiting for their stagger turn (never double-fired by the next tick)
   let timer;
   let generation = 0; // v1.2.26 audit R2: bumped by stop() so stagger-waiting runs of an older tick never fire
   function commit(id, next) {
-    writeJsonAtomic(file, next);
+    disk.save(next);
     tasks = next;
     emit("scheduled_update", { id });
   }
@@ -175,6 +182,7 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
     return task;
   }
   function editable(id) {
+    disk.ready();
     const t = get(id);
     if (runningIds.has(id)) throw Object.assign(new Error("Task is running"), { status: 409 });
     return t;
@@ -193,7 +201,7 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
       timeHHMM: sc.timeHHMM ?? null, dayOfWeek: sc.dayOfWeek == null ? null : Number(sc.dayOfWeek), cron: sc.cron ?? null };
     for (const k of ["title","prompt"]) {
       requireValue(typeof t[k] === "string" && t[k].trim(), "Enter a " + k);
-      t[k] = t[k].trim().slice(0, k === "title" ? 120 : 8000);
+      t[k] = safeSlice(t[k].trim(), 0, k === "title" ? 120 : 8000);
     }
     requireValue(["","/g","/o","/a","/f","/n","/q","/c","/l"].includes(t.target), "Invalid target");
     requireValue(["inherit","turbo","review","readonly"].includes(t.permissionMode), "Invalid permission mode");
@@ -216,10 +224,14 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
     runningIds.add(id);
     emit("scheduled_update", { id, running: true });
     const at = clock();
-    const entry = { at, status: "done" };
+    const isDue = Number.isFinite(t.nextRunAt) && t.nextRunAt <= at;
+    const early = t.enabled && t.schedule?.kind === "once" && Number.isFinite(t.nextRunAt) && !isDue; // v1.1.10: "Run now" before its time. The planned time still comes
+    const entry = { at, status: "done", ...(isDue && t.schedule?.kind === "cron" ? { dueAt: t.nextRunAt } : {}) };
     try {
       try {
-        const targetId = t.target ? parseSlash(t.target).provider : null;
+        // v1.1.10 (WRK-42): the exact text the run gets, read by the same parser, so a /x typed at the start of the prompt counts too
+        const text = (t.target ? t.target + " " : "") + t.prompt;
+        const targetId = t.workflowId ? null : parseSlash(text).provider;
         let thread = store.state.threads.find(x => x.scheduledTaskId === id && x.projectId === t.projectId);
         if (["end_now","wind_down"].includes(store.getProtocol())) {
           Object.assign(entry, { status: "skipped", reason: "protocol paused" });
@@ -232,7 +244,8 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
           const r = await runWorkflow(t.workflowId, { trigger: "schedule", taskId: id, projectId: t.projectId });
           if (r?.threadId) entry.threadId = r.threadId;
           if (r?.run?.id) entry.workflowRunId = r.run.id;
-          if (!r || r.ok === false) throw new Error(r?.error || "Workflow run failed");
+          if (r?.skipped) Object.assign(entry, { status: "skipped", reason: r.error || "the last run is still running" }); // v1.1.10: never two at once
+          else if (!r || r.ok === false) throw new Error(r?.error || "Workflow run failed");
         } else if (thread?.pendingApproval) {
           // v1.2.2: the previous run's plan still waits for review: never stack a duplicate user message on it.
           Object.assign(entry, { status: "skipped", reason: "pending approval unresolved", threadId: thread.id });
@@ -242,13 +255,12 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
             store.updateThread(thread.id, { scheduledTaskId: id });
           }
           store.setPermission(thread.id, t.permissionMode);
-          const text = (t.target ? t.target + " " : "") + t.prompt;
           entry.threadId = thread.id;
           store.addMessage(thread.id, { role: "user", text });
           // v1.2.26 audit R3: a hung turn used to keep this id in runningIds forever (never fired again, 409 on every
           // edit). The run now races a timeout: it is marked failed ("timed out"), the thread's turn is stopped and the
           // id released in the finally below.
-          const turn = Promise.resolve().then(() => orchestrator.handleMessage(thread.id, text, { scheduled: true }));
+          const turn = Promise.resolve().then(() => orchestrator.handleMessage(thread.id, text, { scheduled: true, ...(t.overrideSave === true ? { overrideSave: true } : {}) }));
           let timer = null;
           const timedOut = new Promise((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), runLimit); timer.unref?.(); });
           let result;
@@ -269,8 +281,8 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
       // the task re-fired on every 15 s tick forever. Same for a record missing history[] / runCount. Now an
       // invalid schedule disables the task (with the reason) and the record fields are defaulted.
       let nextRunAt = null, schedErr = null;
-      try { nextRunAt = t.enabled && t.schedule?.kind !== "once" ? computeNextRun(t.schedule, now) : null; } catch (e) { schedErr = String(e?.message || e); }
       const history = Array.isArray(t.history) ? t.history : [];
+      try { nextRunAt = early ? t.nextRunAt : t.enabled && t.schedule?.kind !== "once" ? nextOf({ ...t, history: [...history, entry] }, now) : null; } catch (e) { schedErr = String(e?.message || e); }
       const next = { ...t, enabled: nextRunAt !== null, nextRunAt, updatedAt: now, lastRunAt: at, lastStatus: entry.status,
         lastThreadId: entry.threadId ?? null, lastError: entry.status === "failed" ? entry.reason : (schedErr ? "Schedule disabled: " + schedErr : null),
         runCount: (Number.isFinite(t.runCount) ? t.runCount : 0) + Number(entry.status !== "skipped"), history: [...history, entry].slice(-20) };
@@ -285,23 +297,42 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
   const HOUR = 3600000;
   const horizonOf = (sc) => sc?.kind === "interval" ? Number(sc.everyMinutes) * 60000 + HOUR
     : sc?.kind === "daily" ? 25 * HOUR : sc?.kind === "weekly" ? 169 * HOUR : Infinity;
+  // v1.1.10: a cron line can be a year away, so its distance says nothing. It is looked at once after the clock went back: this run of the
+  // app saw a later time, or the task was saved at a time that has not come yet.
+  let seen = null;
+  const looked = new Map(); // task id -> the fire time that was found right after the clock went back
+  /** The next fire time, without the cron times that are done already: after the clock went back they come a second time. */
+  function nextOf(t, from) {
+    let n = computeNextRun(t.schedule, from);
+    if (t.schedule?.kind !== "cron") return n;
+    const done = new Set((Array.isArray(t.history) ? t.history : []).filter((h) => Number.isFinite(h?.dueAt) && h.status !== "skipped").map((h) => h.dueAt));
+    while (n !== null && done.has(n)) n = computeNextRun(t.schedule, n);
+    return n;
+  }
   function resync(now) {
     let changed = false;
+    if (seen !== null && now < seen - 1000) looked.clear();
+    const back = seen !== null && now < seen - 1000;
+    seen = now;
     const next = tasks.map((t) => {
       if (!t.enabled || runningIds.has(t.id) || staggeredIds.has(t.id)) return t;
       const bad = typeof t.nextRunAt !== "number" || !Number.isFinite(t.nextRunAt);
-      if (!bad && !(t.nextRunAt - now > horizonOf(t.schedule))) return t;
-      changed = true;
+      const again = !bad && t.schedule?.kind === "cron" && (back || t.updatedAt > now + 60_000) && looked.get(t.id) !== t.nextRunAt;
+      if (!bad && !again && !(t.nextRunAt - now > horizonOf(t.schedule))) return t;
       try {
-        const n = computeNextRun(t.schedule, now);
+        const n = nextOf(t, now);
+        if (again) looked.set(t.id, n);
+        if (again && n === t.nextRunAt) return t; // the same time: nothing to save
+        changed = true;
         return { ...t, nextRunAt: n, enabled: n !== null, updatedAt: now };
-      } catch (e) { return { ...t, nextRunAt: null, enabled: false, updatedAt: now, lastError: "Schedule disabled: " + String(e?.message || e) }; }
+      } catch (e) { changed = true; return { ...t, nextRunAt: null, enabled: false, updatedAt: now, lastError: "Schedule disabled: " + String(e?.message || e) }; }
     });
-    if (changed) commit(null, next);
+    if (changed) { disk.ready(); commit(null, next); }
   }
   async function tick() {
     const now = clock();
     const myGen = generation;
+    disk.fresh();
     resync(now);
     const due = tasks.filter(t => t.enabled && t.nextRunAt !== null && t.nextRunAt <= now && !runningIds.has(t.id) && !staggeredIds.has(t.id))
       .sort((a, b) => a.nextRunAt - b.nextRunAt);
@@ -326,7 +357,7 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
     });
     await Promise.all(runs);
   }
-  return { list: () => tasks.map(t => ({ ...t, running: runningIds.has(t.id) })), create: patch => save(patch), update: (id, patch) => save(patch, editable(id)),
+  return { list: () => { disk.fresh(); return tasks.map(t => ({ ...t, running: runningIds.has(t.id) })); }, create: patch => { disk.ready(); return save(patch); }, update: (id, patch) => save(patch, editable(id)),
     remove(id) { editable(id); commit(id, tasks.filter(t => t.id !== id)); }, run, tick,
     start() { timer ??= setInterval(() => tick().catch(e => emit("error", { error: e.message })), 15000).unref(); },
     stop() { clearInterval(timer); timer = null; generation++; } };

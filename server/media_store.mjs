@@ -11,6 +11,7 @@ import { Transform } from "node:stream";
 import { inTransaction } from "./db_store.mjs";
 import { backupFile } from "./data_layout.mjs"; // v2.12.1 (DAT-12)
 import { insideWithoutLinks, isUncPath } from "./local_open.mjs";
+import { mediaProblem } from "./media_shape.mjs"; // v1.1.10 (M1)
 import { normalizeBibleEntry, normalizeShot } from "./media_prompt.mjs";
 import { renameWithRetry, writeFileAtomic } from "./state_store.mjs";
 
@@ -289,9 +290,11 @@ export function createMediaStore({ store, dataDir, now = Date.now, statfs = (d) 
   }
   const stagingPath = (ext) => { fs.mkdirSync(own(staging), { recursive: true }); return path.join(staging, `${newId("tmp")}.${ext}`); };
   const readHead = async (file) => { const fh = await fs.promises.open(file, "r"); try { const b = Buffer.alloc(4096); const { bytesRead } = await fh.read(b, 0, b.length, 0); return b.subarray(0, bytesRead); } finally { await fh.close(); } };
+  /** v1.1.10 (M1): a file that was cut off or is damaged never becomes an asset, so the take that is there stays the take. */
+  const mustOpen = (file, type) => { const why = mediaProblem(file, type.mime); if (why) throw err(415, `this ${type.kind} cannot be opened: ${why}`, { code: "unreadable" }); };
   /** Move a finished staging file into the library and add its row. The file is in place before the row points to it. */
   function adopt(tmp, { projectId, group, type, name, origin, sha256, bytes, extra = {} }) {
-    const pid = project(projectId); const id = newId("mas"); const file = `${id}.${type.ext}`; const dir = own(kindDir(pid, group));
+    const pid = project(projectId); mustOpen(tmp, type); const id = newId("mas"); const file = `${id}.${type.ext}`; const dir = own(kindDir(pid, group));
     fs.mkdirSync(dir, { recursive: true }); const dest = own(path.join(dir, file));
     renameWithRetry(tmp, dest);
     const at = now(); const a = { ...extra, id, projectId: pid, parentId: null, kind: group, sort: 0, rev: 1, createdAt: at, updatedAt: at, type: type.kind, mime: type.mime, file, name: clean(name, 160) || file, bytes, sha256, origin: clean(origin, 60) };
@@ -336,6 +339,7 @@ export function createMediaStore({ store, dataDir, now = Date.now, statfs = (d) 
       const type = sniffMedia(await readHead(real));
       if (!type) throw err(415, "this file type is not supported (use PNG, JPEG, WebP, MP4, MOV, WebM, MKV, WAV, MP3, M4A, OGG or FLAC)");
       if (st.size > IMPORT_MAX_BYTES[type.kind]) throw err(413, `this ${type.kind} is larger than ${Math.round(IMPORT_MAX_BYTES[type.kind] / MB)} MB`);
+      mustOpen(real, type); // before a long copy; adopt() looks at the copy again
       await needRoom(st.size);
       return intake(fs.createReadStream(real), { projectId, group, name: path.basename(p), origin: "imported file", kinds: [type.kind], signal });
     },

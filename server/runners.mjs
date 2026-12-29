@@ -1310,7 +1310,7 @@ export function createStreamParser(kind, { activity = null } = {}) {
     if (ev.event === "error") {
       isError = true;
       const e = ev.error;
-      out.push({ type: "error", text: (typeof e === "string" ? e : e?.message) || ev.message || "error" });
+      out.push({ type: "error", text: str(e) || str(e?.message) || str(ev.message) || "error" });
     }
   };
   // Final report: the CLI's own result text; for agy, when it is missing or blank, fall back to the streamed
@@ -1320,6 +1320,7 @@ export function createStreamParser(kind, { activity = null } = {}) {
       return [...agySegs.values()].map((s) => s.trim()).filter(Boolean).join("\n\n");
     return result != null ? result : texts.join(kind === "agy" || kind === "grok" ? "" : "\n\n");
   };
+  const str = (v) => (typeof v === "string" ? v : "");
   const push = (line) => {
     signal = null;
     const s = String(line).trim();
@@ -1333,9 +1334,15 @@ export function createStreamParser(kind, { activity = null } = {}) {
       return [{ type: "raw", text: s }];
     }
     if (!ev || typeof ev !== "object" || Array.isArray(ev)) return [];
-    signal = polls.classify(ev); // on the raw event: agyTools below drops repeated updates of one step
-    activity?.observe(ev); // v2.12.2 (WRK-24): what the bee really did, from the same raw event
+    // v1.1.10: valid JSON in a shape nobody expects costs that one event, never the run: this is called from the child's output
+    try { signal = polls.classify(ev); } catch { signal = null; } // on the raw event: agyTools below drops repeated updates of one step
+    try { activity?.observe(ev); } catch { /* it only counts work */ } // v2.12.2 (WRK-24): what the bee really did, from the same raw event
     const out = [];
+    try { read(ev, out); } catch { /* what it held before the odd part is kept */ }
+    steps.push(...out.filter((x) => x.type !== "usage"));
+    return out;
+  };
+  const read = (ev, out) => {
     const sid = ev.session_id || ev.conversation_id || ev.thread_id || ev.sessionId;
     if (sid && !sessionId) {
       sessionId = sid;
@@ -1373,34 +1380,35 @@ export function createStreamParser(kind, { activity = null } = {}) {
     const content = ev.message?.content;
     if (ev.type === "assistant" && Array.isArray(content)) {
       for (const b of content) {
-        if (b.type === "text" && b.text) {
+        if (!b || typeof b !== "object") continue;
+        if (b.type === "text" && str(b.text)) {
           texts.push(b.text);
           out.push({ type: "text", text: b.text });
         } else if (b.type === "thinking" && typeof b.thinking === "string" && b.thinking.trim())
           out.push({ type: "thinking", text: b.thinking.trim().slice(0, 400) });
-        else if (b.type === "tool_use") out.push({ type: "tool", name: b.name, detail: b.input?.command || b.input?.file_path || b.input?.pattern || b.input?.description || "", ...(ev.parent_tool_use_id ? { sub: true } : {}) }); // sub: a sub-agent's own call
+        else if (b.type === "tool_use") out.push({ type: "tool", name: str(b.name) || "tool", detail: [b.input?.command, b.input?.file_path, b.input?.pattern, b.input?.description].find((v) => str(v)) || "", ...(ev.parent_tool_use_id ? { sub: true } : {}) }); // sub: a sub-agent's own call
       }
     }
     // Codex exec --json (new + legacy shapes)
     const item = ev.item;
     if (item && (ev.type === "item.completed")) {
-      if (item.type === "agent_message" && item.text) {
+      if (item.type === "agent_message" && str(item.text)) {
         texts.push(item.text);
         out.push({ type: "text", text: item.text });
       } else if (item.type === "reasoning") {
         const rt = typeof item.text === "string" ? item.text : (Array.isArray(item.summary) ? item.summary.map((x) => (typeof x === "string" ? x : x?.text || "")).join(" ") : "");
         if (rt.trim()) out.push({ type: "thinking", text: rt.trim().slice(0, 400) });
       }
-      else if (item.type === "command_execution") { codexToolCalls++; out.push({ type: "tool", name: "shell", detail: item.command || "", ...(typeof item.aggregated_output === "string" ? { bytes: Buffer.byteLength(item.aggregated_output, "utf8") } : {}) }); } // bytes: what the command printed into the session (CTX-08)
+      else if (item.type === "command_execution") { codexToolCalls++; out.push({ type: "tool", name: "shell", detail: Array.isArray(item.command) ? item.command.join(" ") : str(item.command), ...(typeof item.aggregated_output === "string" ? { bytes: Buffer.byteLength(item.aggregated_output, "utf8") } : {}) }); } // bytes: what the command printed into the session (CTX-08)
       else if (item.type === "file_change") {
         codexToolCalls++;
-        out.push({ type: "tool", name: "edit", detail: (item.changes || []).map((c) => c.path).join(", ") });
+        out.push({ type: "tool", name: "edit", detail: (Array.isArray(item.changes) ? item.changes : []).map((c) => str(c?.path)).filter(Boolean).join(", ") });
       } else if (item.type) { codexToolCalls++; }
     }
     if (ev.msg?.type === "agent_reasoning" && typeof ev.msg.text === "string" && ev.msg.text.trim()) {
       out.push({ type: "thinking", text: ev.msg.text.trim().slice(0, 400) });
     }
-    if (ev.msg?.type === "agent_message" && ev.msg.message) {
+    if (ev.msg?.type === "agent_message" && str(ev.msg.message)) {
       texts.push(ev.msg.message);
       out.push({ type: "text", text: ev.msg.message });
     }
@@ -1419,7 +1427,7 @@ export function createStreamParser(kind, { activity = null } = {}) {
     if (ev.type === "result" || (kind === "agy" && typeof ev.response === "string" && ev.status)) {
       const t = typeof ev.result === "string" ? ev.result : (typeof ev.response === "string" ? ev.response : null);
       if (t != null) result = t;
-      isError = Boolean(ev.is_error) || (ev.status && ev.status !== "SUCCESS");
+      isError = Boolean(ev.is_error) || Boolean(ev.status && ev.status !== "SUCCESS");
       if (ev.subtype === "error_max_turns") {
         hitMaxTurns = isError = true;
         error = "it used up its tool calls before it answered";
@@ -1428,10 +1436,8 @@ export function createStreamParser(kind, { activity = null } = {}) {
     }
     if (ev.type === "turn.failed" || ev.type === "error") {
       isError = true;
-      out.push({ type: "error", text: ev.error?.message || ev.message || "error" });
+      out.push({ type: "error", text: str(ev.error?.message) || str(ev.error) || str(ev.message) || "error" });
     }
-    steps.push(...out.filter((x) => x.type !== "usage"));
-    return out;
   };
   return {
     push,
@@ -1534,10 +1540,11 @@ export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, s
     let buf = "";
     let text = "";
     let line = ""; // text that has no line end yet
+    let failed = null;
     const steps = [];
     const handle = (raw) => {
       let s = raw.trim();
-      if (!s) return;
+      if (!s || failed) return;
       if (!isOllama) {
         if (!s.startsWith("data:")) return;
         s = s.slice(5).trim();
@@ -1545,8 +1552,14 @@ export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, s
       }
       let j;
       try { j = JSON.parse(s); } catch { return; }
+      if (!j || typeof j !== "object") return;
+      if (j.error) { // v1.1.10: both kinds of server report a failure in the middle of a good (200) stream this way
+        const said = typeof j.error === "string" ? j.error : j.error.message;
+        failed ??= String((typeof said === "string" && said) || "the server reported an error").slice(0, 400);
+        return;
+      }
       const t = isOllama ? j.message?.content : j.choices?.[0]?.delta?.content;
-      if (t) {
+      if (typeof t === "string" && t) {
         text += t;
         line += t;
         const cut = line.length > 400 ? line.length : line.lastIndexOf("\n") + 1; // whole lines, or a long piece of one
@@ -1567,8 +1580,10 @@ export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, s
         handle(buf.slice(0, i));
         buf = buf.slice(i + 1);
       }
+      if (failed) { Promise.resolve(iter.return?.()).catch(() => {}); break; }
     }
-    if (buf) handle(buf);
+    if (buf && !failed) handle(buf);
+    if (failed) throw Object.assign(new Error(`local model error: ${failed}`), { partialText: text, steps: [{ type: "error", text: failed }] });
     steps.push({ type: "result", text });
     return { text, steps };
   } catch (e) {
@@ -1646,7 +1661,7 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
           return { ok: true, code: 0, stopped: false, timedOut: false, stallKind: null, ...r, sessionId: null, stderr: "", providerId: provider.id, model: m };
         } catch (e) {
           const isStalled = Boolean(e?.stalled) && !abort.signal.aborted;
-          return { ok: false, code: null, stopped: abort.signal.aborted, ...(isStalled ? { stalled: true } : {}), timedOut: isStalled && e.timedOut === true, stallKind: isStalled ? e.stallKind || "silence" : null, text: "", steps: [], error: String(e?.message || e), providerId: provider.id, model: m };
+          return { ok: false, code: null, stopped: abort.signal.aborted, ...(isStalled ? { stalled: true } : {}), timedOut: isStalled && e.timedOut === true, stallKind: isStalled ? e.stallKind || "silence" : null, text: String(e?.partialText || ""), steps: Array.isArray(e?.steps) ? e.steps : [], error: String(e?.message || e), providerId: provider.id, model: m };
         } finally { release(); }
       },
       () => ({ ok: false, code: null, stopped: true, text: "", steps: [], error: "cancelled while queued", providerId: provider.id, model: m }),

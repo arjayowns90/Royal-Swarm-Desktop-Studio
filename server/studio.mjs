@@ -37,7 +37,7 @@ import { hungRunFeedback } from "./run_watch.mjs";
 import { isScoutItem, isToollessQueenRunner, pickForTask, pickLead, withRoutingPrefs, workerSeatBlock } from "./router.mjs";
 import { effectiveSpecialty, normalizeSpecialty, specialtyChoices } from "./specialties.mjs";
 import { applyPlannedOps, normalizeProjectStudio } from "./state_store.mjs";
-import { coveredByGrant, detectGameEngine, effectiveAuditChanges, fencedChanges, normalizeDeptPath, ownedInside, resolveOwner, scanRepoForSuggestions, settleFence, toProjectRel } from "./studio_ownership.mjs";
+import { coveredByGrant, detectGameEngine, effectiveAuditChanges, fencedChanges, insideGitFolder, normalizeDeptPath, ownedInside, resolveOwner, scanRepoForSuggestions, settleFence, toProjectRel } from "./studio_ownership.mjs";
 import { deniedFeedback, deniedWhat, partialText } from "./tool_denied.mjs";
 import { FILES_CODE, checkView, coversFiles, isSourceCode, missingFilesNote, secretName, secretText } from "./uncommitted_files.mjs";
 import { DIFF_CONFIG, DIFF_FLAGS, diffLines, skippedNote } from "./diff_parts.mjs";
@@ -52,6 +52,7 @@ import { cleanOwns, hideQuotedMarks, normalizeOwnedPath, pathsOverlap } from "./
 import { isObj } from "./shared_utils.mjs";
 import { REVIEW_REPORT_CHARS, REVIEW_REPORT_CHARS_INLINE, clipReport, createReportFiles, fitNotes, fitReports, reportLines, reportRules, reviewList, shareBudget, withoutPaths } from "./studio_reports.mjs";
 import { studioChecklist } from "./step_checklist.mjs";
+import { tickedBoxes } from "./plan_text.mjs"; // v1.1.10
 
 // ==== Limits and states — the fixed numbers, and which status means what ====
 export const STUDIO_MAX_TIER = 3;
@@ -92,6 +93,7 @@ const EVIDENCE_DIFF_CHARS = 120_000;
 /** Job statuses. "ready" waits for the user's Merge / Keep. */
 const RUNNING_JOB = Object.freeze(["planning", "working", "reviewing"]);
 const PAUSED_JOB = Object.freeze(["parked", "paused_on_restart"]);
+const GIT_FOLDER_WHY = "a .git folder belongs to Git, and nobody may change files in it";
 const CLOSED_JOB = Object.freeze(["merged", "kept", "cancelled", "orphaned"]);
 /** One of these keeps a second job, and the next Start Work wave, from starting. */
 const HOLDING_JOB = Object.freeze([...RUNNING_JOB, ...PAUSED_JOB, "ready"]);
@@ -396,7 +398,8 @@ export function findConflictMarkers(cwd, files) {
   for (const f of files) {
     try {
       const abs = path.join(cwd, f);
-      if (fs.statSync(abs).size > 2_000_000) continue;
+      const st = fs.lstatSync(abs);
+      if (st.isSymbolicLink() || st.size > 2_000_000) continue;
       const text = fs.readFileSync(abs, "utf8");
       if (/^<{7} .*$/m.test(text) && /^>{7} .*$/m.test(text) && /^={7}\r?$/m.test(text)) bad.push(f);
     } catch { /* deleted or unreadable: nothing to scan */ }
@@ -1191,6 +1194,7 @@ export function createStudio({
       if (!brief.sharedGrants.length) return finishTask(ctx, task, null, { status: "blocked", summary: oneLine(`Not started: ${nothingToRepair(ctx, mine)}`, SUMMARY_CHARS) });
     }
     const grants = brief.sharedGrants || [];
+    if (grants.some(insideGitFolder)) return finishTask(ctx, task, null, { status: "blocked", summary: `Not started: ${GIT_FOLDER_WHY}.` }); // v1.1.10: a task saved by an older version
     const readOnly = isReadOnly(brief);
     const image = brief.taskType === "image_gen"; // HST-12: a picture goes to a real generator, so a named seat never decides it
     if (ctx.readOnlyJob && image) return finishTask(ctx, task, null, { status: "blocked", summary: "Not started: this job is read-only, and a picture would write a file." });
@@ -1680,6 +1684,10 @@ export function createStudio({
       const byOwner = new Map();
       for (const p of req.paths) {
         const clean = normalizeDeptPath(p);
+        if (insideGitFolder(p)) { // v1.1.10
+          tellLead(ctx, dept, `the request for "${oneLine(p, 80)}" was not started: ${GIT_FOLDER_WHY}`);
+          continue;
+        }
         const o = clean.ok ? resolveOwner(clean.path, own) : null;
         if (!o || o.reason === "invalid_path") {
           tellLead(ctx, dept, `the request for "${oneLine(p, 80)}" was not started: ${clean.message || "it is not a path inside the project"}`);
@@ -2210,6 +2218,11 @@ export function createStudio({
     for (const x of c.changedInOwns) {
       const old = snapshots.savedCopyPath({ snapshotId, relPath: x.relPath });
       const file = path.join(root, x.relPath);
+      if (x.link) { parts.push(`FILE ${x.relPath} (${x.status})\nThis is now a link to another place. It was not opened.\n`); shown = true; continue; } // v1.1.10 (B-25)
+      if (x.wasLink) { // the link is gone; a file in its place is shown as a new one below
+        parts.push(`FILE ${x.relPath} (${x.status})\nThis was a link to another place. The link is gone${x.status === "deleted" ? "" : ", and a file is in its place"}.\n`); shown = true;
+        if (x.status === "deleted") continue;
+      }
       const none = "/dev/null"; // Git itself knows this name, on Windows too
       if (old !== null && !fs.existsSync(old)) throw httpError(409, `The saved copy of ${x.relPath} is gone, so its change cannot be shown as it was. Nothing was started.`);
       if (secretName(x.relPath)) { parts.push(skippedNote({ file: x.relPath, why: "name" })); continue; }
@@ -3380,7 +3393,7 @@ export function createStudio({
   function updateDept(id, input) {
     const d = needDept(id);
     const { archived, ...patch } = deptPatch(input);
-    if (archived === true && openIn(d))
+    if (archived === true && inUse(d))
       throw httpError(409, "This department is working right now. Stop the job first.");
     if (Object.keys(patch).length)
       must(rows().updateDepartment(id, patch, { sharedPaths: sharedOf(store.getProject(d.projectId)) }));
@@ -3389,6 +3402,8 @@ export function createStudio({
     return deptView(needDept(id));
   }
   const openIn = (d) => [...live.values()].some((c) => c.projectId === d.projectId && ["planning", "working", "reviewing"].includes(c.depts.get(d.id)?.status));
+  /** v1.1.10: a job that is still being set up has no task for its departments yet, so it holds them all. */
+  const inUse = (d) => openIn(d) || [...live.values()].some((c) => c.projectId === d.projectId && rows().getJob(c.id)?.status === "planning");
 
   function applyPreset({ projectId, presetId, selectedKeys = null, repoScan = null, engine = null }) {
     const project = needProject(projectId);
@@ -3453,7 +3468,7 @@ export function createStudio({
 
   function split(id, { newName, newIcon, newScope, moveOwns = [], moveMemoryIds = [] }) {
     const d = needDept(id);
-    if (openIn(d)) throw httpError(409, "This department is working right now. Stop the job first.");
+    if (inUse(d)) throw httpError(409, "This department is working right now. Stop the job first.");
     const r = must(rows().splitDepartment(id, { name: newName, icon: newIcon, scope: newScope, paths: strings(moveOwns, 200), memoryIds: strings(moveMemoryIds, 500) }, { sharedPaths: sharedOf(store.getProject(d.projectId)) }));
     ensureThread(store.getProject(d.projectId), r.department.id);
     changed(d.projectId);
@@ -3461,14 +3476,15 @@ export function createStudio({
   }
   function merge(id, targetDeptId) {
     const d = needDept(id);
-    needDept(targetDeptId);
-    if (openIn(d)) throw httpError(409, "This department is working right now. Stop the job first.");
+    const target = needDept(targetDeptId);
+    if (inUse(d) || inUse(target)) throw httpError(409, "This department is working right now. Stop the job first.");
     const r = must(rows().mergeDepartments(id, targetDeptId));
     changed(d.projectId);
     return { target: deptView(r.department) };
   }
   function remove(id, { mergeIntoDeptId = null, discardMemory = false } = {}) {
     const d = needDept(id);
+    if (inUse(d)) throw httpError(409, "This department is working right now. Stop the job first.");
     must(rows().deleteDepartment(id, { mergeIntoDeptId, discardMemory: discardMemory === true }));
     changed(d.projectId);
     return {};
@@ -4191,7 +4207,7 @@ export function createEverBuzzService({ store, orchestrator, registry, worktrees
     const workspace = wt ? createGitWorkspace({ root: wt.path, isolated: true }) : null;
     const plannedMark = () => {
       try {
-        return (fs.readFileSync(path.join(cwd, "planned.md"), "utf8").match(/^\s*[-*+]\s+\[[xX]\]/gm) || []).length;
+        return tickedBoxes(fs.readFileSync(path.join(cwd, "planned.md"), "utf8"));
       } catch {
         return null;
       }

@@ -53,6 +53,20 @@ export const DEFAULT_SCOUT_MODEL = Object.freeze({ providerId: "claude", model: 
 export const DEFAULT_COORDINATOR_MODEL = Object.freeze({ providerId: "claude", model: "claude-sonnet-5-6", effort: "medium" });
 export const DEFAULT_TASK_MODELS = Object.freeze({ queen: DEFAULT_QUEEN_MODEL, scout: DEFAULT_SCOUT_MODEL, coordinator: DEFAULT_COORDINATOR_MODEL });
 
+/**
+ * v1.1.10 (WRK-42): a Fable model on the Claude Code seat uses up the Fable seat's quota, so the Fable seat's SAVE lock, sign-in and
+ * caps decide about it. Every picker asks here before it returns the Claude seat. `model` is what the slot, pin or task asks
+ * for ("" or nothing = the seat's own default). Returns why it may not run (null = it may). It only refuses: which seat
+ * takes over is the picker's own decision, so a Scout never lands on the Queen-only seat.
+ */
+export function fableModelBlock(state, p, model, role = "worker", { exclude = [] } = {}) {
+  if (!p || p.id === "fable" || (p.id !== "claude" && p.runner !== "claude") || !/fable/i.test(model || p.model || "")) return null;
+  const fable = state?.providers?.fable;
+  const why = !fable ? "not configured" : [...exclude].includes("fable") ? "out of quota or already tried" : fable.needsSignIn === true && fable.enabled !== false ? "not signed in"
+    : !eligible(fable) ? "unavailable" : fable.prio === "save" ? "on SAVE" : isExhausted(fable, role, state) ? "at its cap" : null;
+  return why ? `the Fable seat is ${why}` : null;
+}
+
 /** v2.5.4 (WRK-19): headless Antigravity (`agy`) seats run without direct Queen tools (`AGY_QUEEN_NO_TOOLS_NOTE`). */
 export const isToollessQueenRunner = (p) => p?.runner === "agy";
 /** v2.8.0: this agy.exe has `--mode plan` (positively detected), so a read-only Lead can read the project's files itself. */
@@ -179,8 +193,8 @@ function pickNativeFirstQueenFallback(state, all, excludeIds = []) {
     if (skip.has(spec.id)) continue;
     const p = providers[spec.id];
     if (!p || isToollessQueenRunner(p)) continue;
-    if (eligible(p) && p.prio !== "save" && !isExhausted(p, "head", state)) {
-      const resolvedModel = resolveQueenModelForSeat(p, spec.model);
+    const resolvedModel = resolveQueenModelForSeat(p, spec.model);
+    if (eligible(p) && p.prio !== "save" && !isExhausted(p, "head", state) && !fableModelBlock(state, p, resolvedModel, "head", { exclude: excludeIds })) {
       const shownModel = resolvedModel || p.model || spec.model;
       return {
         ok: true,
@@ -225,10 +239,12 @@ export function pickQueen(state, slot = DEFAULT_QUEEN_MODEL, { exclude = [] } = 
 
   // Selecting Fable 5.2 under Claude Code strictly targets the dedicated `fable` seat; if SAVE/capped/excluded, never
   // fall through onto `providers.claude` with a Fable model — jump straight to native fallback with `fable` excluded.
-  if (cfg.providerId === "claude" && /fable/i.test(rawModel)) {
+  const claudeModel = cfg.providerId === "claude" ? resolveQueenModelForSeat(providers.claude, rawModel) || providers.claude?.model || rawModel : "";
+  if (/fable/i.test(rawModel) ? cfg.providerId === "claude" : /fable/i.test(claudeModel)) {
     const fable = providers.fable;
-    if (!skip.has("fable") && eligible(fable) && fable.prio !== "save" && !isExhausted(fable, "head", state)) {
-      return { ok: true, providerId: "fable", provider: fable, model: rawModel, effort, reason: `queen: fable ${rawModel}${effort ? ` (${effort})` : ""}` };
+    const model = /fable/i.test(rawModel) ? rawModel : claudeModel;
+    if (!fableModelBlock(state, { id: "claude" }, model, "head", { exclude })) {
+      return { ok: true, providerId: "fable", provider: fable, model, effort, reason: `queen: fable ${model}${effort ? ` (${effort})` : ""}` };
     }
     const fb = pickNativeFirstQueenFallback(state, all, [...exclude, "fable"]);
     return fb || { ok: false, providerId: null, reason: "no eligible queen/reviewer (all SAVE, capped or missing)", blocked: "exhausted" };
@@ -270,7 +286,7 @@ const seatLabel = (p, model, effort) => {
 };
 
 /** Why a seat may not lead right now (null = it may). The 85 % cap is per POOL: every seat sharing the quota counts, for every vendor. */
-function leadBlock(state, p, { capMatters = true } = {}) {
+function leadBlock(state, p, { capMatters = true, model = "" } = {}) {
   if (!p) return "not configured";
   if (state.refused?.has(p.id)) return "a tool it needs was refused twice"; // v2.12.2 (WRK-30)
   if (state.quotaOut?.has(p.id)) return "out of quota (its last run was turned away)";
@@ -286,7 +302,7 @@ function leadBlock(state, p, { capMatters = true } = {}) {
     if (fiveH >= HARD_CAP) return `${poolLabel(p)} 5h window is full`;
     if (capMatters && fiveH >= LEAD_POOL_5H_CAP) return `${poolLabel(p)} 5h window at ${Math.round(fiveH)}% (Lead limit ${LEAD_POOL_5H_CAP}%)`;
   }
-  return null;
+  return fableModelBlock(state, p, model, "head");
 }
 
 /**
@@ -349,11 +365,11 @@ export function pickLead(state, { explain = true, dept = null, queenProviderId =
     let p = providers[pin.providerId];
     if (pin.providerId === "local") p = rankCandidates(st, all.filter((x) => x.tier === "local" && eligible(x)), "worker")[0]?.p;
     const wanted = typeof pin.model === "string" ? pin.model : "";
-    const why = leadBlock(st, p, { capMatters: false }) || (Array.isArray(p?.blockedModels) && wanted && p.blockedModels.includes(wanted) ? `${wanted} is not available on the installed CLI` : null);
+    const why = leadBlock(st, p, { capMatters: false, model: wanted }) || (Array.isArray(p?.blockedModels) && wanted && p.blockedModels.includes(wanted) ? `${wanted} is not available on the installed CLI` : null);
     if (!why) {
       const model = wanted || p.model || "";
       const effort = pin.effort === null ? null : (typeof pin.effort === "string" && pin.effort ? pin.effort : effortFor(p));
-      const soft = leadBlock(st, p);
+      const soft = leadBlock(st, p, { model: wanted });
       const better = best && best.id !== p.id && (soft || poolWarning(p) || (isToollessQueenRunner(p) && !isPlanModeAgy(p))) ? best : null;
       return finish({
         ok: true, providerId: p.id, provider: p, model, effort, label: seatLabel(p, model, effort), pinned: true, modelPinned: Boolean(wanted),
@@ -418,7 +434,7 @@ export function pickCoordinator(state, slot = DEFAULT_COORDINATOR_MODEL) {
       ? `fast coordinator: ${p.id} on SAVE`
       : isExhausted(p, role, state)
         ? `fast coordinator: ${p.id} at its cap`
-        : null;
+        : fableModelBlock(state, p, model, "head") ? `fast coordinator: ${p.id} may not run Fable, ${fableModelBlock(state, p, model, "head")}` : null;
 
   if (!slotBlockedReason) {
     const queen = providers.fable;
@@ -484,11 +500,12 @@ export function pickScout(state, slot = DEFAULT_SCOUT_MODEL, { loop = false, exc
   let p = providers[cfg.providerId];
   if (cfg.providerId === "local") p = rankCandidates(state, Object.values(providers).filter((x) => x.tier === "local" && eligible(x)), "worker")[0]?.p;
   const skip = new Set(exclude);
-  if (p && !skip.has(p.id) && eligible(p) && !p.queenOnly && p.prio !== "save" && !isExhausted(p, "worker", state)) {
-    const model = slotModelForSeat(p, cfg.model);
+  const model = p ? slotModelForSeat(p, cfg.model) : "";
+  const noFable = fableModelBlock(state, p, model, "worker", { exclude });
+  if (p && !skip.has(p.id) && eligible(p) && !p.queenOnly && p.prio !== "save" && !isExhausted(p, "worker", state) && !noFable) {
     return { ok: true, providerId: p.id, provider: p, model, effort, scout: true, reason: `scout -> ${p.id}${model ? ` ${model}` : ""} (Scout slot)` };
   }
-  const why = !p ? "not configured" : p.prio === "save" ? "on SAVE" : p.needsSignIn === true ? "not signed in" : !eligible(p) ? "unavailable" : "at its cap";
+  const why = !p ? "not configured" : p.prio === "save" ? "on SAVE" : p.needsSignIn === true ? "not signed in" : !eligible(p) ? "unavailable" : isExhausted(p, "worker", state) || !noFable ? "at its cap" : `may not run Fable (${noFable})`;
   const fb = pickForTask("read_heavy", state, { loop, exclude: [...skip, cfg.providerId, "fable"] });
   if (!fb.ok) return { ...fb, reason: `scout: ${cfg.providerId} ${why}; ${fb.reason}` };
   return { ...fb, model: null, effort, scout: true, fallback: true, reason: `scout: ${cfg.providerId} ${why} -> next read_heavy seat in drag order (${fb.reason})` };
@@ -732,12 +749,14 @@ function eligible(p) {
 }
 
 /** v2.8.0: why an automatic pick may not use this seat for a worker right now (null = it may). One short phrase. */
-export function workerSeatBlock(p, state) {
+export function workerSeatBlock(p, state, model = "") {
   if (!p) return "not configured";
   if (p.needsSignIn === true && p.enabled !== false && p.prio !== "save") return "not signed in"; // on SAVE a sign-in would not help
   if (!eligible(p)) return "unavailable";
   if (p.prio === "save") return "on SAVE";
-  return isExhausted(p, "worker", state) ? "at its cap" : null;
+  if (isExhausted(p, "worker", state)) return "at its cap";
+  const noFable = fableModelBlock(state, p, model, "worker");
+  return noFable && `not free (${noFable})`;
 }
 
 /**
@@ -755,7 +774,7 @@ function pickSpecialtySeat(state, capable, specialty, taskType, opts) {
 }
 
 function pickFrom(state, list, role, why, opts = {}) {
-  const ranked = rankCandidates(state, list.filter(eligible), role, opts);
+  const ranked = rankCandidates(state, list.filter((p) => eligible(p) && !fableModelBlock(state, p, "", role)), role, opts);
   for (const r of ranked) {
     if (r.group >= 2) continue; // SAVE or exhausted
     return { ok: true, providerId: r.p.id, provider: r.p, reason: `${why}: #${r.rank + 1} ${r.p.id} (${(r.p.prio || "normal").toUpperCase()}${r.group === 1.5 ? ", claude.exe at concurrency cap - will queue" : ""}${opts.loop && r.bias === 1 ? ", loop: consumer claude.exe ranked last" : ""})` };
@@ -771,13 +790,15 @@ export const seatsWithoutReadOnly = (state) => Object.values(state?.providers ||
  * state: { protocol, order: [ids], activeCount, providers: { id: { id, tier, capabilities, prio, available, enabled,
  *          weeklyPct, fiveHPct, weeklyDelta, quotaGroup, queenOnly } } }
  * opts.manual: provider id from a slash shortcut (overrides SAVE for this one task).
+ * opts.saveOverride: false = that shortcut stands in unattended work (WRK-42), so it chooses the seat but never lifts SAVE, neither the
+ *   seat's own nor the Fable seat's when the seat would run a Fable model.
  * Every automatic pick (code, cheap read / research / summarize / boilerplate, specialized) takes the FIRST capable
  * eligible seat in the user's Model Controls drag order — no local / budget tier cascade, no pace-line demotion.
  * opts.loop / opts.isLoop: a genuine automated multi-step / rework loop; with safety.preferSafePoolsForLoops (and no
  *   API-key mode) consumer claude.exe is ranked after the other eligible seats of its pace group. Nothing else moves.
  * opts.specialty (v2.8.0): a Studio department's specialty. Its preferred capable seats are tried first, then the drag order.
  */
-export function pickForTask(taskType, state, { manual = null, exclude = [], loop = false, isLoop = false, queenSlot = null, specialty = null } = {}) {
+export function pickForTask(taskType, state, { manual = null, exclude = [], loop = false, isLoop = false, queenSlot = null, specialty = null, saveOverride = true } = {}) {
   loop = loop || isLoop;
   const providers = state.providers || {};
   const skip = new Set(exclude);
@@ -793,6 +814,9 @@ export function pickForTask(taskType, state, { manual = null, exclude = [], loop
     if (manual === "local") p = rankCandidates(state, all.filter((x) => x.tier === "local" && eligible(x)), "worker")[0]?.p;
     if (!p) return { ok: false, providerId: null, reason: `manual target '${manual}' not configured`, blocked: "missing" };
     if (!eligible(p)) return { ok: false, providerId: null, reason: p.needsSignIn === true ? `manual target '${p.id}' is not signed in` : `manual target '${p.id}' not installed/reachable`, blocked: "unavailable" };
+    if (saveOverride === false && p.prio === "save") return { ok: false, providerId: null, reason: `'${p.id}' is on SAVE, and this scheduled task has no "Allow SAVE override"`, blocked: "save" };
+    const noFable = saveOverride === false ? fableModelBlock(state, p, "", isQueenTask ? "head" : "worker") : null;
+    if (noFable) return { ok: false, providerId: null, reason: `'${p.id}' would run a Fable model, but ${noFable}, and this scheduled task has no "Allow SAVE override"`, blocked: "save" };
     if (!isQueenTask) {
       const gate = protocolAllowsStart(state.protocol, state.activeCount || 0, { manual: true, maxWorkers });
       if (!gate.ok) return { ok: false, providerId: null, reason: gate.reason, blocked: "protocol" };

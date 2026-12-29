@@ -28,30 +28,39 @@ export function pcm16ToFloat(bytes) {
 }
 
 export function createSherpaHost({ runtimeDir, forkImpl = fork, workerPath = SHERPA_WORKER, idleMs = IDLE_MS, timeoutMs = 90_000 } = {}) {
-  let child = null; let seq = 0; let idleTimer = null; let lastErr = "";
-  const pending = new Map();
+  let child = null; let seq = 0; let idleTimer = null;
+  const pending = new Map(); // id -> { child, resolve, reject, timer }
 
-  function failAll(err) { for (const [, p] of pending) { clearTimeout(p.timer); p.reject(err); } pending.clear(); }
+  /** v1.1.10 (V1): takes a request off the list, once. A worker can only end its own requests, never those of the one after it. */
+  function take(id, c) {
+    const p = pending.get(id);
+    if (!p || p.child !== c) return null;
+    pending.delete(id); clearTimeout(p.timer);
+    return p;
+  }
+  function failAll(c, err) { for (const id of [...pending.keys()]) take(id, c)?.reject(err); }
   function start() {
     if (child) return child;
     const env = { ...stripAccessToken(process.env), HMD_SHERPA_RUNTIME: typeof runtimeDir === "function" ? runtimeDir() : runtimeDir };
-    child = forkImpl(workerPath, [], { windowsHide: true, serialization: "advanced", stdio: ["ignore", "ignore", "pipe", "ipc"], env, execArgv: [] });
-    lastErr = "";
-    child.stderr?.on("data", (d) => { lastErr = (lastErr + String(d)).slice(-1200); });
-    child.on("message", (m) => {
-      const p = m && pending.get(m.id);
+    let lastErr = "";
+    const c = forkImpl(workerPath, [], { windowsHide: true, serialization: "advanced", stdio: ["ignore", "ignore", "pipe", "ipc"], env, execArgv: [] });
+    child = c;
+    c.stderr?.on("data", (d) => { lastErr = (lastErr + String(d)).slice(-1200); });
+    c.on("message", (m) => {
+      const p = m && take(m.id, c);
       if (!p) return;
-      pending.delete(m.id); clearTimeout(p.timer);
       if (m.ok) p.resolve(m); else p.reject(Object.assign(new Error(m.error || "offline voice failed"), { status: 500 }));
     });
-    const c = child;
     c.on("exit", (code) => {
       if (child === c) child = null;
       const why = lastErr.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/Creating a resampler|in_sample_rate|output_sample_rate/.test(l)).pop() || "";
-      failAll(Object.assign(new Error(`offline voice engine stopped (exit ${code})${why ? `: ${why.slice(0, 200)}` : ""}`), { status: 500 }));
+      failAll(c, Object.assign(new Error(`offline voice engine stopped (exit ${code})${why ? `: ${why.slice(0, 200)}` : ""}`), { status: 500 }));
     });
-    c.on("error", (e) => failAll(Object.assign(new Error(`offline voice engine failed to start: ${e.message}`), { status: 500 })));
-    return child;
+    c.on("error", (e) => {
+      if (child === c && c.pid === undefined) child = null; // it never started, and then no exit follows: the next request starts a new one
+      failAll(c, Object.assign(new Error(`offline voice engine failed to start: ${e.message}`), { status: 500 }));
+    });
+    return c;
   }
   function touch() {
     clearTimeout(idleTimer);
@@ -62,10 +71,10 @@ export function createSherpaHost({ runtimeDir, forkImpl = fork, workerPath = SHE
     const c = start(); touch();
     return new Promise((resolve, reject) => {
       const id = ++seq;
-      const timer = setTimeout(() => { pending.delete(id); reject(Object.assign(new Error("offline voice engine timed out"), { status: 504 })); }, timeoutMs);
+      const timer = setTimeout(() => take(id, c)?.reject(Object.assign(new Error("offline voice engine timed out"), { status: 504 })), timeoutMs);
       timer.unref?.();
-      pending.set(id, { resolve, reject, timer });
-      try { c.send({ ...msg, id }); } catch (e) { pending.delete(id); clearTimeout(timer); reject(e); }
+      pending.set(id, { child: c, resolve, reject, timer });
+      try { c.send({ ...msg, id }); } catch (e) { take(id, c)?.reject(e); }
     });
   }
   /** Stop the worker (and wait for it to exit, so Windows releases file locks). */
@@ -73,7 +82,7 @@ export function createSherpaHost({ runtimeDir, forkImpl = fork, workerPath = SHE
     clearTimeout(idleTimer); idleTimer = null;
     const c = child; child = null;
     if (!c) return;
-    failAll(Object.assign(new Error("offline voice engine stopped"), { status: 503 }));
+    failAll(c, Object.assign(new Error("offline voice engine stopped"), { status: 503 }));
     await new Promise((r) => {
       const t = setTimeout(() => { try { c.kill(); } catch { /* ignore */ } r(); }, 3000);
       t.unref?.();

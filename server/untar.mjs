@@ -165,6 +165,15 @@ const octal = (b) => {
   const s = b.toString("ascii").replace(/\0.*$/s, "").trim();
   return s ? parseInt(s, 8) : 0;
 };
+/** The checksum of a tar header: all 512 bytes, its own field counted as spaces. Old tars added signed bytes, so both sums count. */
+function headerChecksumOk(h) {
+  const field = h.subarray(148, 156).toString("latin1").replace(/\0.*$/s, "").trim();
+  if (!/^[0-7]{1,8}$/.test(field)) return false;
+  let unsigned = 0; let signed = 0;
+  for (let i = 0; i < 512; i++) { const v = i >= 148 && i < 156 ? 0x20 : h[i]; unsigned += v; signed += v > 127 ? v - 256 : v; }
+  const want = parseInt(field, 8);
+  return want === unsigned || want === signed;
+}
 const cstr = (b) => { const i = b.indexOf(0); return b.subarray(0, i < 0 ? b.length : i).toString("utf8"); };
 
 /** Safe relative path inside destDir for an archive entry name, or null (skip). Throws on traversal or ADS colons. */
@@ -188,6 +197,7 @@ export function createTarSink(destDir, { maxBytes = MAX_EXTRACTED_BYTES, maxFile
   function onHeader(h) {
     if (h.every((x) => x === 0)) { if (++zeroBlocks >= 2) ended = true; return; }
     zeroBlocks = 0;
+    if (!headerChecksumOk(h)) throw new Error("damaged archive header (its checksum does not match)");
     const size = octal(h.subarray(124, 136)); const type = String.fromCharCode(h[156] || 0x30);
     if (!Number.isFinite(size) || size < 0) throw new Error("invalid archive entry size");
     const magic = h.subarray(257, 263).toString("ascii");
@@ -207,7 +217,7 @@ export function createTarSink(destDir, { maxBytes = MAX_EXTRACTED_BYTES, maxFile
       return;
     }
     if (type === "0" || type === "\0" || type === "7") {
-      if (stats.files >= maxFiles) throw new Error("archive contains too many files");
+      if (stats.dirs + stats.files >= maxFiles) throw new Error("archive contains too many files");
       if (stats.bytes + size > maxBytes) throw new Error("archive exceeds maximum extracted size");
       const p = safeEntryPath(destDir, name);
       if (!p) { stats.skipped++; return; }
@@ -247,24 +257,40 @@ export function createTarSink(destDir, { maxBytes = MAX_EXTRACTED_BYTES, maxFile
       if (head.length === 512) { const h = head; head = Buffer.alloc(0); onHeader(h); }
     }
   }
-  function end() { closeFile(); if (left > 0 && !ended) throw new Error("archive ends in the middle of a file"); return stats; }
-  return { feed, end };
+  /** The zero blocks at the end, and the padding of the last file, may be missing. A half header or a half file may not. */
+  function end() {
+    closeFile();
+    if (ended) return stats;
+    if (left > 0) throw new Error("archive ends in the middle of a file");
+    if (head.some((x) => x !== 0)) throw new Error("archive ends in the middle of a header");
+    if (longName || paxPath) throw new Error("archive ends before the file it announced");
+    return stats;
+  }
+  return { feed, end, close: closeFile };
 }
 
 /** Synchronous extraction (call from a worker thread). Detects gzip / bzip2 / plain tar by magic bytes. */
 export function extractArchiveSync(archive, destDir, opts = {}) {
   const maxBytes = Number.isFinite(opts.maxBytes) ? opts.maxBytes : MAX_EXTRACTED_BYTES;
   const fdIn = fs.openSync(archive, "r");
+  const fresh = !fs.existsSync(destDir); let sink = null; let ok = false;
   try {
     const sig = Buffer.alloc(3); fs.readSync(fdIn, sig, 0, 3, 0);
-    const sink = createTarSink(destDir, opts);
+    sink = createTarSink(destDir, opts);
     let pos = 0;
     const read = (buf) => { const n = fs.readSync(fdIn, buf, 0, buf.length, pos); pos += n; return n; };
     if (sig[0] === 0x42 && sig[1] === 0x5a && sig[2] === 0x68) bunzip2(read, (c) => sink.feed(c), { maxOutputBytes: maxBytes });
     else if (sig[0] === 0x1f && sig[1] === 0x8b) sink.feed(zlib.gunzipSync(fs.readFileSync(archive), { maxOutputLength: maxBytes }));
     else { const buf = Buffer.alloc(1 << 20); let n; while ((n = read(buf)) > 0) sink.feed(buf.subarray(0, n)); }
-    return sink.end();
-  } finally { fs.closeSync(fdIn); }
+    const stats = sink.end(); ok = true;
+    return stats;
+  } finally {
+    fs.closeSync(fdIn);
+    if (!ok) { // nothing half-done stays: first the open file, or Windows would not let the folder go
+      try { sink?.close(); } catch { /* it is thrown away anyway */ }
+      if (fresh) try { fs.rmSync(destDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* the caller throws its folder away too */ }
+    }
+  }
 }
 
 export const UNTAR_WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), "untar_worker.mjs");

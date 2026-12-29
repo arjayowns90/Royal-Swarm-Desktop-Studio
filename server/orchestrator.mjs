@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { selectRunAccount } from "./router.mjs"; // v2.4 Wave C2: pooled account per run (2+ accounts only)
+import { accountProviderFor } from "./account_pool.mjs";
 import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS, isScoutItem, pickScout, DEFAULT_SCOUT_MODEL, pickCoordinator, pickClaudeTier, withRoutingPrefs, workerSeatBlock, beeTaskType, DEFAULT_COORDINATOR_MODEL, DEFAULT_QUEEN_MODEL } from "./router.mjs";
 import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, directSessionKey, cleanBeeName, nextBeeName, legacyBeeName, PLAN_RUN_ARMED, isUserVisibleThread } from "./state_store.mjs";
 import { cleanAppActions, cleanAppLookup } from "./app_actions.mjs";
@@ -45,6 +46,9 @@ import { createActivityState, noteActivity, shouldPersistActivity, formatWorkerA
 // ==== Plan runs and steering — limits, and the one prompt every wave starts with ====
 /** v2.3 whole-plan Start Work (WRK-12): hard caps on one wave before the plan run stops and asks the user. */
 export const PLAN_RUN_MAX_ATTEMPTS = 3;
+/** v1.1.10: a wave is known by its title and by which one of the waves with that title it is. Its place in the file may change. (300 = what the run saves.) */
+const waveKeyOf = (title) => String(title || "").trim().slice(0, 300).trim().replace(/\s+/g, " ").toLowerCase();
+const waveNthOf = (waves, index) => waves.slice(0, index).filter((w) => waveKeyOf(w.title) === waveKeyOf(waves[index].title)).length;
 export const PLAN_RUN_MAX_ZERO_PASSES = 2;
 /** Turn results that mean "stopped" (user Stop, Send now interrupt, END NOW) rather than a failed turn. */
 const PLAN_RUN_STOP_REASONS = new Set(["stopped", "all_stopped", "end_now"]);
@@ -127,7 +131,13 @@ export function itemBriefFor(item, pick) {
 }
 
 /** v1.3.0: live rate-limit / quota / stall / transient spawn error detection for automatic mid-wave failover. */
-const RETRYABLE_RATE_LIMIT_RE = /\b(?:429|too many requests|rate[- ]?limit(?:ed|s)?|quota\s+(?:exceeded|exhausted|reached|limit)|usage\s+limit|overloaded_error|resource_exhausted|resource\s+has\s+been\s+exhausted|capacity\s+exhausted|credit\s+balance\s+is\s+too\s+low)\b/i;
+const RETRYABLE_RATE_LIMIT_RE = /\b(?:too many requests|rate[- ]?limit(?:ed|s)?|quota\s+(?:exceeded|exhausted|reached|limit)|usage\s+limit|overloaded_error|resource_exhausted|resource\s+has\s+been\s+exhausted|capacity\s+exhausted|credit\s+balance\s+is\s+too\s+low)\b/i;
+/**
+ * v1.1.10: "429" counts when it stands as an HTTP answer: at the start of a line, behind HTTP / status / error / code or a bracket, or before
+ * words of a limit. "build.js:429:15" and "indexed 429 files" are numbers like any other.
+ */
+const HTTP_429_RE = /(?:^[^\w\n]*|\bhttp(?:\/\d(?:\.\d)?)?[\s:=]{0,3}|\b(?:status|error|code)(?:[ _-]?code)?["']?[\s:=#([]{0,4}(?:code\s*)?|(?<![\w.])[([])429\b(?!:\d|\.\d|\s+(?:files?|tests?|lines?|items?|errors?|warnings?|modules?|packages?|rows?|m?s|bytes|tokens|times|passed|failed|problems?|in)\b)|\b429\b[\s:()-]{0,3}(?:too\s+many|resource|rate|quota|capacity|retry)/im;
+const saysRateLimit = (text) => RETRYABLE_RATE_LIMIT_RE.test(text) || HTTP_429_RE.test(text);
 const RETRYABLE_SPAWN_RE = /\b(?:ENOENT|EACCES|EPERM|EAGAIN|EMFILE|ENFILE|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|spawn\s+\S+\s+failed|failed\s+to\s+spawn|local\s+model\s+HTTP\s+(?:429|500|502|503|504))\b/i;
 
 /** The CLI's own words for what went wrong: its error and the last error event of its stream (Codex and agy often only have that). */
@@ -146,7 +156,7 @@ function failureText(res) {
 const LOGIN_LABELS = Object.freeze({ signin: "Sign in now", start: "Start anyway" });
 const LOGIN_ASK_MS = 10 * 60_000;
 /** What a CLI answers when its own login is the problem. Only counted at the very start of a short answer (isAuthFailure). */
-const LOGIN_ANSWER_RE = /^\W*(?:(?:api )?error\W+)?(?:failed to authenticate(?!\s+(?:is|was|means|appears|shows)\b)|(?:401\b|invalid api key)[^\n]{0,300}?\brun \/login\b|not logged in|not authenticated|authentication required|log ?in required|no auth type (?:is )?selected|(?:this |your )?login reached its time limit|(?:your |the )?(?:oauth |access |session |auth )?token has expired|(?:please )?run\s+[`"']?(?:agy|claude|codex|copilot|qwen)\s+(?:auth\s+)?login\b)/i;
+const LOGIN_ANSWER_RE = /^\W*(?:(?:api )?error\W+)?(?:failed to authenticate(?!\s+(?:is|was|means|appears|shows)\b)|(?:401\b|invalid api key)[^\n]{0,300}?\brun \/login\b|(?:not logged in|not authenticated)(?!\s+(?:users?|visitors?|people|clients?|guests?|requests?|sessions?)\b)|authentication required|log ?in required|no auth type (?:is )?selected|(?:this |your )?login reached its time limit|(?:your |the )?(?:oauth |access |session |auth )?token has expired|(?:please )?run\s+[`"']?(?:agy|claude|codex|copilot|qwen)\s+(?:auth\s+)?login\b)/i;
 const LOGIN_ANSWER_MAX = 600;
 /** The same words about somebody else's login say nothing about the CLI's. */
 const OTHER_LOGIN_RE = /\b(?:git ?hub|git ?lab|bitbucket|npm|docker|registry|ssh|database)\b|\bgh\s+auth\b/i;
@@ -179,6 +189,21 @@ function appsOwn401(line) {
   if (!m || OWN_SERVICE_RE.test(line) || looksLikeAuthError(line.replace(new RegExp(PLAIN_401_RE.source, "gi"), " "))) return false;
   return APP_401_RE.test(line) || !(line.slice(0, m.index).match(/[A-Za-z_]+/g) || []).every((w) => w.length === 1 || w.includes("_") || ERROR_WORDS.has(w.toLowerCase()));
 }
+/**
+ * v1.1.10: a CLI passes on what the project's own commands print. A log line of the app, a failed test, a compiler message, a piece of a
+ * page and Docker's or npm's own words speak about another login. Anything that names this CLI's own login or service is never one.
+ */
+const PROJECT_LINE_RE = new RegExp([
+  String.raw`^\s*\[(?!(?:api[ _-]?)?error\]|fatal\]|warn(?:ing)?\]|(?:agy|claude|codex|copilot|qwen)\b|\d)[\w.:@/-]+\]`, // [app] ...
+  String.raw`^\s*(?:\S*\d\S*\s+){0,2}\[?(?:INFO|DEBUG|TRACE)\b`, // a log line that reports no failure
+  String.raw`^E {2,}|\bAssertionError\b`, // pytest, node:assert
+  String.raw`^[+-]\s*\S*<|</?(?:h\d|p|div|span|a|button|title|body|html|li)\b[^>\n]{0,200}>`, // a page, or a snapshot of one
+  String.raw`\.\w{1,5}(?:\(\d+,\d+\)|:\d+(?::\d+)?):\s`, // src/auth.ts(12,3): ...
+  String.raw`\bfrom daemon\b|^\s*npm (?:ERR!|error)|^\s*\{\s*"error"\s*:\s*"`, // the last: a bare answer of some API; the CLIs' services send an object
+].join("|"), "i");
+const CLI_FRAME_RE = /@anthropic-ai|@openai|@github[\\/]copilot|qwen-code|[\\/](?:agy|claude|codex|copilot|qwen)\b/i;
+/** Does the line, or the stack under it, belong to the project's own code? */
+const projectLine = (line, next) => PROJECT_LINE_RE.test(line) || (/^\s+at\s+\S/.test(next || "") && !CLI_FRAME_RE.test(next));
 const CLI_LABEL_RE = /^\W*(?:agy|claude|codex|copilot|qwen)\s+cli\s*:\s*$/i;
 const CAUSE_RE = /:\s*$|^\s*(?:caused by\b|cause\s*:|reason\s*:|\d+:\s)/i;
 /**
@@ -188,14 +213,17 @@ const CAUSE_RE = /:\s*$|^\s*(?:caused by\b|cause\s*:|reason\s*:|\d+:\s)/i;
 function ownLines(output, cli) {
   const out = [];
   let under = ""; // "heading" = its report comes next, "report" = only its causes may still follow
-  for (const line of String(output || "").split(/\r?\n/)) {
+  const lines = String(output || "").split(/\r?\n/);
+  for (const [i, line] of lines.entries()) {
     if (mcpHeading(line) || (CLI_LABEL_RE.test(line) && foreignLogin(line, cli))) { under = "heading"; continue; }
-    if (under && !([...line.matchAll(LOGIN_CLI_RE)].length && !foreignLogin(line, cli))) {
+    const names = [...line.matchAll(LOGIN_CLI_RE)].length > 0 && !foreignLogin(line, cli); // this CLI's own login, by name
+    if (under && !names) {
       if (!line.trim()) continue;
       if (CAUSE_RE.test(line)) { under = /:\s*$/.test(line) ? "heading" : "report"; continue; }
       if (under === "heading") { under = "report"; continue; }
     }
     under = "";
+    if (!names && !OWN_SERVICE_RE.test(line) && projectLine(line, lines[i + 1])) continue;
     if (!DOC_LINE_RE.test(line) && !appsOwn401(line)) out.push(line);
   }
   return out;
@@ -239,7 +267,7 @@ export function classifyWorkerFailure(res) {
   if (Array.isArray(res.rateLimits) && res.rateLimits.some((rl) => /rejected|exceeded/i.test(String(rl?.status || "")))) return "quota";
   if (isToolDenied(res)) return "tool_denied";
   const hay = failureText(res);
-  if (RETRYABLE_RATE_LIMIT_RE.test(hay)) return "quota";
+  if (saysRateLimit(hay)) return "quota";
   if (isAuthFailure(res)) return "auth";
   if (res.stalled === true || /\bstalled:\s*no output\b/i.test(String(res.error || ""))) return "stall";
   if (RETRYABLE_SPAWN_RE.test(hay)) return "spawn_error";
@@ -1049,14 +1077,17 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
 }
 
 // ==== Queen replies — cut the answer into reply, plan, cards and actions ====
+/** v1.1.10: white space inside one line. "\s" also runs over line ends, so thousands of blank lines in a reply were read again from every line. */
+const LINE_WS = "[^\\S\\r\\n\\u2028\\u2029]";
+const MARK_START = `^${LINE_WS}*(?:#+${LINE_WS}*)?\\**`;
 function sectionAfter(text, marker, nextMarkers) {
-  const re = new RegExp(`^\\s*(?:#+\\s*)?\\**${marker}\\**\\s*:?\\s*$|^\\s*(?:#+\\s*)?\\**${marker}\\**\\s*:\\s*`, "m");
+  const re = new RegExp(`${MARK_START}${marker}\\**${LINE_WS}*(?::${LINE_WS}*)?$|${MARK_START}${marker}\\**${LINE_WS}*:${LINE_WS}*`, "m");
   const m = re.exec(text);
   if (!m) return null;
   let rest = text.slice(m.index + m[0].length);
   let end = rest.length;
   for (const nm of nextMarkers) {
-    const r2 = new RegExp(`^\\s*(?:#+\\s*)?\\**${nm}\\**\\s*:?`, "m").exec(rest);
+    const r2 = new RegExp(`${MARK_START}${nm}\\**${LINE_WS}*:?`, "m").exec(rest);
     if (r2 && r2.index < end) end = r2.index;
   }
   return rest.slice(0, end).trim();
@@ -1064,7 +1095,7 @@ function sectionAfter(text, marker, nextMarkers) {
 
 /** Everything before the first section marker. */
 function leadIn(text, marks) {
-  const m = new RegExp(`^\\s*(?:#+\\s*)?\\**(?:${marks.join("|")})\\**\\s*(?::|$)`, "m").exec(text);
+  const m = new RegExp(`${MARK_START}(?:${marks.join("|")})\\**${LINE_WS}*(?::|$)`, "m").exec(text);
   return showQuotedMarks(m ? text.slice(0, m.index) : text).trim();
 }
 
@@ -1114,7 +1145,7 @@ export function parseQueenOutput(text) {
   const reviews = (scoresRaw || [])
     .filter((r) => r && typeof r.workerId === "string" && r.workerId)
     .map((r) => ({ workerId: r.workerId.slice(0, 120), score: r.score ?? null, verdict: typeof r.verdict === "string" ? r.verdict.toLowerCase() : null, notes: typeof r.notes === "string" ? r.notes : "" }));
-  const structured = markers.some((mk) => new RegExp(`^\\s*(?:#+\\s*)?\\**${mk}`, "m").test(s));
+  const structured = markers.some((mk) => new RegExp(`${MARK_START}${mk}`, "m").test(s));
   const appMarked = lookupSeg !== null || appSeg !== null;
   const asked = partitionPermissionRequests(extractJson(permSeg));
   let dispatch = extractJson(planSeg);
@@ -2129,10 +2160,10 @@ export class Orchestrator {
   // v2.7.2 Studio quota failover: seats a provider turned away for quota, per quota pool, until their reset. Only Studio
   // picks read this (runWorkers for a Studio item, pickLead through studio.mjs); every other route decides as before.
   /** Remember that this seat's quota is used up. Every seat of the same pool rests with it. */
-  noteQuotaExhausted(providerId, res = null) {
+  noteQuotaExhausted(providerId, res = null, backAt = null) {
     const p = this.lastProviders?.[providerId];
     const key = p?.tier !== "local" && p?.quotaGroup ? `pool:${p.quotaGroup}` : `seat:${providerId}`;
-    const until = Date.now() + quotaCooldownMs(res);
+    const until = backAt ?? Date.now() + quotaCooldownMs(res);
     this.quotaCooldowns.set(key, { until: Math.max(until, this.quotaCooldowns.get(key)?.until || 0), label: p?.label || providerId });
   }
   /** Provider ids no Studio run may use right now. */
@@ -2789,6 +2820,8 @@ export class Orchestrator {
         this.authOutAccounts.set(res.accountId, provider.cli);
         if (this.pickRunAccount(provider.id, null)) return false;
       }
+      const backAt = this.accountBackAt(provider.id); // v1.1.10: out of quota for now is not signed out
+      if (backAt !== null) { this.noteQuotaExhausted(provider.id, null, backAt); return false; }
       this.authOut.set(provider.cli, provider.label || provider.id);
       if (!SIGNIN_CLIS.includes(provider.cli)) this.authOutUntil.set(provider.cli, Date.now() + KEY_LOGIN_RETRY_MS);
       if (!this.onAuthError) return false;
@@ -3042,6 +3075,22 @@ export class Orchestrator {
     return info;
   }
 
+  /**
+   * v1.1.10: when does the first other account of this CLI come back that is still signed in and only rests after a rate limit? null = there
+   * is none (or the user lets no account take over), so the CLI really is signed out.
+   */
+  accountBackAt(providerId) {
+    try {
+      const pool = typeof this.accountPool === "function" ? this.accountPool() : this.accountPool;
+      const key = accountProviderFor(providerId);
+      const policy = key && pool ? pool.getPolicy(key) : null;
+      const accounts = policy?.autoRotate === true && policy.tosAcknowledged === true ? pool.list({ provider: key }) : [];
+      if (accounts.length < 2) return null;
+      const usage = pool.usage();
+      const back = accounts.filter((a) => !this.authOutAccounts.has(a.id)).map((a) => Number(usage[a.id]?.limitedUntil) || 0);
+      return back.length ? Math.min(...back) : null;
+    } catch { return null; }
+  }
   /** v2.4 Wave C2: the pooled account for this run (null = the CLI's default login; always null with 0-1 accounts). */
   pickRunAccount(providerId, threadId, resuming = false) {
     let pool = null;
@@ -3448,7 +3497,7 @@ export class Orchestrator {
   }
 
   /** The seat of one dispatch item. Queen suggestions are honored only if routing rules allow. */
-  async pickWorkerSeat(item, st, { manual = false, loop = false, exclude = [] } = {}) {
+  async pickWorkerSeat(item, st, { manual = false, saveOverride = true, loop = false, exclude = [] } = {}) {
     if (!manual && (item.readOnly === true || isScoutItem(item))) // v2.12.2: a seat without a read-only mode gets no read-only work
       exclude = [...(exclude || []), ...Object.values(st.providers || {}).filter((p) => p?.noReadOnly === true).map((p) => p.id)];
     // v1.1.4 (WRK-41): read-only work that has to run commands only fits a seat whose CLI itself keeps a shell from writing
@@ -3463,7 +3512,7 @@ export class Orchestrator {
       exclude = [...(exclude || []), ...Object.values(st.providers || {}).filter((p) => p?.readOnlyShell !== true).map((p) => p.id)];
     }
     const skip = new Set(exclude || []);
-    if (manual && item.provider) return pickForTask(item.taskType, st, { manual: item.provider, exclude });
+    if (manual && item.provider) return pickForTask(item.taskType, st, { manual: item.provider, exclude, saveOverride });
     if (!manual && item.seatChoice === "lead") return this.pickNamedSeat(item, st, skip);
     // v1.2.30: a scout bee without a named seat goes to the Scout slot (Settings override honored, SAVE never bypassed).
     // v2.12.2 (WRK-13): a seat the Queen names counts for read-only work too. Only a "scout" that names Fable stays on the slot.
@@ -3482,13 +3531,13 @@ export class Orchestrator {
       looped = steerToSafePool;
       if (p && p.available !== false && p.enabled !== false && p.needsApiKey !== true && p.needsSignIn !== true && p.prio !== "save" && !steerToSafePool) { // v1.2.22: never a CLI waiting on sign-in
         // Accept the suggestion unless it is exhausted; otherwise fall back to normal routing.
-        if (!isExhausted(p, "worker", st))
+        if (!workerSeatBlock(p, st, item.model))
           return { ok: true, providerId: p.id, provider: p, reason: `queen suggestion ${p.id}` };
       }
     }
     const pick = scout ? pickScout(st, this.scoutSlot(), { loop, exclude }) : pickForTask(beeTaskType(item.taskType), st, { loop, exclude, specialty: item.specialty || null });
     // v2.8.0: a named seat that could not take the task is always mentioned, never swapped silently
-    const why = item.provider ? (skip.has(item.provider) ? (st.providers[item.provider]?.noReadOnly ? "no read-only mode" : shellOnly && st.providers[item.provider]?.readOnlyShell !== true ? "no read-only shell" : "out of quota or already tried") : workerSeatBlock(st.providers[item.provider], st) || (looped ? "loops use the other seats first (Safety settings)" : "not free")) : null;
+    const why = item.provider ? (skip.has(item.provider) ? (st.providers[item.provider]?.noReadOnly ? "no read-only mode" : shellOnly && st.providers[item.provider]?.readOnlyShell !== true ? "no read-only shell" : "out of quota or already tried") : workerSeatBlock(st.providers[item.provider], st, item.model) || (looped ? "loops use the other seats first (Safety settings)" : "not free")) : null;
     return why && pick.ok ? { ...pick, reason: `${pick.reason} · ${item.provider} skipped: ${why}`, seatNote: `${item.provider} was asked for (${why}), so ${pick.providerId} took it` } : pick;
   }
 
@@ -3505,7 +3554,7 @@ export class Orchestrator {
     const gate = protocolAllowsStart(st.protocol, st.activeCount, { maxWorkers: workerCap(st.safety || this.store.getSafety?.()) });
     if (!gate.ok) return { ok: false, reason: gate.reason, blocked: "protocol" };
     const readOnly = item.readOnly === true || isScoutItem(item);
-    const blocked = workerSeatBlock(p, st);
+    const blocked = workerSeatBlock(p, st, item.model);
     if (blocked) return no(`it is ${blocked}`);
     if (readOnly && p.noReadOnly === true) return no("it has no read-only mode, and this task only reads");
     if (needsReadOnlyShell(item) && p.readOnlyShell !== true) return no("it has no read-only shell, and this read-only task has to run commands"); // v1.1.4 (WRK-41)
@@ -3699,7 +3748,7 @@ export class Orchestrator {
   }
 
   // ==== Waves — run a batch of bees: isolation, waiting, retries and failover ====
-  async runWorkers({ threadId, items, project, manual = false, unattended = false, approved = false, rework = false, turn = null, onSettled = null, steps = null, baseRef = null, reuseWorktree = null }) {
+  async runWorkers({ threadId, items, project, manual = false, saveOverride = true, unattended = false, approved = false, rework = false, turn = null, onSettled = null, steps = null, baseRef = null, reuseWorktree = null }) {
     this.queenIdle(threadId); // v2.6.2: from here on the bees work, not the Queen
     const results = [];
     const initialProtocol = this.store.getProtocol();
@@ -4021,7 +4070,7 @@ export class Orchestrator {
             // v2.8.4: a Studio picture never goes back to a Nano Banana that is cooling down (Gemini's text quota may be fine)
             const refused = item.studio?.refusedSeats || []; // v2.12.2 (WRK-30)
             const quotaOut = item.studio ? [...new Set([...this.quotaExcluded(), ...(item.taskType === "image_gen" && this.localImage?.coolingDown?.() ? ["gemini"] : [])])] : [];
-            try { pick = await this.resolveWorker(item, { manual, loop: Orchestrator.isLoopItem(item, { manual, rework }), ...(quotaOut.length || refused.length ? { exclude: [...quotaOut, ...refused] } : {}) }); } catch (e) { release(); done(); throw e; }
+            try { pick = await this.resolveWorker(item, { manual, saveOverride, loop: Orchestrator.isLoopItem(item, { manual, rework }), ...(quotaOut.length || refused.length ? { exclude: [...quotaOut, ...refused] } : {}) }); } catch (e) { release(); done(); throw e; }
             if (stopRequested()) {
               await bail();
               return;
@@ -4280,13 +4329,19 @@ export class Orchestrator {
         };
         const failureKind = classifyWorkerFailure(res);
         if ((failureKind === "stall" || failureKind === "timeout" || failureKind === "spawn_error" || failureKind === "tool_denied") && canAutoRecover()) {
-          const sameProv = this.store.state?.providers?.find((p) => p.id === pick.providerId);
-          const sameStillEligible = !sameProv || (sameProv.prio !== "save" && sameProv.enabled !== false && sameProv.available !== false);
-          if (sameStillEligible) {
+          // v1.1.10 (WRK-42): the seat as it is now. The user may have put it on SAVE or switched it off while the bee ran; a seat that is gone is not free
+          const sameSeatFree = async () => {
+            try {
+              const now = await this.routerState();
+              return !workerSeatBlock(now.providers?.[pick.providerId], now, item.model || pick.tier?.override);
+            } catch { return false; }
+          };
+          if (await sameSeatFree()) {
             const retryReason = oneLine(res.error || (failureKind === "stall" ? "stalled: no output" : "transient spawn error"), 160);
             const prevUsage = res.usage;
             const wtReady = await resetAttemptWorktree();
-            if (wtReady && canAutoRecover()) {
+            if (wtReady) await this.readGitFacts(pick.provider, item.reviewCwd || worktree?.cwd);
+            if (wtReady && await sameSeatFree() && canAutoRecover()) {
             const retryItem = failureKind === "timeout"
               ? { ...item, task: `${item.task || ""}\n\n[Retry note: ${hungRunFeedback(res, keptAttempt ? `They are kept in the worktree ${keptAttempt.path} (branch ${keptAttempt.branch}); you start in a fresh one, so copy over what is good.` : "")}]` }
               : failureKind === "tool_denied"
@@ -4296,7 +4351,6 @@ export class Orchestrator {
               : item;
             this.emit("orchestrator", { threadId, phase: "worker_retry", workerId, providerId: pick.providerId, kind: failureKind, reason: retryReason });
             this.safeUpsertWorker({ id: workerId, providerId: pick.providerId, retryReason, failureKind, status: "working", endedAt: null, error: null });
-            await this.readGitFacts(pick.provider, item.reviewCwd || worktree?.cwd);
             const resRetry = await this.launchWorker(retryItem, pick, { workerId, threadId, project, manual, heavy, worktree });
             const mergedUsage = sumUsage(prevUsage, resRetry.usage);
             res = { ...resRetry, ...(mergedUsage ? { usage: mergedUsage } : {}), retriedSameProvider: true };
@@ -4487,12 +4541,41 @@ export class Orchestrator {
   setUpdateHold(on) {
     const was = Boolean(this.updateHold);
     this.updateHold = on ? (this.updateHold || { since: Date.now() }) : null;
+    // v1.1.10 (U1): both stops are kept, so that updateTeardown() can wait for them. An error is read there and never lost.
+    const stopping = async (stop) => stop();
+    if (!on) this.updateStops = null;
     if (on && !was)
-      Promise.resolve(this.localImage?.cancelAll?.("an update is waiting to restart Royal-Swarm")).catch(() => {}); // v2.8.4
-    if (on && !was) Promise.resolve(this.jobRegistry?.stopAll?.("update_hold")).catch(() => {}); // v2.6.0: parked (written at once); only the user resumes
+      this.updateStops = Promise.allSettled([
+        stopping(() => this.localImage?.cancelAll?.("an update is waiting to restart Royal-Swarm")), // v2.8.4
+        stopping(() => this.jobRegistry?.stopAll?.("update_hold")), // v2.6.0: parked (written at once); only the user resumes
+      ]);
     if (!on) this.updateHeld.clear();
     if (was !== Boolean(on)) for (const tid of this.messageQueues.keys()) this.emitQueue(tid);
     return Boolean(this.updateHold);
+  }
+
+  /** Jobs that still work or still stop, beside the runs of workingCount(): Studio jobs, councils, media jobs and local pictures. */
+  updateTeardownCount() {
+    return (Number(this.jobRegistry?.activeCount?.()) || 0) + (Number(this.localImage?.running?.()) || 0);
+  }
+
+  /**
+   * v1.1.10 (U1): resolves once everything the hold told to stop is really gone, so no installer starts over a render or a held GPU.
+   * -> { ok: true } | { ok: false, error }. Never waits longer than timeoutMs. `cancelled()` ends the wait early.
+   */
+  async updateTeardown({ timeoutMs = 20_000, pollMs = 50, cancelled = () => false } = {}) {
+    const until = Date.now() + timeoutMs;
+    let results = null;
+    Promise.resolve(this.updateStops || []).then((r) => { results = r; });
+    for (;;) {
+      await new Promise((r) => setImmediate(r));
+      if (cancelled()) return { ok: false, error: "cancelled" };
+      const bad = results?.find((r) => r.status === "rejected" || r.value?.ok === false);
+      if (bad) return { ok: false, error: String(bad.reason?.message || bad.reason || bad.value?.error || "a running job could not be stopped") };
+      if (results && this.updateTeardownCount() === 0) return { ok: true };
+      if (Date.now() >= until) return { ok: false, error: `a running job did not stop within ${Math.round(timeoutMs / 1000)} seconds` };
+      await new Promise((r) => setTimeout(r, pollMs));
+    }
   }
 
   /** Remember work the update hold kept from starting: { turn: { key, text, options, stage? } } or { bee: {...} }. */
@@ -4676,6 +4759,10 @@ export class Orchestrator {
     return started;
   }
 
+  /** v1.1.10: the chat was deleted. Nothing that waited in it may start any more. */
+  forgetChat(threadId) {
+    for (const m of [this.messageQueues, this.heldQueues, this.protocolHeldQueues, this.quotaPaused, this.updateHeld]) m.delete(threadId);
+  }
   /** v1.2.29: does this thread have queued (waiting) messages? */
   hasQueued(threadId) { return Boolean(this.messageQueues.get(threadId)?.length); }
 
@@ -5422,7 +5509,7 @@ export class Orchestrator {
   /** v1.2.15: a running turn of a thread ({ stopped } is set by the chat-box Stop). */
   beginTurn(threadId, { text = null, options = null } = {}) {
     // v2.1.4: text / options let an update restart resume this exact turn
-    const turn = { id: randomUUID().slice(0, 8), threadId, stopped: false, startedAt: Date.now(), text, options };
+    const turn = { id: randomUUID().slice(0, 8), threadId, stopped: false, startedAt: Date.now(), text, options, planRunAt: this.store.planRunForThread?.(threadId)?.startedAt ?? null };
     const set = this.turns.get(threadId) || new Set();
     set.add(turn);
     this.turns.set(threadId, set);
@@ -5702,8 +5789,10 @@ export class Orchestrator {
       th = this.store.state.threads.filter((x) => x && x.projectId === project.id && x.kind !== "dept" && !x.importedFrom && !x.scheduledTaskId && !x.archived)
         .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0] || null;
     }
+    const going = this.planRunGoing(prev, th); // v1.1.10: one run per project
+    if (going) return going;
     if (!th) th = this.store.addThread({ projectId: project.id, title: `Start Work: ${open.title}`.slice(0, 60) });
-    const base = { projectId: project.id, threadId: th.id, active: true, currentWaveTitle: open.title, attemptsOnWave: 1, zeroProgressPasses: 0, lastDone: open.done, lastOpenCount: open.total - open.done, startedAt: Date.now(), reason: "" };
+    const base = { projectId: project.id, threadId: th.id, active: true, currentWaveTitle: open.title, waveNth: waveNthOf(waves, index), attemptsOnWave: 1, zeroProgressPasses: 0, lastDone: open.done, lastOpenCount: open.total - open.done, startedAt: Date.now(), reason: "" };
     const out = { ok: true, threadId: th.id, wave: open.title, source };
     // v2.4.2 (M7): armed behind a card or an unrelated busy turn = NO wave pass dispatched yet (attemptsOnWave: 0), so
     // that unrelated turn's exit starts pass #1 cleanly instead of burning it.
@@ -5720,6 +5809,30 @@ export class Orchestrator {
     const planRun = this.store.setPlanRun(project.id, { ...base, status: "running" });
     const sub = this.submitMessage(th.id, { text: planRunPrompt({ wave: open, attempt: 1, index, count: waves.length }), meta: { planRun: true }, options: { planRun: true } });
     return { ...out, started: !sub.queued, queued: Boolean(sub.queued), planRun, message: `Start Work: running every open wave in planned.md, starting with “${open.title}”` };
+  }
+
+  /**
+   * v1.1.10: does the project's plan run still work on its wave? Then a second Start changes nothing: the wave never runs twice, and the
+   * first pass keeps its count and its error. Another chat is refused and hears which chat has the run. null = Start may go on.
+   */
+  planRunGoing(run, th) {
+    const owner = run?.active && PLAN_RUN_ARMED.includes(run.status) ? this.store.getThread(run.threadId) : null;
+    if (!owner) return null;
+    const wave = run.currentWaveTitle;
+    const live = this.isThreadBusy(owner.id) || this.hasQueued(owner.id) || this.activeWorkerCount(owner.id) > 0;
+    const card = live ? null : this.pendingCard(owner.id);
+    const ownCard = Boolean(card) && run.attemptsOnWave > 0; // the wave itself asks: its answer goes on with the wave
+    if (owner.id === th?.id) {
+      if (!live && !ownCard) return null;
+      const armed = run.attemptsOnWave === 0;
+      return { ok: true, threadId: owner.id, wave, started: false, alreadyRunning: true, planRun: run, ...(armed ? { armed: true } : {}), ...(card ? { waiting: card } : {}),
+        message: card ? `Start Work is already running and waits for you to resolve the ${card} card` : armed ? `Start Work is already armed. “${wave}” follows when the current turn finishes` : `Start Work is already running “${wave}”` };
+    }
+    const quota = this.quotaPaused.has(owner.id);
+    if (!live && !ownCard && !quota) return null;
+    const chat = oneLine(String(owner.title || "another chat"), 80);
+    return { ok: false, reason: "already_running", threadId: owner.id, threadTitle: chat, planRun: run,
+      message: `Start Work already runs in the chat “${chat}”${live ? "" : card ? ` and waits for your answer on the ${card} card there` : " and waits for a quota reset"}. Continue there, or stop that chat first.` };
   }
 
   /** Turn-exit hook (handleMessage / decide finally). Never throws. */
@@ -5754,7 +5867,9 @@ export class Orchestrator {
     if (proto !== "normal" && proto !== "full_tilt") return { action: "held", gate: "protocol" };
     if (this.updateHold || result?.held === "update" || result?.reason === "update_pending")
       return { action: "held", gate: "update" };
-    if (turn?.stopped || result?.stopped || PLAN_RUN_STOP_REASONS.has(result?.reason))
+    // v1.1.10: a turn from before this Start says nothing about it. Its late stop or error must not hold or end the newer run.
+    const older = turn?.planRunAt !== undefined && turn.planRunAt !== run.startedAt;
+    if (!older && (turn?.stopped || result?.stopped || PLAN_RUN_STOP_REASONS.has(result?.reason)))
       return { action: "held", gate: "stopped" };
     // v2.6.0: planned.md is only ticked when the user accepts the job, so an open job must not look like "no progress"
     if (this.studio?.holdFor?.(run.projectId)) {
@@ -5764,7 +5879,7 @@ export class Orchestrator {
     }
     // v2.4.2 (M7): attemptsOnWave 0 = armed while an UNRELATED turn was busy; that turn's own failure is not the wave's
     const firstPass = run.attemptsOnWave === 0;
-    if (!firstPass && (error || result?.ok === false)) {
+    if (!firstPass && !older && (error || result?.ok === false)) {
       const why = oneLine(String(error?.message || error || result?.error || result?.reason || "the turn failed"), 160);
       return stop("stopped", `error: ${why}`, `Start Work stopped: the last turn ended with an error (${why}). Fix it, then click Start to continue the plan.`);
     }
@@ -5800,13 +5915,13 @@ export class Orchestrator {
     }
     let patch;
     if (firstPass) patch = { attemptsOnWave: 1, zeroProgressPasses: 0 }; // pass #1 of the wave, never a burned retry
-    else if (open.title === run.currentWaveTitle) {
+    else if (waveKeyOf(open.title) === waveKeyOf(run.currentWaveTitle) && waveNthOf(waves, index) === (run.waveNth || 0)) { // v1.1.10: two waves may have the same title
       const zero = open.done > run.lastDone ? 0 : run.zeroProgressPasses + 1;
       if (zero >= PLAN_RUN_MAX_ZERO_PASSES) return stop("stopped", "no checklist progress", `Start Work stopped: ${zero} passes in a row on “${open.title}” ticked no checklist items in planned.md. Check the wave, then click Start to try again.`);
       if (run.attemptsOnWave >= PLAN_RUN_MAX_ATTEMPTS) return stop("stopped", "attempt cap", `Start Work stopped: “${open.title}” is still open after ${run.attemptsOnWave} attempts (${open.done}/${open.total} done). Check the wave, then click Start to try again.`);
       patch = { attemptsOnWave: run.attemptsOnWave + 1, zeroProgressPasses: zero };
     } else patch = { attemptsOnWave: 1, zeroProgressPasses: 0 };
-    save({ ...patch, active: true, status: "running", currentWaveTitle: open.title, lastDone: open.done, lastOpenCount: open.total - open.done, reason: "" });
+    save({ ...patch, active: true, status: "running", currentWaveTitle: open.title, waveNth: waveNthOf(waves, index), lastDone: open.done, lastOpenCount: open.total - open.done, reason: "" });
     const sub = this.submitMessage(threadId, { text: planRunPrompt({ wave: open, attempt: patch.attemptsOnWave, index, count: waves.length }), meta: { planRun: true }, options: { planRun: true } });
     return { action: "dispatched", wave: open.title, attempt: patch.attemptsOnWave, queued: Boolean(sub?.queued) };
   }
@@ -6092,7 +6207,7 @@ export class Orchestrator {
       // `/f` (and every other provider shortcut) spawns an EDITABLE worker: readOnly is explicitly false.
       const taskType = slash.provider === "qwen" || slash.provider === "local" ? "read_heavy" : "code";
       const effort = slash.effort || (slash.provider === "fable" ? "high" : null);
-      results = await this.runWorkers({ threadId, items: withBrief([{ task: slash.text, taskType, provider: slash.provider, effort, readOnly: false }]), project, manual: true, unattended: options.scheduled === true || options.autonomous === true, turn }); // manual keeps the chosen seat ("Allow SAVE override"); unattended: the production gate counts
+      results = await this.runWorkers({ threadId, items: withBrief([{ task: slash.text, taskType, provider: slash.provider, effort, readOnly: false }]), project, manual: true, unattended: options.scheduled === true || options.autonomous === true, saveOverride: slashLiftsSave(options), turn }); // manual keeps the chosen seat; a scheduled task lifts SAVE only with its own tick (WRK-42); unattended: the production gate counts
     } else if (batchOk) {
       // v2.0.0 Int 5A: one isolated bee per target, then the integration / combined-verify build step (planWave sequences it last)
       this.store.addMessage(threadId, { role: "system", text: `Batch ${batchOk.batch.batchId}: ${batchOk.total} target(s) -> ${batchOk.integrationBranch}, then combined verification.`, meta: { batch: { batchId: batchOk.batch.batchId, total: batchOk.total, integrationBranch: batchOk.integrationBranch } } });
@@ -6171,7 +6286,7 @@ export class Orchestrator {
       if (options.deepResearch) parsed.plannedOps = null;
       if (turn?.stopped) return this.stoppedTurn(threadId);
       if (this.mode(threadId) === "review" && (items.length || parsed.plannedOps?.ops?.length)) {
-        return this.pause(threadId, { items, plannedOps: parsed.plannedOps, manual: Boolean(slash.provider), stepMessageId: queenMsg?.id || null, stepTitles: parsed.steps,
+        return this.pause(threadId, { items, plannedOps: parsed.plannedOps, manual: Boolean(slash.provider) && slashLiftsSave(options), stepMessageId: queenMsg?.id || null, stepTitles: parsed.steps,
           ...(options.workflowRun ? { workflowRun: options.workflowRun } : {}), context, research: options.deepResearch === true, userText: slash.text, resendText: originalText, workerBrief, workerBriefByCli, web, summary: parsed.reply || "Review the proposed work." });
       }
       if (parsed.plannedOps) this.applyOps(project, parsed.plannedOps, threadId);
@@ -7244,6 +7359,8 @@ export function buildUpdateResumePrompt(t) {
 const RETRY_TEXT_MAX = 20_000;
 /** v2.12.2: does this turn answer the user (a typed message or a card click), and not a schedule, a timer or the plan runner? */
 const userTurn = (o) => o?.scheduled !== true && o?.autonomous !== true && o?.planRun !== true && (typeof o?.chatText === "string" || o?.chatStartIntent !== undefined);
+/** v1.1.10 (WRK-42): a model shortcut lifts SAVE when the user typed it. In a scheduled task only the task's own "Allow SAVE override" does. */
+const slashLiftsSave = (o) => o?.scheduled !== true || o?.overrideSave === true;
 const noResend = (o) => ({ text: "", options: retryOptions(o) });
 
 /** The message options a retry or a quota resume carries: its web access and what kind of run it is, never the chat's own words. */
@@ -7251,7 +7368,7 @@ function retryOptions(o) {
   const out = {};
   if (o?.webSearch === true) out.webSearch = true;
   if (o?.deepResearch === true) out.deepResearch = true;
-  for (const k of ["planRun", "autonomous", "scheduled"]) if (o?.[k] === true) out[k] = true; // v1.1.7: a retry is still the same kind of run
+  for (const k of ["planRun", "autonomous", "scheduled", "overrideSave"]) if (o?.[k] === true) out[k] = true; // v1.1.7: a retry is still the same kind of run
   if (o?.workflowRun) out.workflowRun = o.workflowRun; // and still belongs to the same run of a saved workflow
   return out;
 }

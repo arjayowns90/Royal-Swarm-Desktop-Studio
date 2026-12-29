@@ -139,8 +139,9 @@ export function mountBrowserImportPanel(container) {
           parts.push(`${res.historyAdded || 0} history item${res.historyAdded === 1 ? "" : "s"} added`
             + (res.historyMerged ? `, ${res.historyMerged} merged` : ""));
         }
-        lastSummary = `Done: ${parts.join(" · ")}.`;
-        toast(lastSummary, { ms: 3200 });
+        const unread = (Array.isArray(res.errors) ? res.errors : []).map((e) => e?.error).filter(Boolean); // v1.1.10 (B3)
+        lastSummary = `Done: ${parts.join(" · ")}.${unread.length ? ` Not everything could be read: ${unread.join("; ")}. Close that browser and try again.` : ""}`;
+        toast(lastSummary, { ms: unread.length ? 8000 : 3200 });
       } catch (err) {
         lastSummary = `Import failed: ${String(err?.message || err)}`;
         toast(lastSummary, { error: true });

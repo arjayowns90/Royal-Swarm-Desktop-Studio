@@ -298,7 +298,7 @@ const HMD_INTERNAL_PROMPT_RES = [
   new RegExp(`^(?:Project: [^\\n]{1,1200}\\n)?(?:Isolated git worktree: [^\\n]{1,1200}\\n)?Task type: (?:${HMD_TASK_TYPES})\\s*$`, "m"), // worker bee brief
   /^You are [^\n]{1,120}, chatting directly with the user in (?:Royal-Swarm Desktop Studio|Hivemind Desktop) \(Direct model chat/, // Direct chat handoff
 ];
-const protoMarker = (name) => new RegExp(`^\\s*(?:#+\\s*)?\\**${name}\\**\\s*:`, "m");
+const protoMarker = (name) => new RegExp(`^[^\\S\\r\\n]*(?:#+[^\\S\\r\\n]*)?\\**${name}\\**[^\\S\\r\\n]*:`, "m");
 const PROTO_PLAN = protoMarker("DISPATCH_PLAN");
 const PROTO_OPS = protoMarker("PLANNED_OPS");
 /** A user turn that is really a Royal-Swarm-internal prompt (Queen context frame, worker brief, Direct handoff). */

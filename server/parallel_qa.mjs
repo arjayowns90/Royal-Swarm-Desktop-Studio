@@ -130,9 +130,12 @@ function alike(a, b) {
   const both = [...x].filter((w) => y.has(w)).length;
   return both / Math.min(x.size, y.size);
 }
+/** v1.1.10: two reports in the very same words are the same, also when they are too short to compare word by word ("UI is up"). */
+const plainTitle = (s) => String(s ?? "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}_]+/gu, " ").trim();
+const sameTitle = (a, b) => { const t = plainTitle(a.title); return Boolean(t) && t === plainTitle(b.title); };
 function sameProblem(a, b) {
   if (a.target && b.target) return a.target === b.target;
-  const near = alike(a.title, b.title);
+  const near = sameTitle(a, b) ? 1 : alike(a.title, b.title);
   if (a.file && b.file) return a.file.toLowerCase() === b.file.toLowerCase() && (a.line && b.line ? Math.abs(a.line - b.line) <= 5 && near >= 0.3 : near >= 0.5);
   return near >= 0.6;
 }
@@ -140,8 +143,38 @@ function sameProblem(a, b) {
 function surelySame(a, b) {
   if (a.target && b.target) return a.target === b.target;
   if (String(a.file || "").toLowerCase() !== String(b.file || "").toLowerCase()) return false;
-  const x = wordsOf(a.title); const y = wordsOf(b.title); const both = [...x].filter((w) => y.has(w)).length; const share = both / Math.max(x.size, y.size, 1);
-  return both >= 2 && (a.file && a.line && b.line ? Math.abs(a.line - b.line) <= 5 && share >= 0.5 : share >= 0.75);
+  if (a.file && a.line && b.line && Math.abs(a.line - b.line) > 5) return false;
+  if (a.file && sameTitle(a, b)) return true;
+  const share = shareOf(a, b);
+  return share !== null && (a.file && a.line && b.line ? share > 0.5 : share >= 0.75); // v1.1.10: "Missing null check on user" and "Missing await on user save" share just half
+}
+/** How much of the longer title both have, or null when it is less than two words. */
+function shareOf(a, b) {
+  const x = wordsOf(a.title); const y = wordsOf(b.title); const both = [...x].filter((w) => y.has(w)).length;
+  return both >= 2 ? both / Math.max(x.size, y.size, 1) : null;
+}
+/** v1.1.10: one model that lists two problems means two, unless the words really are the same. Another model may word the same problem differently. */
+function joins(reports, f) {
+  return reports.every((r) => !r.seat || !f.seat || r.seat !== f.seat || (r.target && r.target === f.target) || (surelySame(r, f) && (sameTitle(r, f) || shareOf(r, f) >= 0.75)));
+}
+/**
+ * v1.1.10: which of the old entries does a new list name again? -> Map(old -> new). One new entry stands for one old entry, the surest pair first,
+ * so two old problems never disappear behind one new report.
+ */
+function foundAgain(olds, news) {
+  const pairs = new Map(); const taken = new Set();
+  for (const same of [surelySame, sameProblem]) for (const o of olds) {
+    if (pairs.has(o)) continue;
+    const hit = news.find((x) => !taken.has(x) && same(x, o));
+    if (hit) { pairs.set(o, hit); taken.add(hit); }
+  }
+  return pairs;
+}
+/** What the older record knew (who saw it, where, the proof) goes on with the newer one. */
+function carryOver(to, old) {
+  for (const k of ["lanes", "seats", "views", "steps", "parts"]) to[k] = [...new Set([...(to[k] || []), ...(old[k] || [])])];
+  const known = new Set(to.evidence.map((e) => `${e.seat}|${e.text}`));
+  to.evidence = [...to.evidence, ...old.evidence.filter((e) => !known.has(`${e.seat}|${e.text}`))].slice(0, 6);
 }
 /**
  * One list from both lanes. raw: [{ lane, seat, title, file?, line?, severity, evidence, measured?, target?, view?, step?, part? }].
@@ -150,7 +183,7 @@ function surelySame(a, b) {
 export function mergeFindings(raw) {
   const out = []; const from = new Map(); // entry -> the reports it was joined from
   for (const f of raw) {
-    let m = out.find((o) => sameProblem(o, f));
+    let m = out.find((o) => sameProblem(o, f) && joins(from.get(o), f));
     if (!m) { m = { id: `f${out.length + 1}`, title: f.title, file: f.file || "", line: f.line || null, severity: f.severity || "medium", measured: false, lanes: [], seats: [], views: [], steps: [], parts: [], evidence: [], target: f.target || null, status: "open" }; out.push(m); from.set(m, []); }
     from.get(m).push(f);
     const put = (list, v) => { if (v !== null && v !== undefined && v !== "" && !list.includes(v)) list.push(v); };
@@ -271,12 +304,17 @@ export async function runParallelQa({ freeze, partsOf, codeCheck, liveTest, conf
     const covered = new Set(parts.flatMap((p) => p.files));
     now = await round({ parts, live }, frozen);
     const back = now.findings.filter((f) => f.status !== "not_real");
+    const pairs = foundAgain(todo, back);
+    const rest = now.findings.filter((x) => ![...pairs.values()].includes(x));
+    const known = foundAgain(kept, rest); // v1.1.10: an older open problem that is reported again is one entry, with the newer verdict
+    for (const [old, fresh] of known) carryOver(fresh, old);
+    const ruledOut = [...known.values()].filter((x) => x.status === "not_real");
     const after = todo.map((f) => {
-      const again = back.find((x) => sameProblem(x, f));
+      const again = pairs.get(f);
       const checked = !now.failed.some((c) => f.lanes.includes(c.lane)) && (!f.lanes.includes("code_check") || (placeOf.get(f).length > 0 && placeOf.get(f).every((x) => covered.has(x))));
       return again ? null : { ...f, status: checked ? "fixed" : "fixed_unchecked" };
     }).filter(Boolean);
-    state.findings = [...back, ...after, ...kept].map((f, i) => ({ ...f, id: `f${i + 1}` })); tell();
+    state.findings = [...back, ...after, ...ruledOut, ...kept.filter((f) => !known.has(f))].map((f, i) => ({ ...f, id: `f${i + 1}` })); tell();
   }
 
   const left = state.findings.filter((f) => ["confirmed", "open", "fixed_unchecked"].includes(f.status));

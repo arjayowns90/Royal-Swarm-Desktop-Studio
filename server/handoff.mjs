@@ -11,6 +11,7 @@
 //   error-safe, so it can never break or slow down message saving.
 import fs from "node:fs";
 import path from "node:path";
+import { safeSlice } from "./context_meter.mjs";
 import { writeFileAtomic } from "./state_store.mjs";
 
 export const HANDOFF_DIR = "handoff";
@@ -64,7 +65,7 @@ export function handoffPath(dataDir, t) {
   return file;
 }
 
-const oneLine = (s, n = 200) => String(s ?? "").replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim().slice(0, n);
+const oneLine = (s, n = 200) => safeSlice(String(s ?? "").replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim(), 0, n);
 const iso = (at) => (Number.isFinite(at) && at > 0 ? new Date(at).toISOString() : "");
 const tick = (s) => `\`${String(s).replace(/`/g, "'")}\``;
 
@@ -130,7 +131,7 @@ export function selectHandoffTurns(thread, messages) {
 function turnBlock(n, { msg: m, checkpoints }, ctx) {
   const lines = [`### ${n}. ${roleLabel(m, ctx.sourceCli)}${iso(m.at) ? ` · ${iso(m.at)}` : ""}`, ""];
   let text = String(m.text ?? "").replace(/\r\n/g, "\n").trim();
-  if (text.length > HANDOFF_TEXT_MAX) text = `${text.slice(0, HANDOFF_TEXT_MAX)}\n\n… (message truncated, ${text.length - HANDOFF_TEXT_MAX} more characters)`;
+  if (text.length > HANDOFF_TEXT_MAX) text = `${safeSlice(text, 0, HANDOFF_TEXT_MAX)}\n\n… (message truncated, ${text.length - HANDOFF_TEXT_MAX} more characters)`;
   lines.push(text || "_(no text)_", "");
   const atts = attachmentLines(m, ctx.dataDir);
   if (atts.length) lines.push("**Attachments:**", ...atts.map((a) => `- ${a}`), "");

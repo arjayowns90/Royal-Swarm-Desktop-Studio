@@ -38,6 +38,7 @@ import { normalizeLinkClick, LINK_CLICK_DEFAULTS } from "../web/link_click.js"; 
 import { normalizeBgMode, normalizeSlideshow, normalizeZoneBackgrounds, normalizeScopedBackgrounds, migrateBackgrounds, migrateZoneBackgrounds, copyPanelImage, bgZoneId, bgImageKey, clearPanelImage, DEFAULT_SLIDESHOW } from "./backgrounds.mjs";
 import { createStudioStore, PAUSED_ON_RESTART } from "./studio_store.mjs"; // v2.6.0 Studio rows (SQLite only)
 import { normalizeDeptPath } from "./studio_ownership.mjs"; // v2.6.0
+import { endOfPlanSection, insertPlanRows, planTextOf, readPlanText, setPlanBox } from "./plan_text.mjs"; // v1.1.10
 import { normalizeBrowserApprovals } from "./browser_approvals.mjs"; // v2.4.4 (BRW-04) revocable agent browser approval scopes
 
 export { STYLES, normalizeAppearance, migrateAppearance, DEFAULT_APPEARANCE, normalizeLayout, migrateLayout, defaultLayout, normalizeKeybinds, migrateKeybinds };
@@ -934,7 +935,7 @@ export const UPDATE_RESUME_MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
 const UPDATE_RESUME_PROTOCOLS = ["full_tilt", "normal", "wind_down", "end_now"];
 const clipStr = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
 /** The saved message options of waiting work: its web access and what kind of run it is. Every other flag is dropped. */
-const RESUMED_FLAGS = Object.freeze(["webSearch", "deepResearch", "scheduled", "planRun", "autonomous"]);
+const RESUMED_FLAGS = Object.freeze(["webSearch", "deepResearch", "scheduled", "planRun", "autonomous", "overrideSave"]);
 const plainOptions = (o) => (isPlainObject(o) ? Object.fromEntries(RESUMED_FLAGS.filter((k) => o[k] === true).map((k) => [k, true])) : {});
 const jsonCopy = (v) => { try { return JSON.parse(JSON.stringify(v)); } catch { return {}; } };
 
@@ -1003,6 +1004,7 @@ export function normalizePlanRun(raw, projectId = null) {
     active: raw.active === true && (PLAN_RUN_ARMED.includes(status) || status === "paused"),
     status,
     currentWaveTitle: clipStr(raw.currentWaveTitle, 300),
+    waveNth: planInt(raw.waveNth, 0, 100_000, 0), // v1.1.10: which one of the waves with this title (0 = the first)
     attemptsOnWave: planInt(raw.attemptsOnWave, 0, 99, 1),
     zeroProgressPasses: planInt(raw.zeroProgressPasses, 0, 99, 0),
     lastOpenCount: planInt(raw.lastOpenCount, 0, 100_000, 0),
@@ -4492,20 +4494,8 @@ export function applyPlannedOps(plannedPath, payload, opts = {}) {
   const result = { ok: true, applied: [], skipped: [], path: plannedPath, written: false };
   if (!fs.existsSync(plannedPath)) return { ...result, ok: false, error: "planned.md not found" };
   const original = fs.readFileSync(plannedPath, "utf8");
-  const eol = original.includes("\r\n") ? "\r\n" : "\n";
-  const trailing = original.endsWith(eol);
-  const lines = original.split(/\r?\n/);
-  if (trailing) lines.pop();
-
-  const findItem = (match, checked) => {
-    const re = checked ? /^(\s*[-*+]\s+)\[[xX]\](\s+)(.*)$/ : /^(\s*[-*+]\s+)\[ \](\s+)(.*)$/;
-    const hits = [];
-    lines.forEach((l, i) => {
-      const m = l.match(re);
-      if (m && m[3].includes(match)) hits.push(i);
-    });
-    return hits;
-  };
+  const plan = readPlanText(original);
+  const findItem = (match, checked) => plan.rows.flatMap((r, i) => (r.item && r.item.done === checked && r.item.raw.includes(match) ? [i] : []));
 
   for (const op of ops) {
     const kind = op?.op;
@@ -4524,16 +4514,15 @@ export function applyPlannedOps(plannedPath, payload, opts = {}) {
         continue;
       }
       const i = hits[0];
-      lines[i] = kind === "tick" ? lines[i].replace(/\[ \]/, "[x]") : lines[i].replace(/\[[xX]\]/, "[ ]");
+      setPlanBox(plan.rows[i], kind === "tick");
       result.applied.push({ op, line: i + 1 });
     } else if (kind === "append_wave") {
       if (!op.title || !Array.isArray(op.items)) {
         result.skipped.push({ op, reason: "title and items required" });
         continue;
       }
-      if (lines.length && lines[lines.length - 1].trim() !== "") lines.push("");
-      lines.push(`## ${String(op.title).replace(/[\r\n]+/g, " ").trim()}`);
-      for (const it of op.items) lines.push(`- [ ] ${String(it).replace(/[\r\n]+/g, " ").trim()}`);
+      const gap = plan.rows.length && plan.rows.at(-1).text.trim() !== "" ? [""] : [];
+      insertPlanRows(plan, plan.rows.length, [...gap, `## ${String(op.title).replace(/[\r\n]+/g, " ").trim()}`, ...op.items.map((it) => `- [ ] ${String(it).replace(/[\r\n]+/g, " ").trim()}`)]);
       result.applied.push({ op });
     } else if (kind === "append_item") {
       if (!op.text) {
@@ -4542,18 +4531,14 @@ export function applyPlannedOps(plannedPath, payload, opts = {}) {
       }
       const text = `- [ ] ${String(op.text).replace(/[\r\n]+/g, " ").trim()}`;
       if (op.heading) {
-        const h = lines.findIndex((l) => /^#{1,6}\s/.test(l) && l.replace(/^#{1,6}\s+/, "").trim() === String(op.heading).trim());
+        const h = plan.rows.findIndex((r) => r.heading !== null && r.heading === String(op.heading).trim());
         if (h < 0) {
           result.skipped.push({ op, reason: "heading not found" });
           continue;
         }
-        let j = h + 1;
-        while (j < lines.length && !/^#{1,6}\s/.test(lines[j])) j++;
-        let k = j;
-        while (k > h + 1 && lines[k - 1].trim() === "") k--;
-        lines.splice(k, 0, text);
+        insertPlanRows(plan, endOfPlanSection(plan, h), [text]);
       } else {
-        lines.push(text);
+        insertPlanRows(plan, plan.rows.length, [text]);
       }
       result.applied.push({ op });
     } else {
@@ -4562,7 +4547,7 @@ export function applyPlannedOps(plannedPath, payload, opts = {}) {
   }
 
   if (!result.applied.length) return result;
-  const next = lines.join(eol) + (trailing ? eol : "");
+  const next = planTextOf(plan);
   if (next === original) return result;
   fs.copyFileSync(plannedPath, `${plannedPath}.bak`);
   writeFileAtomic(plannedPath, next);
@@ -4578,19 +4563,15 @@ export function togglePlannedLine(plannedPath, lineIndex, done, { expectText } =
     throw Object.assign(new Error("line must be a non-negative integer"), { status: 400 });
   if (typeof done !== "boolean") throw Object.assign(new Error("done must be true or false"), { status: 400 });
   const original = fs.readFileSync(plannedPath, "utf8");
-  const eol = original.includes("\r\n") ? "\r\n" : "\n";
-  const trailing = original.endsWith(eol);
-  const lines = original.split(/\r?\n/);
-  if (trailing) lines.pop();
-  if (lineIndex >= lines.length) throw Object.assign(new Error("line index out of range"), { status: 400 });
-  const cur = lines[lineIndex];
-  const cm = /^\s*[-*+]\s+\[([ xX])\]\s+(.*)$/.exec(cur);
-  if (!cm) throw Object.assign(new Error("selected line is not a checklist item"), { status: 400 });
+  const plan = readPlanText(original);
+  if (lineIndex >= plan.rows.length) throw Object.assign(new Error("line index out of range"), { status: 400 });
+  const { item } = plan.rows[lineIndex];
+  if (!item) throw Object.assign(new Error("selected line is not a checklist item"), { status: 400 });
   // v1.2.26 audit: the panel sends the item text it showed; lines shifted by a bee edit must not tick a neighbour
-  if (typeof expectText === "string" && cm[2].trim() !== expectText.trim())
+  if (typeof expectText === "string" && item.text !== expectText.trim())
     throw Object.assign(new Error("planned.md changed on disk - reload the plan and try again"), { status: 409 });
-  lines[lineIndex] = done ? cur.replace(/\[[ xX]\]/, "[x]") : cur.replace(/\[[ xX]\]/, "[ ]");
-  const next = lines.join(eol) + (trailing ? eol : "");
+  if (item.done !== done) setPlanBox(plan.rows[lineIndex], done);
+  const next = planTextOf(plan);
   if (next !== original) {
     fs.copyFileSync(plannedPath, `${plannedPath}.bak`);
     writeFileAtomic(plannedPath, next);
@@ -4611,34 +4592,13 @@ export function addPlannedItem(plannedPath, { waveTitle = "", text = "" } = {}) 
     return { ok: true, created: true, text: content };
   }
   const original = fs.readFileSync(plannedPath, "utf8");
-  const eol = original.includes("\r\n") ? "\r\n" : "\n";
-  const trailing = original.endsWith(eol);
-  const lines = original.split(/\r?\n/);
-  if (trailing) lines.pop();
-  let h = -1;
-  if (cleanWave) {
-    h = lines.findIndex((l) => /^#{1,6}\s/.test(l) && l.replace(/^#{1,6}\s+/, "").trim().toLowerCase() === cleanWave.toLowerCase());
-  } else {
-    // Default to the last heading that already has checklist items (or the last heading overall)
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (/^#{1,6}\s/.test(lines[i])) {
-        h = i;
-        break;
-      }
-    }
-  }
-  if (h >= 0) {
-    let j = h + 1;
-    while (j < lines.length && !/^#{1,6}\s/.test(lines[j])) j++;
-    let k = j;
-    while (k > h + 1 && lines[k - 1].trim() === "") k--;
-    lines.splice(k, 0, itemLine);
-  } else {
-    if (lines.length && lines[lines.length - 1].trim() !== "") lines.push("");
-    lines.push(`## ${cleanWave || "Wave 1"}`);
-    lines.push(itemLine);
-  }
-  const next = lines.join(eol) + eol;
+  const plan = readPlanText(original);
+  // Without a wave the item goes under the last heading
+  const h = cleanWave ? plan.rows.findIndex((r) => r.heading !== null && r.heading.toLowerCase() === cleanWave.toLowerCase()) : plan.rows.findLastIndex((r) => r.heading !== null);
+  if (h >= 0) insertPlanRows(plan, endOfPlanSection(plan, h), [itemLine]);
+  else insertPlanRows(plan, plan.rows.length, [...(plan.rows.length && plan.rows.at(-1).text.trim() !== "" ? [""] : []), `## ${cleanWave || "Wave 1"}`, itemLine]);
+  if (!plan.rows.at(-1).eol) plan.rows.at(-1).eol = plan.rows.at(-2)?.eol || plan.eol;
+  const next = planTextOf(plan);
   fs.copyFileSync(plannedPath, `${plannedPath}.bak`);
   writeFileAtomic(plannedPath, next);
   return { ok: true, created: false, text: next };

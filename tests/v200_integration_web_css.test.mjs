@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { REMOTE_COMPANION_CSP } from "../server/v2_routes.mjs";
+import { REMOTE_GATEWAY_CSP } from "../server/remote_gateway.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (...p) => readFileSync(path.join(root, ...p), "utf8");
@@ -55,14 +57,16 @@ describe("v2.0.0 integration: GPU-safe module CSS", () => {
 });
 
 describe("v2.0.0 integration: remote companion shell", () => {
-  test("strict meta CSP", () => {
+  test("strict meta CSP; frame-ancestors is in both HTTP headers (a browser ignores it in the page)", () => {
     const m = html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/);
     assert.ok(m, "CSP meta present");
     const csp = m[1];
-    for (const d of ["default-src 'self'", "script-src 'self'", "connect-src 'self'", "form-action 'none'", "frame-ancestors 'none'"]) {
+    for (const d of ["default-src 'self'", "script-src 'self'", "connect-src 'self'", "form-action 'none'"]) {
       assert.ok(csp.includes(d), `CSP includes ${d}`);
     }
     assert.doesNotMatch(csp, /script-src[^;]*'unsafe-(inline|eval)'/);
+    assert.doesNotMatch(csp, /frame-ancestors/);
+    for (const header of [REMOTE_COMPANION_CSP, REMOTE_GATEWAY_CSP]) assert.equal(header, `${csp}; frame-ancestors 'none'`);
   });
 
   test("no inline script bodies and no inline event handlers", () => {

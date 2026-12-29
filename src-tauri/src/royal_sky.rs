@@ -218,15 +218,33 @@ fn adapter(name: &str, vendor_id: u32, vram_bytes: u64, software_flag: bool) -> 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rect(pub i32, pub i32, pub i32, pub i32);
 
+/// Stands in for a black place that cannot be worked out: then everything is black.
+const EVERYWHERE: Rect = Rect(i32::MIN, i32::MIN, i32::MAX, i32::MAX);
+
+/// v1.1.10: programs report their own rectangles, so any number can come in. Nothing here overflows, and a result that no longer
+/// fits is None: it is never moved to a place that looks valid.
 impl Rect {
+    /// The real width and height, whatever the numbers are.
+    fn span(&self) -> (i64, i64) {
+        (i64::from(self.2) - i64::from(self.0), i64::from(self.3) - i64::from(self.1))
+    }
+    /// For the middle only: a side that does not fit stops at the last number there is, and left + w / 2 always fits.
     fn w(&self) -> i32 {
-        self.2 - self.0
+        self.2.saturating_sub(self.0)
     }
     fn h(&self) -> i32 {
-        self.3 - self.1
+        self.3.saturating_sub(self.1)
+    }
+    /// Width and height as a picture or a screen can have them.
+    fn size(&self) -> Option<(i32, i32)> {
+        let (w, h) = (i32::try_from(self.span().0).ok()?, i32::try_from(self.span().1).ok()?);
+        (w > 0 && h > 0).then_some((w, h))
+    }
+    fn area(&self) -> i64 {
+        self.span().0.max(0).saturating_mul(self.span().1.max(0))
     }
     fn empty(&self) -> bool {
-        self.w() <= 0 || self.h() <= 0
+        self.2 <= self.0 || self.3 <= self.1
     }
     fn has(&self, x: i32, y: i32) -> bool {
         x >= self.0 && y >= self.1 && x < self.2 && y < self.3
@@ -234,11 +252,17 @@ impl Rect {
     fn cut(&self, o: &Rect) -> Rect {
         Rect(self.0.max(o.0), self.1.max(o.1), self.2.min(o.2), self.3.min(o.3))
     }
-    fn shift(&self, dx: i32, dy: i32) -> Rect {
-        Rect(self.0 + dx, self.1 + dy, self.2 + dx, self.3 + dy)
+    fn shift(&self, dx: i64, dy: i64) -> Option<Rect> {
+        let to = |v: i32, d: i64| i64::from(v).checked_add(d).and_then(|n| i32::try_from(n).ok());
+        Some(Rect(to(self.0, dx)?, to(self.1, dy)?, to(self.2, dx)?, to(self.3, dy)?))
     }
+    /// The same place seen from the corner of the screen.
+    fn on(&self, screen: &Rect) -> Option<Rect> {
+        self.shift(-i64::from(screen.0), -i64::from(screen.1))
+    }
+    /// Only for black places: it can only get bigger, up to the last number there is.
     fn grow(&self, m: i32) -> Rect {
-        Rect(self.0 - m, self.1 - m, self.2 + m, self.3 + m)
+        Rect(self.0.saturating_sub(m), self.1.saturating_sub(m), self.2.saturating_add(m), self.3.saturating_add(m))
     }
 }
 
@@ -266,7 +290,7 @@ fn password_placed(field: &Rect, window: &Rect, scrolled_away: bool) -> bool {
     !field.empty() && (scrolled_away || !field.cut(window).empty())
 }
 fn near(a: (i32, i32), b: (i32, i32), slack: i32) -> bool {
-    (a.0 - b.0).abs() <= slack && (a.1 - b.1).abs() <= slack
+    u32::try_from(slack).is_ok_and(|s| a.0.abs_diff(b.0) <= s && a.1.abs_diff(b.1) <= s)
 }
 /// Runs as administrator, has more rights than we have, or could not be asked. Judged by its own level: when Royal-Swarm
 /// itself runs as administrator, such a window is still one that needs the warning.

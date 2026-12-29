@@ -12,6 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { isUncPath } from "./local_open.mjs";
+import { createSafeJson, isPlainObject, wrongShape } from "./safe_json_store.mjs";
 
 export const ACCOUNT_ENV_VARS = Object.freeze({
   claude: "CLAUDE_CONFIG_DIR",
@@ -104,13 +105,14 @@ export function createAccountStore({ dataDir, now = Date.now } = {}) {
   let accounts = [];
   let policy = sanitizePolicy(null);
 
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (parsed && Array.isArray(parsed.accounts)) accounts = parsed.accounts.map(sanitizeRecord).filter(Boolean);
-    policy = sanitizePolicy(parsed && parsed.policy);
-  } catch {}
-
-  const persist = () => atomicWriteJson(file, {
+  // v1.1.10 (DAT-21): a file that is busy or damaged is never taken for "no accounts yet"
+  const disk = createSafeJson({
+    file, dataDir, what: "Your accounts", now,
+    decode: (j, lost) => ({ accounts: (Array.isArray(j?.accounts) ? j.accounts : wrongShape()).map((r) => sanitizeRecord(r) || lost()).filter(Boolean), policy: sanitizePolicy(j.policy) }),
+    adopt: (v) => { accounts = v?.accounts || []; policy = v?.policy || sanitizePolicy(null); },
+    write: (doc) => atomicWriteJson(file, doc),
+  });
+  const persist = () => disk.save({
     version: 1,
     accounts: accounts.map((a) => Object.fromEntries(RECORD_KEYS.map((k) => [k, a[k]]))),
     policy,
@@ -120,6 +122,7 @@ export function createAccountStore({ dataDir, now = Date.now } = {}) {
   function add({ provider, label, configDir } = {}) {
     if (!isValidProvider(provider)) throw badRequest(`unknown provider: ${String(provider)}`);
     const dir = normalizeConfigDir(configDir);
+    disk.ready();
     const key = dirKey(dir);
     if (accounts.some((a) => a.provider === provider && dirKey(a.configDir) === key)) {
       throw badRequest("another account for this provider already uses that configDir");
@@ -138,6 +141,7 @@ export function createAccountStore({ dataDir, now = Date.now } = {}) {
   }
 
   function remove(id) {
+    disk.ready();
     const idx = accounts.findIndex((a) => a.id === id);
     if (idx < 0) return false;
     const [gone] = accounts.splice(idx, 1);
@@ -148,15 +152,18 @@ export function createAccountStore({ dataDir, now = Date.now } = {}) {
   }
 
   function list({ provider } = {}) {
+    disk.fresh();
     return accounts.filter((a) => !provider || a.provider === provider).map(clone);
   }
 
   function getActive(provider) {
+    disk.fresh();
     return clone(accounts.find((a) => a.provider === provider && a.active) || null);
   }
 
   function setActive(provider, id) {
     if (!isValidProvider(provider)) throw badRequest(`unknown provider: ${String(provider)}`);
+    disk.ready();
     const target = accounts.find((a) => a.id === id && a.provider === provider);
     if (!target) throw badRequest("account not found for this provider");
     for (const a of accounts) if (a.provider === provider) a.active = a.id === id;
@@ -166,6 +173,7 @@ export function createAccountStore({ dataDir, now = Date.now } = {}) {
 
   function getPolicy(provider) {
     if (!isValidProvider(provider)) throw badRequest(`unknown provider: ${String(provider)}`);
+    disk.fresh();
     return { ...policy[provider] };
   }
 
@@ -175,6 +183,7 @@ export function createAccountStore({ dataDir, now = Date.now } = {}) {
     if (autoRotate === true && tosAcknowledged !== true) {
       throw badRequest("autoRotate requires tosAcknowledged: true for this provider");
     }
+    disk.ready();
     policy[provider] = { autoRotate: autoRotate === true, tosAcknowledged: tosAcknowledged === true };
     persist();
     return { ...policy[provider] };
@@ -346,19 +355,39 @@ export function createMachineQuotaStore({ dataDir, now = Date.now } = {}) {
   if (typeof dataDir !== "string" || !dataDir) throw new Error("dataDir is required");
   const file = path.join(dataDir, MACHINE_QUOTAS_FILE);
   let localId = null; let machines = [];
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-    if (typeof parsed?.localMachineId === "string" && MACHINE_ID_RE.test(parsed.localMachineId)) localId = parsed.localMachineId;
-    for (const m of Array.isArray(parsed?.machines) ? parsed.machines : []) {
-      try { machines.push({ ...validateMachineSnapshot(m, { now }), source: m.source === "peer" ? "peer" : "import", ...(typeof m.peerUrl === "string" ? { peerUrl: m.peerUrl.slice(0, 300) } : {}) }); } catch { /* drop a corrupt entry */ }
-    }
-  } catch { /* first run */ }
-  const persist = () => atomicWriteJson(file, { version: 1, localMachineId: localId, machines });
-  if (!localId) { localId = `m_${crypto.randomBytes(9).toString("base64url")}`; try { persist(); } catch { /* read-only data dir: id stays in memory */ } }
+  // v1.1.10 (DAT-21): this store writes at its first start, so a file that is busy or damaged must not look like a first start
+  const disk = createSafeJson({
+    file, dataDir, what: "The usage of your other PCs", now,
+    decode(j, lost) {
+      const out = { localId: null, machines: [] };
+      if (!isPlainObject(j)) wrongShape();
+      if (typeof j.localMachineId === "string" && MACHINE_ID_RE.test(j.localMachineId)) out.localId = j.localMachineId; else lost();
+      if (j.machines !== undefined && !Array.isArray(j.machines)) wrongShape();
+      for (const m of j.machines || []) {
+        try { out.machines.push({ ...validateMachineSnapshot(m, { now }), source: m.source === "peer" ? "peer" : "import", ...(typeof m.peerUrl === "string" ? { peerUrl: m.peerUrl.slice(0, 300) } : {}) }); } catch { lost(); }
+      }
+      return out;
+    },
+    adopt: (v) => { localId = v?.localId || localId; machines = v?.machines || []; },
+    write: (doc) => atomicWriteJson(file, doc),
+  });
+  const persist = () => disk.save({ version: 1, localMachineId: localId, machines });
+  /** The id is made once. While the file cannot be read, none is made up: it would replace the saved one. */
+  function identity() {
+    disk.fresh();
+    if (localId) return localId;
+    if (disk.status() === "busy") disk.ready();
+    if (localId) return localId;
+    localId = `m_${crypto.randomBytes(9).toString("base64url")}`;
+    try { disk.ready(); persist(); } catch { /* read-only data dir: id stays in memory */ }
+    return localId;
+  }
+  try { identity(); } catch { /* the file is busy: asked again with the first use */ }
 
   function upsert(raw, { source = "import", peerUrl = null } = {}) {
     const snap = validateMachineSnapshot(raw, { now });
-    if (snap.machineId === localId) throw badRequest("that snapshot came from this machine");
+    disk.ready();
+    if (snap.machineId === identity()) throw badRequest("that snapshot came from this machine");
     const rec = { ...snap, source: source === "peer" ? "peer" : "import", ...(peerUrl ? { peerUrl: String(peerUrl).slice(0, 300) } : {}) };
     // v2.4.2 R2-M8: monotonic — an older snapshot of a machine never overwrites a newer one already pooled.
     const existing = machines.find((m) => m.machineId === snap.machineId);
@@ -370,12 +399,13 @@ export function createMachineQuotaStore({ dataDir, now = Date.now } = {}) {
     return { ...rec };
   }
   function remove(machineId) {
+    disk.ready();
     const before = machines.length;
     machines = machines.filter((m) => m.machineId !== machineId);
     if (machines.length === before) return false;
     persist();
     return true;
   }
-  const list = () => machines.map((m) => ({ ...m, providers: { ...m.providers } }));
-  return { file, localMachineId: () => localId, upsert, remove, list };
+  const list = () => { disk.fresh(); return machines.map((m) => ({ ...m, providers: { ...m.providers } })); };
+  return { file, localMachineId: identity, upsert, remove, list };
 }

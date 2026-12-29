@@ -9,6 +9,8 @@
 //    file is left alone. The current version is copied to rejected/ first.
 //  - Replacing is temp file (same folder) + rename, with every step in an append-only journal, so an interrupted restore
 //    is reported as partial and never continues by itself.
+//  - v1.1.10: a new link or junction is reported as a change by the place it names. It is never opened or followed, and
+//    putting files back removes only the link itself.
 //
 // Layout: <projectHash>/blobs/<sha256>  manifests/<snapshotId>.json  rejected/<restoreId>/<path>  journals/<restoreId>.jsonl
 import crypto from "node:crypto";
@@ -93,6 +95,17 @@ function parentsAreReal(root, rel) {
   return true;
 }
 
+/** Is a plain file where a folder above `rel` should be? */
+function fileAbove(root, rel) {
+  const segs = rel.split("/");
+  return segs.slice(0, -1).some((_, i) => { const st = lstatOrNull(path.join(root, ...segs.slice(0, i + 1))); return Boolean(st) && !st.isSymbolicLink() && !st.isDirectory(); });
+}
+
+/** v1.1.10: what a link is, without following it: a hash of the place it names. null = it cannot be told. */
+function linkHash(abs) {
+  try { return crypto.createHash("sha256").update(`link\0${fs.readlinkSync(abs)}`).digest("hex"); } catch { return null; }
+}
+
 /** Windows reparse check beyond symlinks / junctions: the folder's real path must be itself, not some other place. */
 function isReparseDir(abs) {
   if (process.platform !== "win32") return false;
@@ -119,11 +132,11 @@ async function walk(absRoot, relRoot, { onFile, onDir, onSkip, onError }) {
       let st;
       try { st = lstatOrNull(p); } catch (e) { onError(r, e); continue; }
       if (!st) continue; // vanished while walking
-      if (st.isSymbolicLink()) { onSkip(r, "link"); continue; }
+      if (st.isSymbolicLink()) { onSkip(r, "link", p); continue; }
       if (st.isDirectory()) {
         const verdict = onDir(r, name);
         if (verdict === false) continue;
-        if (isReparseDir(p)) onSkip(r, "link"); else dirs.push([p, r]);
+        if (isReparseDir(p)) onSkip(r, "link", p); else dirs.push([p, r]);
       } else if (st.isFile()) {
         if (onFile(r, p, st) === false) return;
       } else onSkip(r, "special_file");
@@ -147,17 +160,18 @@ function cleanFolders(list) {
 /**
  * List the regular files inside `owns` (minus `exclude`, the folders of nested departments). Links, junctions, unsafe
  * names and build output are skipped and reported. Returns { ok, files: [{ relPath, absPath, size, mtimeMs, mode }],
- * bytes, skipped, errors }; ok is false when the budget is exceeded or something could not be read.
+ * bytes, skipped, links: [{ relPath, hash }], errors }; ok is false when the budget is exceeded or something could not be read.
  */
 export async function scanOwnedFiles(projectPath, owns, { exclude = [], maxBytes = DEFAULT_MAX_BYTES, maxFiles = DEFAULT_MAX_FILES } = {}) {
   const own = cleanFolders(owns);
-  if (!own.ok) return { ...own, files: [], bytes: 0, skipped: [], errors: [] };
+  if (!own.ok) return { ...own, files: [], bytes: 0, skipped: [], links: [], errors: [] };
   const ex = cleanFolders(exclude);
-  if (!ex.ok) return { ...ex, files: [], bytes: 0, skipped: [], errors: [] };
+  if (!ex.ok) return { ...ex, files: [], bytes: 0, skipped: [], links: [], errors: [] };
   const exKeys = ex.paths.map(keyOf);
   const excluded = (rel) => exKeys.some((e) => insideKey(keyOf(rel), e));
   const files = new Map();
   const skipped = [];
+  const links = new Map();
   const errors = [];
   let bytes = 0;
   let over = false;
@@ -168,7 +182,10 @@ export async function scanOwnedFiles(projectPath, owns, { exclude = [], maxBytes
     over = files.size > maxFiles || bytes > maxBytes;
     return !over;
   };
-  const onSkip = (relPath, reason) => skipped.push({ relPath, reason });
+  const onSkip = (relPath, reason, linkAt = null) => {
+    skipped.push({ relPath, reason });
+    if (linkAt && !excluded(relPath) && !relPath.split("/").some(isChurnDir)) links.set(keyOf(relPath), { relPath, hash: linkHash(linkAt) });
+  };
   const onError = (relPath, e) => errors.push({ relPath, error: String(e?.code || e?.message || e) });
   for (const root of own.paths) {
     if (over) break;
@@ -176,7 +193,7 @@ export async function scanOwnedFiles(projectPath, owns, { exclude = [], maxBytes
     if (!parentsAreReal(projectPath, root)) { onSkip(root, "link"); continue; }
     const st = lstatOrNull(abs);
     if (!st) continue; // a department may own a folder that does not exist yet
-    if (st.isSymbolicLink() || (st.isDirectory() && isReparseDir(abs))) { onSkip(root, "link"); continue; }
+    if (st.isSymbolicLink() || (st.isDirectory() && isReparseDir(abs))) { onSkip(root, "link", abs); continue; }
     if (st.isFile()) { add(root, abs, st); continue; }
     await walk(abs, root, {
       onFile: add, onSkip, onError,
@@ -184,14 +201,14 @@ export async function scanOwnedFiles(projectPath, owns, { exclude = [], maxBytes
     });
   }
   const list = [...files.values()].sort(byRel);
-  const base = { files: list, bytes, skipped, errors };
+  const base = { files: list, bytes, skipped, links: [...links.values()].sort(byRel), errors };
   if (over) return refuse("over_budget", `This department has more than ${maxFiles} files or ${Math.round(maxBytes / (1024 * 1024))} MB to save. Choose smaller folders or use a worktree.`, base);
   if (errors.length) return refuse("unreadable", `${errors.length} file(s) or folder(s) could not be read.`, base);
   return { ok: true, ...base };
 }
 
 /** Size + time of every file outside the department, plus how many build-output files changed since `sinceMs`. */
-async function scanOutside(projectPath, owns, exclude, { max = DEFAULT_MAX_OUTSIDE, sinceMs = null } = {}) {
+async function scanOutside(projectPath, owns, exclude, { max = DEFAULT_MAX_OUTSIDE, sinceMs = null, links = true } = {}) {
   const ownKeys = owns.map(keyOf);
   const exKeys = exclude.map(keyOf);
   const exInside = exKeys.filter((e) => ownKeys.some((o) => insideKey(e, o)));
@@ -212,7 +229,10 @@ async function scanOutside(projectPath, owns, exclude, { max = DEFAULT_MAX_OUTSI
       const k = keyOf(rel);
       return !isOwned(rel) || exInside.some((e) => insideKey(e, k)); // enter an owned folder only to reach a nested department
     },
-    onSkip: () => {},
+    onSkip: (rel, _reason, linkAt) => {
+      if (!links || !linkAt || isOwned(rel) || rel.split("/").some(isChurnDir)) return;
+      if (files.size >= max) truncated = true; else files.set(keyOf(rel), [rel, "link", linkHash(linkAt)]);
+    },
     onError: () => { unreadable++; },
   });
   let churn = 0;
@@ -350,7 +370,7 @@ async function saveSnapshot({ dataDir, projectPath, owns, exclude = [], jobId = 
     if (failed) return refuse("copy_failed", `"${failed.item.relPath}" could not be saved (${failed.error?.code || failed.error?.message}).`, { path: failed.item.relPath });
     const id = `snap_${createdAt.toString(36)}_${rand(6)}`;
     const manifest = {
-      version: 1, id, projectPath: root, owns: own.paths, exclude: ex.paths, jobId, runId, attempt, createdAt, bytes: scan.bytes, skipped: scan.skipped,
+      version: 1, id, projectPath: root, owns: own.paths, exclude: ex.paths, jobId, runId, attempt, createdAt, bytes: scan.bytes, skipped: scan.skipped, links: scan.links,
       files: scan.files.map((f) => ({ relPath: f.relPath, ...saved.get(f.relPath), mode: f.mode })),
       outside: [...outside.files.values()], outsideTruncated: outside.truncated,
     };
@@ -368,7 +388,9 @@ async function saveSnapshot({ dataDir, projectPath, owns, exclude = [], jobId = 
 /**
  * What changed since the snapshot. Returns { ok, changedInOwns: [{ relPath, status, beforeHash, afterHash, beforeSize,
  * afterSize }], outsideChanges: [{ relPath, status }], expectedChurnCount, outsideTruncated, errors }. Owned files are
- * compared by hash; outside files by size and time. Files under build-output folders are only counted. ok is false when
+ * compared by hash; outside files by size and time. A new link, or one that names another place now, has link: true and its
+ * hash is that of the place it names (v1.1.10). A link from before that is gone or a file now has wasLink: true; it cannot be put
+ * back, because only the place it named is known. Files under build-output folders are only counted. ok is false when
  * some file could not be read, so the list may be incomplete.
  */
 export async function compareSnapshot({ dataDir, snapshotId, maxOutside = DEFAULT_MAX_OUTSIDE }) {
@@ -379,29 +401,51 @@ export async function compareSnapshot({ dataDir, snapshotId, maxOutside = DEFAUL
   const errors = [...scan.errors];
   const before = new Map(m.files.map((f) => [keyOf(f.relPath), f]));
   const changedInOwns = [];
+  // Links first: a saved file that is a link now is one change, not also a deleted file.
+  const exKeys = m.exclude.map(keyOf);
+  const counts = (rel) => !exKeys.some((e) => insideKey(keyOf(rel), e)) && !rel.split("/").some(isChurnDir);
+  const oldNames = new Map((Array.isArray(m.links) ? m.links : (m.skipped || []).filter((s) => s.reason === "link" && counts(s.relPath))).map((l) => [keyOf(l.relPath), l]));
+  const oldLinks = new Map([...oldNames].map(([k, l]) => [k, l.hash])); // undefined: saved before v1.1.10, only the name is known
+  for (const l of scan.links) {
+    const k = keyOf(l.relPath);
+    const b = before.get(k);
+    oldNames.delete(k);
+    if (oldLinks.has(k) && (oldLinks.get(k) === undefined || oldLinks.get(k) === l.hash)) continue;
+    before.delete(k);
+    changedInOwns.push({ relPath: b?.relPath ?? l.relPath, status: b || oldLinks.has(k) ? "modified" : "added", beforeHash: b?.sha256 ?? oldLinks.get(k) ?? null, afterHash: l.hash, beforeSize: b?.size ?? null, afterSize: null, link: true });
+  }
   await eachLimit(scan.files, COPY_CONCURRENCY, async (f) => {
     const b = before.get(keyOf(f.relPath));
     before.delete(keyOf(f.relPath));
     let hash;
     try { hash = await hashFile(f.absPath); } catch (e) { errors.push({ relPath: f.relPath, error: String(e?.code || e) }); return; }
     if (b?.sha256 === hash) return;
-    changedInOwns.push({ relPath: b?.relPath ?? f.relPath, status: b ? "modified" : "added", beforeHash: b?.sha256 ?? null, afterHash: hash, beforeSize: b?.size ?? null, afterSize: f.size });
+    const was = oldNames.get(keyOf(f.relPath)); // a link that is a file now
+    changedInOwns.push({ relPath: b?.relPath ?? f.relPath, status: b || was ? "modified" : "added", beforeHash: b?.sha256 ?? was?.hash ?? null, afterHash: hash, beforeSize: b?.size ?? null, afterSize: f.size, ...(was ? { wasLink: true } : {}) });
   });
   const unread = new Set(errors.map((e) => keyOf(e.relPath)));
+  const filesNow = new Set(scan.files.map((f) => keyOf(f.relPath)));
+  for (const [k, l] of oldNames) {
+    if (filesNow.has(k) || [...unread].some((u) => insideKey(k, u))) continue;
+    changedInOwns.push({ relPath: l.relPath, status: "deleted", beforeHash: l.hash ?? null, afterHash: null, beforeSize: null, afterSize: null, wasLink: true }); // gone, or a folder now: its files are listed as added
+  }
   for (const [k, b] of before) {
     if ([...unread].some((u) => insideKey(k, u))) continue; // inside an unreadable folder: unknown, not deleted
     changedInOwns.push({ relPath: b.relPath, status: "deleted", beforeHash: b.sha256, afterHash: null, beforeSize: b.size, afterSize: null });
   }
 
-  const now = await scanOutside(m.projectPath, m.owns, m.exclude, { max: maxOutside, sinceMs: m.createdAt });
+  const now = await scanOutside(m.projectPath, m.owns, m.exclude, { max: maxOutside, sinceMs: m.createdAt, links: Array.isArray(m.links) });
   const old = new Map(m.outside.map((x) => [keyOf(x[0]), x]));
   const outsideChanges = [];
   for (const [k, [relPath, size, mtimeMs]] of now.files) {
     const o = old.get(k);
     if (o ? o[1] !== size || o[2] !== mtimeMs : !m.outsideTruncated || mtimeMs >= m.createdAt) outsideChanges.push({ relPath, status: o ? "modified" : "added" });
   }
-  for (const [k, [relPath]] of old) {
-    if (!now.files.has(k) && !fs.existsSync(path.join(m.projectPath, relPath))) outsideChanges.push({ relPath, status: "deleted" });
+  for (const [k, [relPath, kind]] of old) {
+    if (now.files.has(k)) continue;
+    const at = path.join(m.projectPath, relPath);
+    // a link that is a real folder now is gone as well, although something has its name
+    if (kind === "link" ? !isStillLink(at) : !fs.existsSync(at)) outsideChanges.push({ relPath, status: "deleted" });
   }
   return {
     ok: errors.length === 0, changedInOwns: changedInOwns.sort(byRel), outsideChanges: outsideChanges.sort(byRel), expectedChurnCount: now.churn,
@@ -419,7 +463,34 @@ function openJournal(fp) {
   };
 }
 
-const liveHash = async (abs) => (lstatOrNull(abs) ? hashFile(abs) : null);
+/** For the comparison: true also when it cannot be told, so nothing is called deleted without proof. */
+function isStillLink(abs) { try { const st = lstatOrNull(abs); return Boolean(st) && isLinkAt(abs, st); } catch { return true; } }
+const isLinkAt = (abs, st) => st.isSymbolicLink() || (st.isDirectory() && isReparseDir(abs));
+/** Hash of what is there now, null when nothing is. A link counts as itself. folder: a real folder there counts as nothing (B-48). */
+const liveHash = async (abs, { folder = false } = {}) => {
+  const st = lstatOrNull(abs);
+  if (!st || (folder && st.isDirectory() && !isReparseDir(abs))) return null;
+  return isLinkAt(abs, st) ? linkHash(abs) || "unknown" : hashFile(abs);
+};
+/** First thing inside a folder that is not an empty folder, or null. Links are not followed: a link is such a thing. */
+function firstInside(abs, rel) {
+  for (const name of fs.readdirSync(abs).sort()) {
+    const p = path.join(abs, name);
+    const st = lstatOrNull(p);
+    if (!st) continue;
+    if (!st.isDirectory() || isLinkAt(p, st)) return `${rel}/${name}`;
+    const found = firstInside(p, `${rel}/${name}`);
+    if (found) return found;
+  }
+  return null;
+}
+/** Remove a folder of empty folders, deepest first. rmdir refuses by itself when something appeared in it meanwhile. */
+function removeEmptyFolders(abs) {
+  const st = fs.lstatSync(abs);
+  if (!st.isDirectory() || isLinkAt(abs, st)) throw Object.assign(new Error("not an empty folder"), { code: "ENOTEMPTY" }); // came in after the check
+  for (const name of fs.readdirSync(abs)) removeEmptyFolders(path.join(abs, name));
+  fs.rmdirSync(abs);
+}
 const conflict = (relPath, expectedHash, actualHash, reason = "hash_mismatch") => ({ relPath, conflict: true, reason, expectedHash, actualHash });
 
 /** Everything one restore run needs. */
@@ -431,6 +502,7 @@ function restoreContext({ dataDir, snapshotId, journalPath }) {
   return {
     manifest, paths, restoreId, journalPath: jp, log: openJournal(jp), root: manifest.projectPath,
     originals: new Map(manifest.files.map((f) => [keyOf(f.relPath), f])),
+    links: new Set([...(manifest.links || []), ...(manifest.skipped || []).filter((s) => s.reason === "link")].map((l) => keyOf(l.relPath))),
     ownKeys: manifest.owns.map(keyOf), exKeys: manifest.exclude.map(keyOf),
   };
 }
@@ -454,18 +526,28 @@ async function prepareFile(ctx, rawRel, expectedHashes) {
   const relPath = original?.relPath ?? rel;
   const skip = (reason, extra = {}) => ({ skip: { relPath, conflict: false, reason, ...extra } });
   if (!ctx.ownKeys.some((o) => insideKey(key, o)) || ctx.exKeys.some((e) => insideKey(key, e)) || rel.split("/").some(isChurnDir)) return skip("outside_snapshot");
-  if (!parentsAreReal(ctx.root, relPath)) return skip("link");
+  if (!parentsAreReal(ctx.root, relPath)) return skip(fileAbove(ctx.root, relPath) ? "file_in_the_way" : "link");
+  // v1.1.10: where a link was, only the place it named is known. It cannot be made again, so what is there now, or in a folder there now, stays.
+  if (rel.split("/").some((_, i, segs) => ctx.links.has(keyOf(segs.slice(0, i + 1).join("/"))))) return skip("link");
   const expected = expectedFor(expectedHashes, rawRel);
   if (expected === undefined || (expected !== null && !SHA_RE.test(String(expected)))) return { skip: conflict(relPath, null, null, "missing_expected_hash") };
   const target = path.join(ctx.root, relPath);
   const st = lstatOrNull(target);
-  if (st && !st.isFile()) return skip("not_a_file");
-  const live = await liveHash(target);
+  const link = Boolean(st) && isLinkAt(target, st);
+  if (link && !st.isSymbolicLink()) return skip("link");
+  // v1.1.10 (B-48): a folder took the place of the saved file. It goes only when nothing but empty folders is left in it.
+  const folder = Boolean(ctx.swap && original && expected === null && st?.isDirectory() && !link);
+  if (folder) {
+    const blocker = firstInside(target, relPath);
+    if (blocker) return skip("folder_in_the_way", { path: blocker });
+  } else if (st && !st.isFile() && !link) return skip("not_a_file");
+  const live = await liveHash(target, { folder });
   if (live !== expected) return { skip: conflict(relPath, expected, live) };
   if (live === (original?.sha256 ?? null)) return skip("already_original");
 
   let rejectedPath = null;
-  if (live) {
+  if (link) ctx.log({ step: "backup", relPath, linkTarget: fs.readlinkSync(target) }); // a link has no content of its own: where it pointed is all there is to keep
+  else if (live) {
     rejectedPath = path.join(ctx.paths.rejected, ctx.restoreId, relPath);
     await fsp.mkdir(path.dirname(rejectedPath), { recursive: true });
     await fsp.copyFile(target, rejectedPath);
@@ -484,19 +566,21 @@ async function prepareFile(ctx, rawRel, expectedHashes) {
       if (process.platform !== "win32" && original.mode) fs.chmodSync(temp, original.mode & 0o777);
     } catch (e) { fs.rmSync(temp, { force: true }); throw e; }
   }
-  return { item: { relPath, target, temp, rejectedPath, expected, originalHash: original?.sha256 ?? null } };
+  return { item: { relPath, target, temp, rejectedPath, expected, originalHash: original?.sha256 ?? null, link, folder } };
 }
 
 /** Swap one prepared file in, after checking its live hash one last time. Returns { restored } or { skip }. */
 async function commitFile(ctx, item) {
-  const { relPath, target, temp, expected, originalHash, rejectedPath } = item;
+  const { relPath, target, temp, expected, originalHash, rejectedPath, link, folder } = item;
   const drop = () => { if (temp) fs.rmSync(temp, { force: true }); };
   const restored = { relPath, action: temp ? "restored" : "removed", rejectedPath };
   let swapped = false;
   try {
     ctx.log({ step: "replace", relPath, expectedHash: expected, originalHash, rejectedPath, temp });
-    const live = await liveHash(target);
+    const live = await liveHash(target, { folder });
     if (live !== expected) { drop(); ctx.log({ step: "skipped", relPath, reason: "hash_mismatch" }); return { skip: conflict(relPath, expected, live) }; }
+    if (folder && lstatOrNull(target)) removeEmptyFolders(target);
+    if (link && temp) fs.unlinkSync(target); // the link itself, never what it points to
     if (temp) fs.renameSync(temp, target); else fs.unlinkSync(target);
     swapped = true;
     ctx.log({ step: "done", relPath });
@@ -505,6 +589,7 @@ async function commitFile(ctx, item) {
     if (swapped) return { restored }; // only the journal line failed; inspectRestoreJournal() works this out by hash
     drop();
     try { ctx.log({ step: "skipped", relPath, reason: String(e?.code || e?.message || e) }); } catch { /* the journal itself is unwritable */ }
+    if (folder && ["ENOTEMPTY", "EEXIST", "ENOTDIR"].includes(e?.code)) return { skip: { relPath, conflict: false, reason: "folder_in_the_way" } };
     return { skip: { relPath, conflict: false, reason: ["EBUSY", "EPERM", "EACCES"].includes(e?.code) ? "locked" : "write_failed", error: String(e?.code || e?.message || e) } };
   }
 }
@@ -515,6 +600,7 @@ const uniquePaths = (list) => [...new Map((Array.isArray(list) ? list : []).map(
  * Put back exactly the files the user picked. `expectedHashes` maps each path to the hash the user reviewed
  * (compareSnapshot().afterHash; null = the file was deleted). A file that changed since then is skipped with
  * { conflict: true }. An added file is removed after its copy is kept in rejected/. An empty selection writes nothing.
+ * Added files and links go first, so a file and a folder that swapped places can both go back (v1.1.10).
  * Returns { ok, status: "complete" | "partial", restored, skipped, restoreId, journalPath }.
  */
 export async function restoreSelectedFiles({ dataDir, snapshotId, selectedPaths, expectedHashes, journalPath = null } = {}) {
@@ -527,12 +613,18 @@ export async function restoreSelectedFiles({ dataDir, snapshotId, selectedPaths,
   } catch (e) { return refuse(e.code || "restore_failed", e.message, { restored: [], skipped: [] }); }
   const restored = [];
   const skipped = [];
-  for (const rel of selected) {
+  ctx.swap = true;
+  const saved = (rel) => ctx.originals.has(keyOf(String(rel).replace(/\\/g, "/")));
+  for (const rel of [...selected.filter((x) => !saved(x)), ...selected.filter(saved)]) {
     let r;
     try { r = await prepareFile(ctx, rel, expectedHashes); } catch (e) { r = { skip: { relPath: String(rel), conflict: false, reason: "write_failed", error: String(e?.code || e?.message || e) } }; }
     if (r.item) r = await commitFile(ctx, r.item);
     if (r.restored) restored.push(r.restored); else skipped.push(r.skip);
   }
+  const place = new Map(selected.map((rel, i) => [keyOf(String(rel).replace(/\\/g, "/")), i]));
+  const asPicked = (a, b) => place.get(keyOf(a.relPath.replace(/\\/g, "/"))) - place.get(keyOf(b.relPath.replace(/\\/g, "/")));
+  restored.sort(asPicked);
+  skipped.sort(asPicked);
   const complete = skipped.every((s) => s.reason === "already_original");
   try { ctx.log({ step: "end", status: complete ? "complete" : "partial" }); } catch { /* every file already has its own line */ }
   return { ok: complete, status: complete ? "complete" : "partial", restored, skipped, restoreId: ctx.restoreId, journalPath: ctx.journalPath };

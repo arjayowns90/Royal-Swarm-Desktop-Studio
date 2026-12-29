@@ -204,6 +204,8 @@ export function effectiveAuditChanges(changedFiles, deptId, config = {}, opts = 
 }
 
 // ------------------------------------------------------------------------------------------------ granted shared files
+/** v1.1.10: is this Git's own folder, or something in it? Nobody can be granted that: a hook or a config there runs as the user. ".gitignore" and ".github" are ordinary. */
+export const insideGitFolder = (p) => String(p ?? "").normalize("NFC").replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, "").split(/[\\/]+/).some((s) => /^(?:\.git|git~\d+)(?:[. ]*|:.*)$/i.test(s.trim()));
 /**
  * v1.1.6 (HST-32): the only judge of "may this bee write a file that its department does not own?". violation = one entry of
  * effectiveAuditChanges(). True only for a file no department owns, or one behind a Queen-only path, that is the granted path or lies
@@ -213,9 +215,9 @@ export function effectiveAuditChanges(changedFiles, deptId, config = {}, opts = 
 export function coveredByGrant(violation, grants, opts = {}) {
   if (!violation || violation.deptId || !["shared", "unowned"].includes(violation.reason)) return false;
   const file = normalizeRel(violation.path);
-  if (!file.ok) return false;
+  if (!file.ok || insideGitFolder(file.path)) return false;
   const fold = foldOf(opts);
-  return (Array.isArray(grants) ? grants : []).some((g) => { const n = normalizeDeptPath(g); return n.ok && isInside(fold(file.path), fold(n.path)); });
+  return (Array.isArray(grants) ? grants : []).some((g) => { const n = normalizeDeptPath(g); return n.ok && !insideGitFolder(n.path) && isInside(fold(file.path), fold(n.path)); });
 }
 /** The department folders that lie inside a folder: [{ path, deptIds }]. A bee with a grant for that folder is told to stay out of them. */
 export function ownedInside(folder, config = {}, opts = {}) {

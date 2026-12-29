@@ -346,15 +346,21 @@ describe("#4 corrupt database auto-restore", () => {
     assert.ok(!fs.existsSync(dbPath), "no fresh database");
   });
 
-  test("a failed swap puts the damaged database back", async (t) => {
+  // v1.1.10 (BUG-01): the copy goes in by a hard link, or by a rename where the drive knows no links. Both ways can fail on a full disk.
+  for (const [how, linkCode, renames] of [["the link", "ENOSPC", 0], ["the rename after a drive without links", "EXDEV", 1]]) test(`a failed swap puts the damaged database back: ${how}`, async () => {
     const { d, dbPath } = await seeded("swap");
     smash(dbPath);
     const before = fs.readFileSync(dbPath);
-    const real = fs.renameSync;
-    t.after(() => { fs.renameSync = real; });
-    fs.renameSync = (a, b) => { if (String(a).includes(".restore-")) throw Object.assign(new Error("full"), { code: "ENOSPC" }); return real(a, b); };
-    assert.throws(() => open(d), { code: "EDBRECOVERYBLOCKED" });
-    fs.renameSync = real;
+    const real = { link: fs.linkSync, rename: fs.renameSync };
+    const fail = (code) => { throw Object.assign(new Error(code), { code }); };
+    const calls = { link: 0, rename: 0 };
+    let opened = null;
+    try {
+      fs.linkSync = (a, b) => { if (!String(a).includes(".restore-")) return real.link(a, b); calls.link++; return fail(linkCode); };
+      fs.renameSync = (a, b) => { if (!String(a).includes(".restore-")) return real.rename(a, b); calls.rename++; return fail("ENOSPC"); };
+      assert.throws(() => { opened = open(d); }, { code: "EDBRECOVERYBLOCKED" });
+    } finally { fs.linkSync = real.link; fs.renameSync = real.rename; opened?.close(); }
+    assert.ok(calls.link > 0, "the link was tried"); assert.equal(calls.rename > 0, renames > 0);
     assert.ok(fs.readFileSync(dbPath).equals(before));
     assert.equal(quarantined(d).length, 0);
     const s = open(d);

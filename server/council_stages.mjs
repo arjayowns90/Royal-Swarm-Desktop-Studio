@@ -28,8 +28,17 @@ export function pictureBlock(stage, provider) {
 /** A seat that says it saw nothing has no opinion about the pictures. */
 export const sawNoPictures = (stage, text) => PICTURE_STAGES.includes(stage) && String(text || "").trim().slice(0, 200).includes(NO_PICTURES);
 
-const field = (line, name) => new RegExp(`${name}:\\s*(.+?)\\s*(?=\\|\\s*[A-Z]+:|$)`).exec(line)?.[1]?.replace(/\*+/g, "").trim() || "";
-const linesWith = (text, name) => String(text || "").split("\n").map((l) => l.replace(/^[\s>*#-]+/, "").trim()).filter((l) => l.startsWith(`${name}:`));
+const LABELS = "RECOMMENDED|WHY|SLIPPED|EVIDENCE|CHECK";
+/** v1.1.10: "**WHY:** x", "__WHY__: x" and "3. WHY : x" are all "WHY: x". */
+const plainLabels = (line) => line.replace(/\*+/g, "").replace(new RegExp(`__(${LABELS})(\\s*:)?__`, "g"), "$1$2").replace(new RegExp(`\\b(${LABELS})\\s+:`, "g"), "$1:").replace(/^[\s>#-]*(?:\d{1,3}[.)]\s*)?[\s>#-]*/, "").trim();
+/** A field ends where the next label starts, with or without a "|" in between. */
+const NEXT_FIELD = new RegExp(`\\|\\s*[A-Z]+:|\\b(?:${LABELS}):`);
+function field(line, name) { // the start, the end, then the blanks: each one is a single look along the line
+  const label = new RegExp(`\\b${name}:`).exec(line); if (!label) return "";
+  const rest = line.slice(label.index + label[0].length); const end = rest.search(NEXT_FIELD);
+  return (end < 0 ? rest : rest.slice(0, end)).trim().replace(/\|$/, "").trim();
+}
+const linesWith = (text, name) => String(text || "").split("\n").map(plainLabels).filter((l) => l.startsWith(`${name}:`));
 /**
  * What the user can use: { kind, brief, autoStart: false, autoEdit: false, ... } or null for a stage without an outcome.
  * recommendation = { choice, why } of look_and_design. checks = [{ slipped, evidence, check }] of after_release.

@@ -16,11 +16,91 @@ const SERVICE_TOKENS = [
 export const SERVICE_TOKENS_ALL = Object.freeze(SERVICE_TOKENS.map((re) => new RegExp(re.source, "g")));
 /** How such a token starts, in lower case: the live stream holds a half one back. */
 export const SERVICE_TOKEN_STARTS = Object.freeze(["glpat-", "gldt-", "glrt-", "glrtr-", "glptt-", "glcbt-", "glsoat-", "glft-", "glagent-", "gloas-", "glimt-", "glffct-", "glwt-", "gljsrt-", "glhcat-", "xoxa-", "xoxb-", "xoxe-", "xoxe.", "xoxp-", "xoxr-", "xoxs-", "xapp-", "npm_", "hf_"]);
-export const SECRET_TEXT = [
-  PRIVATE_KEY, /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/, /\bgh[pousr]_[A-Za-z0-9]{30,}/, /\bgithub_pat_\w{40,}/,
-  /\bsk-(?=[\w-]*[A-Z])(?=[\w-]*\d)[\w-]{20,}/, /\b[sr]k_live_[A-Za-z0-9]{16,}/, /\bAIza[\w-]{35}/, ...SERVICE_TOKENS,
-  /\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}/, /\b_auth(?:Token)?\s*=\s*(?!\$)\S{8,}/, /\bBearer\s+(?=[\w.~+/-]*\d)[\w.~+/-]{24,}/, /:\/\/[^\s/:@"'<>${}]+:(?=[^\s/@"'<>]*\d)[^\s/@"'<>${}]{8,}@/,
+/** v1.1.10 (DAT-16): shapes that mean a key wherever they stand, so worker output is cleaned with them too (KEY_SHAPES_ALL). */
+const KEY_SHAPES = [
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/, /\b[sr]k_live_[A-Za-z0-9]{16,}/, /\bsk-(?=[\w-]{0,200}[A-Z])(?=[\w-]{0,200}\d)[\w-]{20,}/, /\beyJ[\w-]{10,1024}\.eyJ[\w-]{10,}\.[\w-]{10,}/,
 ];
+/**
+ * What scrubWorkerText() replaces, with what. An address keeps its user name and an npm line its name: only the password goes. Narrower than
+ * the check before saving to Git: "_auth = x" of ordinary code stays, and so does "password: ..." of YAML and prose (a known limit).
+ */
+export const KEY_SHAPES_ALL = Object.freeze([
+  ...KEY_SHAPES.map((re) => [new RegExp(re.source, "g"), "[redacted]"]),
+  [/(:\/\/[^\s/:@"'<>${}]+:)(?=[^\s/@"'<>]*\d)[^\s/@"'<>${}]{8,}(?=@)/g, "$1[redacted]"],
+  [/(?<![.\w])(_auth(?:Token)?(?:=|\s{0,8}=\s{0,8}(?=["']?[^\s"']{0,400}\d))["']?)(?!\$)(?![^\s"']{0,400}\()[^\s"']{8,}/g, "$1[redacted]"],
+]);
+/** How they start, in lower case: the live stream holds a half one back. */
+export const KEY_SHAPE_STARTS = Object.freeze(["akia", "asia", "sk_live_", "rk_live_", "eyj", "_auth"]);
+export const SECRET_TEXT = [
+  PRIVATE_KEY, ...KEY_SHAPES, /\bgh[pousr]_[A-Za-z0-9]{30,}/, /\bgithub_pat_\w{40,}/, /\bAIza[\w-]{35}/, ...SERVICE_TOKENS,
+  /\b_auth(?:Token)?\s*=\s*(?!\$)\S{8,}/, /\bBearer\s+(?=[\w.~+/-]*\d)[\w.~+/-]{24,}/, /:\/\/[^\s/:@"'<>${}]+:(?=[^\s/@"'<>]*\d)[^\s/@"'<>${}]{8,}@/,
+];
+
+// ==== A private key is many lines, so it is taken out as a whole (v1.1.10, DAT-16) ====
+const KEY_BEGIN = /-{0,5}BEGIN (?:[A-Z0-9]+ ){0,4}PRIVATE KEY(?: BLOCK)?-----/;
+/** The end of a text that may be the first half of such a line. */
+const KEY_BEGIN_HALF = /(?:-{1,5}|-{0,5}(?:B|BE|BEG|BEGI|BEGIN(?: [A-Z0-9 ]{0,60}-{0,4})?))$/;
+const KEY_END = /-----END [^-\r\n]{0,80}-----/;
+const KEY_BREAK = /\r?\n|(?:\\{1,4}r)?\\{1,4}n/; // a real line end, or the "\n" of JSON and .env files
+const KEY_LINE_MAX = 4096;
+/** Quotes, commas, line numbers and signs of a difference around a line of the key are no text of their own. */
+const KEY_EDGES = /^(?:[\s"'`+,;()[\]>|.-]|\d{1,6}(?=[\s:|\u2192]+[\w+/]{16})|[:\u2192](?=\s*[\w+/]{16}))+|[\s"'`+,;()[\]\\]+$/g;
+const keyLine = (line) => {
+  const t = line.replace(KEY_EDGES, "");
+  return /^[A-Za-z0-9+/=]*$/.test(t) || (/^[A-Za-z0-9+/= ]+$/.test(t) && /[A-Za-z0-9+/=]{32}/.test(t)) || /^(?:Version|Comment|Proc-Type|DEK-Info|Hash|MessageID|Charset): /.test(t);
+};
+/**
+ * Takes private keys out of a text that arrives in pieces of any size: "[redacted]" stands for the key, from its first line to its last. A key
+ * that never ends is taken out as far as its lines look like one, so words behind a mere mention of the first line stay. Between two pieces it
+ * keeps at most one started line, never what it took out.
+ */
+export function createKeyBlockFilter() {
+  let held = ""; let inKey = false; let gap = ""; let midLine = false; let before = ""; // before: the last sign that went out
+  /** The line is ordinary text again: out goes the line end before it, and from `rest` on, its last part, everything is read as usual. */
+  const leave = (line) => { const rest = ordinary(line); const out = gap; held = held.slice(line.length - rest.length); inKey = false; gap = ""; midLine = false; return out; };
+  const ordinary = (line) => (midLine ? line.replace(/^[A-Za-z0-9+/=]+/, "") : line.replace(/^[\s\d"'`+,;()>|:.\u2192-]*[A-Za-z0-9+/=]{16,}/, ""));
+  const run = (last) => {
+    let out = "";
+    for (;;) {
+      if (!inKey) {
+        const m = KEY_BEGIN.exec(held);
+        if (!m) {
+          const half = last ? null : KEY_BEGIN_HALF.exec(held.slice(-90));
+          const cut = half ? held.length - half[0].length : held.length;
+          out += held.slice(0, cut); held = held.slice(cut);
+          return out;
+        }
+        out += `${held.slice(0, m.index)}[redacted]`; held = held.slice(m.index + m[0].length); inKey = true; gap = ""; midLine = false;
+      }
+      const br = KEY_BREAK.exec(held);
+      const open = !br && !last; // the line may still go on
+      const line = br ? held.slice(0, br.index) : held;
+      const end = KEY_END.exec(line);
+      if (end) { held = held.slice(end.index + end[0].length); inKey = false; gap = ""; continue; }
+      if (open) {
+        if (held.length <= KEY_LINE_MAX) return out;
+        if (!keyLine(midLine ? held.replace(/^[A-Za-z0-9+/=]+/, "") : held)) { out += leave(held); continue; }
+        held = held.slice(-128); midLine = true; // still the same line of the key: only its end is needed, to see where it stops
+        return out;
+      }
+      if (!keyLine(line)) { out += leave(line); continue; }
+      if (!br) { held = ""; inKey = false; gap = ""; midLine = false; return out; }
+      gap = br[0]; midLine = false; held = held.slice(br.index + br[0].length);
+    }
+  };
+  return {
+    push(text) { held += text; const out = run(false); before = out.slice(-1) || before; return out; },
+    end() { return run(true); },
+    /** Before something that is no text: the dashes of "well-" go out, a half first line and an open key stay. */
+    get open() { return inKey || /-B|BEGIN/.test(held) || (held.startsWith("-") && !/\w/.test(before)); },
+    get size() { return held.length; },
+  };
+}
+export function maskKeyBlocks(text) {
+  if (!KEY_BEGIN.test(text)) return text;
+  const f = createKeyBlockFilter();
+  return f.push(text) + f.end();
+}
 const PLACEHOLDER = /example|placeholder|changeme|your[-_]|xxxx|<|\$\{|process\.env/i;
 const SECRET_PAIRS = [new RegExp(`${SECRET_WORD}\\w*["']?\\s*[:=]\\s*["']([^"'\\s]{12,})["']`, "gi"), new RegExp(`^[ \\t]*[\\w.-]*${SECRET_WORD}[\\w.-]*[ \\t]*=[ \\t]*([\\w+/=-]{16,})[ \\t]*\\r?$`, "gim")];
 // "password: value" of YAML and notes, with or without quotes around the value. Only a key that ENDS in a secret word counts (not secretName or password_file), and the

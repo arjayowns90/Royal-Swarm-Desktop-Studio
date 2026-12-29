@@ -18,11 +18,12 @@ import { createMediaStudio } from "../server/media_studio.mjs";
 import { UPSCALER_EXE, UPSCALER_PACK, UPSCALE_MODELS, pictureSize, unzipNamed } from "../server/media_upscale.mjs";
 import { NO_MUST_HAVE, TEMPLATE_FILES, createPlanTemplates, planMarkdown, planTextProblem } from "../server/plan_templates.mjs";
 import { StateStore } from "../server/state_store.mjs";
+import { mp4Bytes } from "./media_fixtures.mjs";
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 /** A PNG header with this size; nobody in here decodes the picture itself. */
-const png = (w, h) => { const b = Buffer.alloc(64, 1); PNG.copy(b, 0, 0, 24); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return b; };
-const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypisom", "latin1"), Buffer.alloc(200, 7)]);
+const png = (w, h) => { const b = Buffer.from(PNG); b.writeUInt32BE(w, 16); b.writeUInt32BE(h, 20); return b; };
+const MP4 = mp4Bytes();
 const INFO = "Input #0, mov\n  Duration: 00:00:04.50, start: 0.0\n  Stream #0:0: Video: h264, yuv420p, 1280x720 [SAR 1:1], 24 fps\n";
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v2160-")); const closers = []; let seq = 0;
 after(async () => { for (const c of closers) { try { await c(); } catch { /* closed */ } } fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });

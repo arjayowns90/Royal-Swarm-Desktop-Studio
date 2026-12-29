@@ -4,6 +4,8 @@
 //   click Update, 1+ runs working -> "waiting": the orchestrator's update hold stops every NEW step (turn, queue drain,
 //                                    bee launch, Queen review) while working runs finish; the saved protocol is untouched
 //   working count reaches 0       -> capture the auto-resume payload, persist it (SQLite / JSON), install + restart
+//   anything else still running   -> v1.1.10 (U1): media jobs, local pictures, Studio jobs and councils are stopped first, and the
+//                                    installer waits until they are gone (at most 20 s; after that, or on an error, no update)
 //   "Restart now"                 -> capture (incl. the running bees' tasks), stop every run (abort on stop error),
 //                                    persist, install + restart
 //   while installing              -> late queued / held work merges into the persisted payload (never silently dropped)
@@ -64,15 +66,18 @@ function mergeCapturedPayloads(base, live, { orchestrator, protocol, reason, ver
  *   installer: createUpdateInstaller() (install / preflight / cancel / progress / busy)
  *   emit(view): "update_pending" SSE push on every phase change
  */
-export function createUpdateGate({ orchestrator, store, installer, emit = () => {}, now = Date.now, defer = (fn) => setImmediate(fn) }) {
+export function createUpdateGate({ orchestrator, store, installer, emit = () => {}, now = Date.now, defer = (fn) => setImmediate(fn), teardownMs = 20_000 }) {
   let phase = "idle"; // idle | waiting | installing
   let since = 0; let version = null; let reason = null;
   /** The payload captured when this session's update was triggered (in-process recovery if the install fails). */
   let captured = null; let halted = false;
   let checkQueued = false;
   let disposed = false;
+  let lastError = null; // why the last update ended without an install; the page shows it
+  let round = 0; // one per hold: an answer that belongs to a cancelled update changes nothing any more
+  let teardown = null; // the one wait everybody of this round shares
 
-  const view = () => ({ pending: phase !== "idle", phase, since: since || null, version, reason, active: orchestrator.workingCount() });
+  const view = () => ({ pending: phase !== "idle", phase, since: since || null, version, reason, active: orchestrator.workingCount(), error: lastError });
   const push = () => { if (disposed) return; try { emit(view()); } catch { /* listener error */ } };
 
   /** Re-sync late queued / held work into the persisted resume payload while installing. */
@@ -88,9 +93,29 @@ export function createUpdateGate({ orchestrator, store, installer, emit = () => 
   }
   orchestrator.onUpdateSync = syncCaptured;
 
-  /** Capture + persist + halt + install. The installer's own progress events (and onProgress below) take it from there. */
+  /** Hold new work and tell everything that is not a bee to stop. */
+  function hold() {
+    round++; teardown = null; lastError = null;
+    orchestrator.setUpdateHold(true);
+  }
+
+  /** v1.1.10 (U1): wait until the stopped jobs are gone. The phase stays "waiting", so Cancel works. True = go on; an error ends the update. */
+  async function tornDown() {
+    const mine = round;
+    teardown ??= orchestrator.updateTeardown({ timeoutMs: teardownMs, cancelled: () => disposed || mine !== round });
+    const r = await teardown.catch((e) => ({ ok: false, error: String(e?.message || e) }));
+    if (disposed || mine !== round || phase !== "waiting") return false;
+    if (r.ok) return true;
+    recover(r.error);
+    throw httpError(409, `the update was not started: ${r.error}`);
+  }
+
+  /** Teardown + capture + persist + halt + install. The installer's own progress events (and onProgress below) take it from there. */
   async function trigger(why) {
-    if (disposed || phase === "installing") return view();
+    const mine = round;
+    if (disposed || phase === "installing" || !(await tornDown())) return view();
+    // Everybody who waited for the same teardown comes back here: the first one takes the phase before anything else happens, the others stop.
+    if (disposed || mine !== round || phase !== "waiting") return view();
     phase = "installing"; reason = why;
     // capture -> save -> halt: nothing is stopped unless the work to resume is safely on disk first
     const payload = orchestrator.captureUpdateResume({ reason: why, includeLive: true, version });
@@ -128,12 +153,24 @@ export function createUpdateGate({ orchestrator, store, installer, emit = () => 
     const payload = halted && captured
       ? mergeCapturedPayloads(captured, liveHeld, { orchestrator, protocol: store.getProtocol(), reason: "graceful", version, now })
       : liveHeld;
-    phase = "idle"; since = 0; reason = null; captured = null; halted = false;
+    phase = "idle"; since = 0; reason = null; captured = null; halted = false; round++; teardown = null; lastError = why ? String(why).slice(0, 160) : null;
     try { store.takeUpdateResume(); } catch { /* nothing saved */ }
     orchestrator.setUpdateHold(false);
     const note = why ? `The update did not finish (${String(why).slice(0, 160)}) — resuming the paused work.` : "Update cancelled — resuming the paused work.";
     try { orchestrator.resumeAfterUpdate(payload, { inProcess: true, note }); } catch { /* best effort */ }
     push();
+  }
+
+  /** Working runs changed: the moment none is left, the waiting update goes ahead (deferred out of the store event). */
+  function check() {
+    if (disposed || phase !== "waiting" || checkQueued) return;
+    checkQueued = true;
+    defer(() => {
+      checkQueued = false;
+      if (disposed || phase !== "waiting") return;
+      if (orchestrator.workingCount() === 0) trigger("graceful").catch(() => {});
+      else push(); // the card shows the live "N still working" count
+    });
   }
 
   return {
@@ -148,11 +185,12 @@ export function createUpdateGate({ orchestrator, store, installer, emit = () => 
       if (installer.busy?.()) return installer.install();
       const st = installer.preflight(); // 409 when there is nothing safe to install: never pause for nothing
       const active = orchestrator.workingCount();
-      if (!active) {
-        // 0 working bees: start installing immediately (no waiting card), but still hold & persist any queued or
+      const stopping = orchestrator.updateTeardownCount();
+      if (!active && !stopping) {
+        // 0 working bees and nothing to stop: start installing immediately (no waiting card), but still hold & persist any queued or
         // late-submitted work so nothing typed during the download is lost on restart.
         phase = "installing"; since = now(); version = st?.latest || null; reason = "graceful"; halted = true;
-        orchestrator.setUpdateHold(true);
+        hold();
         const payload = orchestrator.captureUpdateResume({ reason: "graceful", includeLive: true, version });
         captured = payload;
         if (payload.threads.length) {
@@ -169,8 +207,9 @@ export function createUpdateGate({ orchestrator, store, installer, emit = () => 
         }
       }
       phase = "waiting"; since = now(); version = st?.latest || null; reason = null;
-      orchestrator.setUpdateHold(true);
+      hold();
       push();
+      if (!active) check(); // only the jobs that were just told to stop are waited for
       return { stage: "pending", version, pending: view() };
     },
     /** "Restart now": stop every run, persist their tasks + the queues, install right away. */
@@ -185,17 +224,7 @@ export function createUpdateGate({ orchestrator, store, installer, emit = () => 
       if (phase === "installing") { installer.cancel(); return view(); } // onProgress("cancelled") then recovers
       throw httpError(409, "no update is waiting");
     },
-    /** Working runs changed: the moment none is left, the waiting update goes ahead (deferred out of the store event). */
-    check() {
-      if (disposed || phase !== "waiting" || checkQueued) return;
-      checkQueued = true;
-      defer(() => {
-        checkQueued = false;
-        if (disposed || phase !== "waiting") return;
-        if (orchestrator.workingCount() === 0) trigger("graceful").catch(() => {});
-        else push(); // the card shows the live "N still working" count
-      });
-    },
+    check,
     /** Every installer progress event: sync late work before exit; failed/cancelled install releases hold & resumes. */
     onProgress(p) {
       if (disposed || phase !== "installing") return;

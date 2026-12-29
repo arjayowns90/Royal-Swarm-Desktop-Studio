@@ -1,5 +1,5 @@
 // v2.9.0 Phase 6 (DAT-11, MTH-01, MTH-03): the Method Architect and step 4 of the Guided Project Creator. Offline: scripted models
-// and seats, temp folders inside <repo>/.tmp, headless Chrome.
+// and seats, project folders from tests/work_dirs.mjs, headless Chrome.
 //  1. the engine: properties, asset arithmetic, proposal checks, challenge and one repair, the open contract;
 //  2. the service: investigation, approval bound to answers + pictures + contract, scaffold into files and SQLite;
 //  3. real browser: investigating, decisions, approve, a changed answer, Cancel, a kept draft, an open method.
@@ -22,9 +22,10 @@ import { DRAFT_KEY, WIZARD_STEPS, readDraft, wizardHtml } from "../web/project_w
 import { findBrowser, rmDirRetry } from "../scripts/boot_probe.mjs";
 import { startDemo } from "../scripts/demo_server.mjs";
 import { openCdpPage } from "../scripts/v1210_scrubber_proof.mjs";
+import { workDir } from "./work_dirs.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."); const BROWSER = findBrowser();
-fs.mkdirSync(path.join(ROOT, ".tmp"), { recursive: true }); const WORK = fs.mkdtempSync(path.join(ROOT, ".tmp", "hmd-p6-")); after(() => rmDirRetry(WORK));
+const WORK = workDir("hmd-p6-");
 let seq = 0; const parentDir = () => { const d = path.join(WORK, `parent-${++seq}`); fs.mkdirSync(d, { recursive: true }); return d; };
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"); const PNG2 = Buffer.concat([PNG, Buffer.from("x")]);
 const HERE = { godot: { available: true }, node: { available: true }, localImage: { available: true } };

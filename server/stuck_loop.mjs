@@ -35,6 +35,11 @@ const NOISE_LINE_RE = /^(?:[#ℹ]\s*)?(?:tests?|pass(?:ed)?|fail(?:ed)?|suites|s
 const EMPTY_LINE_RE = /^(?:>\s.*|(?:npm (?:err!|error) )?(?:error:? )?(?:(?:the )?(?:check|command|process|program|script|test)s? )?(?:(?:failed|ended|exited|exit)(?: with)?(?: (?:an? )?(?:exit )?(?:code|status|error)(?: code)?)?|errno|code)[\s:=]*(?:#|elifecycle)?\.?)$/i;
 const oneLine = (s, max = 200) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${t.slice(0, max - 1).replace(/[\ud800-\udbff]$/, "")}…` : t; };
 
+/** v1.1.10: the random end of a name in the temp folder: "case-aB3xQz", "tmpk3j9x_2a.py", "tmp.9fKq2LmZ1x". Every other name there stays. */
+const tempName = (name) => {
+  if (/^tmp(?:[a-z0-9_]{8}(?=\.|$)|\.[A-Za-z0-9]{6,12}\.*$)/.test(name)) return name.replace(/^tmp(?:\.[A-Za-z0-9]+|[a-z0-9_]{8})/, "<tmp>");
+  return name.replace(/([-_.])([A-Za-z0-9]{6})(?=\.*$)/, (all, dash, end) => (/\d/.test(end) || /[a-z][A-Z]|[A-Z][a-z]+[A-Z]|[A-Z]{2}[a-z]/.test(end) ? `${dash}<tmp>` : all));
+};
 /** An error without everything that changes from run to run: colours, times, folders, ids and numbers. */
 export function normalizeFailure(text) {
   return String(text ?? "")
@@ -42,6 +47,8 @@ export function normalizeFailure(text) {
     .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\r\n?/g, "\n")
     .replace(/\b\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:[.,]\d+)?)?(?:Z|[+-]\d\d:?\d\d)?\b/g, "<time>").replace(/\b\d{1,2}:\d\d:\d\d(?:[.,]\d+)?\b/g, "<time>")
     .replace(/\bfile:\/\/\/?/gi, "")
+    .replace(/([\\/]te?mp[\\/]+)([\w.@+~-]{1,200})(?![\\/])/gi, (_all, root, name) => root + tempName(name))
+    .replace(/\b0x(?![89c][0-9a-f]{7}\b)[0-9a-f]{6,16}\b/gi, "<addr>") // v1.1.10: a place in memory. 0xC0000005 and 0x80070005 are Windows error codes and stay
     .replace(/(?:[A-Za-z]:|\\\\[^\\/\s"'<>|]+)[\\/](?:[^\\/\n"'<>|:*?]+[\\/])*/g, "<dir>/") // C:\folders and \\server\share: the file name stays
     .replace(/(?<![\w.<>)\]])\/(?:[\w.@+~-]+\/)+/g, "<dir>/")
     .replace(/\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b/gi, "<id>").replace(/\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,64}\b/gi, "<id>")

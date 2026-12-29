@@ -5,6 +5,7 @@ import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 import { findBrowser, rmDirRetry } from "../scripts/boot_probe.mjs";
@@ -19,6 +20,7 @@ import { createStudioCards } from "../web/hill_card.js";
 import { createPivotCard, exceptionStripHtml, hasPivotCard, pivotCardHtml } from "../web/pivot_card.js";
 import { MIN_CHAT_PX, MIN_CHOICE_PX, choiceCap } from "../web/popover_room.js";
 import { T, closeAll, git, makeHive, script, until, write } from "./v2120_studio_rig.mjs";
+import { tempDir } from "./temp_dirs.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8").replace(/\r\n/g, "\n");
@@ -245,7 +247,15 @@ describe("1080 x 680 in headless Chrome", { skip: BROWSER ? false : "no Chrome /
 });
 
 describe("65. tests clean up after themselves", () => {
+  // v1.1.10 (BUG-04): deleting one single file is no clean-up. Only the removal of a whole folder counts.
+  const leaks = (t) => /\bmkdtemp(?:Sync)?\(/.test(t) && !/\brmDirRetry\(|\btempDirs\(|\brm(?:Sync)?\([^\n]*\brecursive:\s*true/.test(t);
   test("every registered test file that makes a temp folder also removes one", () => {
-    const bad = registeredTests(ROOT).filter((f) => { const t = read(f); return /\bmkdtemp(?:Sync)?\(/.test(t) && !/\brmDirRetry\(|\brmSync\(|\bfs\.rm\(|\brm\(|\btempDirs\(/.test(t); }); assert.deepEqual(bad, []);
+    assert.deepEqual(registeredTests(ROOT).filter((f) => leaks(read(f))), []);
+    assert.equal(leaks('fs.mkdtempSync(a); fs.rmSync(file);'), true); assert.equal(leaks('fs.mkdtempSync(a); fs.rmSync(dir, { recursive: true, force: true });'), false);
+  });
+  test("the usage bar tests leave none of their folders behind", () => {
+    const own = tempDir("rsds-hygiene-"); const env = { ...process.env, TEMP: own, TMP: own, TMPDIR: own }; delete env.NODE_TEST_CONTEXT;
+    const r = spawnSync(process.execPath, ["--test", path.join(ROOT, "tests", "v1234_usage_bars.test.mjs")], { cwd: ROOT, env, windowsHide: true, timeout: 120_000, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stdout?.slice(-2000)); assert.deepEqual(fs.readdirSync(own).filter((n) => n.startsWith("hm-v1234-")), []);
   });
 });
