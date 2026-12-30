@@ -607,7 +607,9 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
       let summary = "";
       const waits = r.threadId && o ? runWaitsOn(o, r.threadId) : null;
       const worked = workedMs(r, waits, now);
-      if (r.startedAt < bootAt) { status = "failed"; summary = RUN_INTERRUPTED; }
+      const known = wf.store.unsavedResult(r.id); // it ended already, only the save failed: its chat has nothing to add
+      if (known) ({ status, summary } = known);
+      else if (r.startedAt < bootAt) { status = "failed"; summary = RUN_INTERRUPTED; }
       else if (r.threadId && typeof store?.getThread === "function" && !store.getThread(r.threadId)) { status = "cancelled"; summary = "its chat was deleted"; } // v1.1.10
       else if (!waits && worked > WORKFLOW_RUN_MAX_MS) {
         status = "failed";
@@ -627,12 +629,12 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
         }
       }
       if (status) {
-        cardWaits.delete(r.id);
         const note = wf.m.modelNote(wf.store.get(r.workflowId)?.steps);
         try {
           wf.store.finishRun(r.id, { status, summary: note ? `${summary}; ${note}` : summary });
           settled++;
-        } catch { /* already finished */ }
+        } catch { continue; } // it could not be saved: the run stays open and keeps how its turn ended, for the next look
+        cardWaits.delete(r.id);
         open.delete(r.id);
       }
     }
@@ -663,7 +665,8 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
     // v2.9.0 (MTH-04): a saved workflow is automated work, also when its chat is pinned to one model and never reaches runWorkers()
     const gateFor = productionGateOf(store).admit({ projectId: (threadId && store.getThread?.(threadId)?.projectId) || wf.store.get(workflowId).projectId || store.state?.activeProjectId || null, kind: "workflow" });
     if (!gateFor.ok) return { ok: false, status: 409, error: gateFor.reason, code: gateFor.code };
-    const r = await wf.m.executeWorkflowRun({
+    let r;
+    try { r = await wf.m.executeWorkflowRun({
       store: wf.store, workflowId, threadId: threadId || null, values, trigger,
       createThread: (t) => store.addThread(t),
       note: (tid, text) => store.addMessage?.(tid, { role: "system", text, meta: { workflowNote: true } }),
@@ -672,8 +675,7 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
         if (sub?.error) throw new Error(String(sub.error));
         return sub;
       },
-    });
-    if (r.ok) ensureRunTracker();
+    }); } finally { if (r?.ok || wf.store.runningRuns().length) ensureRunTracker(); } // also for a failed run whose result is not saved yet
     return r;
   }
   const linkedTask = (workflowId) => {

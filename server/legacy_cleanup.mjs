@@ -12,6 +12,7 @@
 // the next pass or the next start. When the older app was used again after the copy, its folder stays.
 import fs from "node:fs";
 import path from "node:path";
+import { writeFileAtomic } from "./atomic_file.mjs";
 import { BACKUPS_DIR } from "./data_layout.mjs";
 import { DB_FILENAME, LEGACY_DB_FILENAME } from "./db_store.mjs";
 import { IMPORT_MARKER, SKIPPED_FOLDERS, databaseSignature } from "./legacy_import.mjs";
@@ -89,8 +90,7 @@ export async function cleanUpLegacyData({ dataDir, legacyDir, log = null, waits 
     if (state !== "due" && state !== "running") return { status: "not_due" };
     const save = (cleanup) => {
       marker = { ...marker, cleanup };
-      fs.writeFileSync(`${file}.tmp`, `${JSON.stringify(marker, null, 2)}\n`, "utf8");
-      fs.renameSync(`${file}.tmp`, file);
+      writeFileAtomic(file, `${JSON.stringify(marker, null, 2)}\n`);
     };
     const keep = (reason) => {
       save({ state: "kept", reason });

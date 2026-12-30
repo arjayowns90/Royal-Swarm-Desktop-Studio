@@ -5,7 +5,7 @@ import fs from "node:fs";
 import { plainTextProblems } from "../scripts/plain_text_check.mjs";
 
 import { BUILTIN_MODEL_META } from "../server/cli_models.mjs";
-import { modelContextLimit } from "../server/context_meter.mjs";
+import { modelCaps, modelContextLimit } from "../server/context_meter.mjs";
 import * as ROUTER from "../server/router.mjs";
 import { recommendSetupFromProviders } from "../server/setup_defaults.mjs";
 import { failureSignature, failureTail, decideTask, excludedKind, normalizeFailure, sealFailureOf, sealRepeats, stuckActionOf, stuckActions, stuckQuestion, STUCK_ACTIONS, STUCK_LABELS } from "../server/stuck_loop.mjs";
@@ -122,9 +122,10 @@ test("v2.12.0 the contracts page is plain text and the architecture map links to
 
 describe("v2.12.0 Claude Sonnet 5.6", () => {
   const claude = (o = {}) => ({ id: "claude", runner: "claude", model: "claude-opus-5-5", modelSource: "cli", models: [], blockedModels: [], ...o });
-  test("a window of 1,000,000 tokens for Sonnet 5.6 alone; every other model keeps 400,000", () => {
-    assert.equal(modelContextLimit({ providerId: "claude", model: "claude-sonnet-5-6" }), 1_000_000);
-    for (const [p, m] of [["claude", "claude-sonnet-5-5"], ["claude", "claude-opus-5-6"], ["codex", "gpt-6.3-astra"], ["claude", "claude-sonnet-5-60"]]) assert.equal(modelContextLimit({ providerId: p, model: m }), 400_000, m);
+  test("v1.2.0: it starts with 400,000 like every Claude model, and 1,000,000 can be picked", () => {
+    for (const m of ["claude-sonnet-5-6", "claude-sonnet-5-5", "claude-opus-5-6", "claude-sonnet-5-60"]) assert.equal(modelContextLimit({ providerId: "claude", model: m }), 400_000, m);
+    assert.equal(modelCaps({ providerId: "claude", model: "claude-sonnet-5-6" }).max, 1_000_000); assert.equal(modelCaps({ providerId: "claude", model: "claude-sonnet-5-60" }).max, 400_000, "an unknown name is not guessed");
+    assert.equal(modelContextLimit({ providerId: "codex", model: "gpt-6.3-astra" }), 258_400);
   });
   test("it is the default Scout, Coordinator and light model of the Claude seat, and needs claude.exe 2.1.358", () => {
     assert.equal(ROUTER.DEFAULT_SCOUT_MODEL.model, "claude-sonnet-5-6"); assert.equal(ROUTER.DEFAULT_COORDINATOR_MODEL.model, "claude-sonnet-5-6"); assert.equal(ROUTER.CLAUDE_TIER_MODELS.light, "claude-sonnet-5-6");

@@ -141,7 +141,7 @@ describe("v2.12.0 Fresh Start: pinned in every new prompt", () => {
   });
   test("a Direct model chat gets it as well, before anything that may be cut", () => {
     const list = freshMessages(chat(9), NOTE);
-    const me = { store: { getMessages: () => list, getContextSettings: () => ({}), getThread: () => ({}) }, suggestionsOn: () => false, historyLimit: () => 400_000, localImage: null };
+    const me = { store: { getMessages: () => list, getContextSettings: () => ({}), getThread: () => ({}) }, suggestionsOn: () => false, historyLimit: () => 400_000, promptCap: () => 180 * 1024, localImage: null };
     const text = Orchestrator.prototype.directPrompt.call(me, "t", { text: "q".repeat(300_000), label: "Codex", runHint: { providerId: "codex", runner: "codex" } });
     assert.ok(text.includes(NOTE) && bytes(text) <= 180 * 1024); assert.equal(text.split("Use SQLite, because").length, 2);
   });

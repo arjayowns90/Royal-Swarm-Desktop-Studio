@@ -726,6 +726,25 @@ try {
     }
   }
 
+  // ---- NEW v1.2.0: Real model-synced context popover & Project Memory Notepad (synthetic demo data)
+  {
+    const pid = demo.app.store.state.projects[0]?.id;
+    const pm = demo.app.store.projectMemory;
+    if (pid && pm && !pm.list(pid).length) {
+      pm.addByUser(pid, demo.app.store.state.projects[0].cwd, { topic: "tone", kind: "user_rule", text: "Short, plain English in every message.", locked: true });
+      pm.addByUser(pid, demo.app.store.state.projects[0].cwd, { topic: "storage", kind: "decision", text: "SQLite is the only storage. JSON files are read once and then retired.", locked: true });
+      pm.addByUser(pid, demo.app.store.state.projects[0].cwd, { topic: "build-target", kind: "fact", text: "The desktop build runs on Windows 10 and newer.", locked: true });
+    }
+    await evaluate(`document.querySelector('[data-tab="chat"]')?.click(); true`);
+    await sleep(300);
+    await evaluate(`document.querySelector('#ctxBtn')?.click(); true`);
+    await sleep(400);
+    await shot("54-v120-context-popover.png");
+    await evaluate(`document.querySelector('[data-open-project-memory]')?.click(); true`);
+    await sleep(400);
+    await shot("55-v120-project-memory.png");
+  }
+
   }
   console.log("ALL_GALLERY_SCREENSHOTS_OK");
 } finally {

@@ -887,11 +887,13 @@ export function claudeRulePath(dir) {
 export function queenDenyRules({ homeDir = os.homedir(), configDir = null, codexHome = process.env.CODEX_HOME } = {}) {
   return transcriptRoots({ homeDir, configDir, codexHome }).map((d) => `Read(${claudeRulePath(d)}/**/*.jsonl)`);
 }
-export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [], mcpConfig = mcpLaunch.mcpConfig, disallowMcp = mcpLaunch.disallow, emptyMcpConfig = emptyMcpConfigPath, web = false, noSubagents = false, readOnlyDirs = [], cwd = null, configDir = null, homeDir = os.homedir(), maxTurns = 0, noTools = false, queenReads = false }) {
+/** The smallest size `claude --autocompact` takes. */
+export const CLAUDE_AUTOCOMPACT_MIN = 100_000;
+export function buildClaudeArgs({ model, effort, readOnly, resume, addDirs = [], mcpConfig = mcpLaunch.mcpConfig, disallowMcp = mcpLaunch.disallow, emptyMcpConfig = emptyMcpConfigPath, web = false, noSubagents = false, readOnlyDirs = [], cwd = null, configDir = null, homeDir = os.homedir(), maxTurns = 0, noTools = false, autocompact = null, queenReads = false }) {
   const mid = model || "claude-opus-5-5";
   // v1.2.34: partial messages are the watchdog's heartbeat (without them a long reply or file write prints nothing until
   // its whole block is finished). The stream parser ignores them; the complete messages still follow.
-  const a = ["-p", "--verbose", "--output-format", "stream-json", "--include-partial-messages", "--model", mid, ...(claudeEffort(mid, effort) ? ["--effort", claudeEffort(mid, effort)] : [])];
+  const a = ["-p", "--verbose", "--output-format", "stream-json", "--include-partial-messages", "--model", mid, ...(claudeEffort(mid, effort) ? ["--effort", claudeEffort(mid, effort)] : []), ...(Number.isSafeInteger(autocompact) && autocompact > 0 ? ["--autocompact", String(Math.max(CLAUDE_AUTOCOMPACT_MIN, autocompact))] : [])];
   if (readOnly) {
     // No MCP servers at all: strict mode + an explicit empty config (verified on disk, else the inline JSON form).
     const f = typeof emptyMcpConfig === "function" ? emptyMcpConfig() : emptyMcpConfig;
@@ -1031,10 +1033,12 @@ export async function probeCodexSubagentFeatures(binPath, { execImpl = execHidde
  */
 export const codexWebArgs = (web) => ["-c", `web_search="${web === true ? "live" : "disabled"}"`];
 
-export function buildCodexArgs({ model, effort, readOnly, resume, cwd, disableFeatures = [], effortFlag = true, web = false }) {
+/** v1.2.0 (CTX-12): the configured window and Codex's own compact point at 90% of it, for `exec` and `exec resume` alike. */
+export const codexWindowArgs = (n) => (Number.isSafeInteger(n) && n > 0 ? ["-c", `model_context_window=${n}`, "-c", `model_auto_compact_token_limit=${Math.floor(n * 0.9)}`] : []);
+export function buildCodexArgs({ model, effort, readOnly, resume, cwd, disableFeatures = [], effortFlag = true, web = false, contextTokens = null }) {
   // v2.13.0 (MOD-06): `--effort` is Codex's own flag; only a build that positively lacks it still gets the old config key
   const level = codexEffort(model || "gpt-6.3-astra", effort);
-  const common = [...codexWebArgs(web), ...disableFeatures.filter((n) => CODEX_SUBAGENT_FEATURES.includes(n)).flatMap((n) => ["--disable", n]), "--json", "--skip-git-repo-check", "-m", model || "gpt-6.3-astra", ...(effortFlag === false ? ["-c", `model_reasoning_effort="${level}"`] : ["--effort", level])];
+  const common = [...codexWebArgs(web), ...disableFeatures.filter((n) => CODEX_SUBAGENT_FEATURES.includes(n)).flatMap((n) => ["--disable", n]), "--json", "--skip-git-repo-check", "-m", model || "gpt-6.3-astra", ...(effortFlag === false ? ["-c", `model_reasoning_effort="${level}"`] : ["--effort", level]), ...codexWindowArgs(contextTokens)];
   // v1.2.5: `exec resume` keeps the sandbox through a config override (read-only Queen stays read-only).
   if (resume)
     return ["exec", "resume", resume, ...common, "-c", `sandbox_mode="${readOnly ? "read-only" : "workspace-write"}"`, "-"];
@@ -1108,8 +1112,9 @@ export function argvLength(file, args = []) { return [file, ...args].reduce((n, 
  * this, so tests can check every provider / model without a real CLI. Prompts ride on stdin for claude / agy / codex /
  * qwen; Copilot / Aider / OpenCode get a temp prompt file past ARGV_PROMPT_MAX (caller must promptFile.cleanup()).
  */
-export function buildRunInvocation({ provider, fullPrompt = "", model = "", effort = "medium", readOnly = false, resume = null, addDirs = [], cwd, web = false, tmpDir, noSubagents = false, readOnlyDirs = [], disableFeatures = [], configDir = null, maxTurns = 0, noTools = false, queenReads = false } = {}) {
+export function buildRunInvocation({ provider, fullPrompt = "", model = "", effort = "medium", readOnly = false, resume = null, addDirs = [], cwd, web = false, tmpDir, noSubagents = false, readOnlyDirs = [], disableFeatures = [], configDir = null, maxTurns = 0, noTools = false, contextTokens = null, queenReads = false } = {}) {
   const text = String(fullPrompt || "");
+  const autocompact = provider?.claudeAutocompact === true ? contextTokens : null; // v1.2.0 (CTX-12): only a build whose --help lists it
   const long = text.length > ARGV_PROMPT_MAX;
   let args;
   let stdinText = text;
@@ -1117,13 +1122,13 @@ export function buildRunInvocation({ provider, fullPrompt = "", model = "", effo
   let promptFile = null;
   const fileIfLong = () => (long ? (promptFile = writePromptFile(text, tmpDir ? { tmpDir } : {})) : null);
   switch (provider?.runner) {
-    case "claude": args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: web === true, cwd, configDir, queenReads }); parserKind = "claude"; // v1.2.14: web = WebSearch + WebFetch for a read-only run
+    case "claude": args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: web === true, cwd, configDir, autocompact, queenReads }); parserKind = "claude"; // v1.2.14: web = WebSearch + WebFetch for a read-only run
       if (noSubagents || readOnlyDirs.length || maxTurns || noTools)
-        args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: true === web, noSubagents, readOnlyDirs, cwd, configDir, maxTurns, noTools, queenReads }); // v2.6.0 Studio seats only
+        args = buildClaudeArgs({ model, effort, readOnly, resume, addDirs, web: true === web, noSubagents, readOnlyDirs, cwd, configDir, autocompact, maxTurns, noTools, queenReads }); // v2.6.0 Studio seats only
       break;
     case "agy": args = buildAgyArgs({ model, effort, readOnly, resume, addDirs, planMode: provider.agyPlanMode }); stdinText = agyStdinLine(text); parserKind = "agy"; break; // v2.4.1: prompt over stdin as one stream-json user event
     case "codex":
-      args = buildCodexArgs({ model, effort, readOnly, resume, cwd, disableFeatures, effortFlag: provider.codexEffortFlag, web: web === true });
+      args = buildCodexArgs({ model, effort, readOnly, resume, cwd, disableFeatures, effortFlag: provider.codexEffortFlag, contextTokens, web: web === true });
       parserKind = "codex";
       break;
     case "qwen":
@@ -1169,7 +1174,8 @@ export function usageFromEvent(ev) {
   const cost = Number.isFinite(Number(ev.total_cost_usd)) ? Number(ev.total_cost_usd) : (Number.isFinite(Number(ev.cost_usd)) ? Number(ev.cost_usd) : null);
   const codexShape = (u) => {
     const cached = num(u.cached_input_tokens);
-    return { inputTokens: Math.max(0, num(u.input_tokens) - cached), outputTokens: num(u.output_tokens) + num(u.reasoning_output_tokens), cacheReadTokens: cached, cacheWriteTokens: 0, costUsd: cost };
+    // output_tokens holds the reasoning already (Codex: last_usage_includes_reasoning)
+    return { inputTokens: Math.max(0, num(u.input_tokens) - cached), outputTokens: num(u.output_tokens), cacheReadTokens: cached, cacheWriteTokens: 0, costUsd: cost, ...(num(u.reasoning_output_tokens) ? { thinkingTokens: num(u.reasoning_output_tokens) } : {}) };
   };
   if (ev.type === "turn.completed" && ev.usage && typeof ev.usage === "object") return codexShape(ev.usage);
   const tc = ev.msg?.type === "token_count" ? (ev.msg.info?.total_token_usage || ev.msg.info?.last_token_usage || ev.msg) : null;
@@ -1184,6 +1190,7 @@ export function usageFromEvent(ev) {
     } else if (ev.msg?.info?.total_token_usage) {
       out.cumulative = true;
     }
+    if (num(ev.msg?.info?.model_context_window)) Object.assign(out, { contextWindow: num(ev.msg.info.model_context_window), windowIsUsable: true }); // reported by Codex = usable already
     return out;
   }
   if ((ev.type === "result" || (ev.type === "end" && ev.stopReason !== undefined)) && (ev.usage || cost != null)) { // v2.17.0: "end" = Grok Build
@@ -1208,7 +1215,7 @@ export const ALIVE_EVENT_MS = 5_000;
 const AGY_DENIED_RE = /permission check failed|user denied permission/i;
 
 /** Tolerant JSON-lines parser for claude / agy / codex streams. Collects steps + full text. */
-export function createStreamParser(kind, { activity = null } = {}) {
+export function createStreamParser(kind, { activity = null, model = null } = {}) {
   const polls = createPollClassifier();
   let signal = null; // v2.8.3 (WRK-24): what the last line means for the passive-poll streak
   const steps = [];
@@ -1250,8 +1257,19 @@ export function createStreamParser(kind, { activity = null } = {}) {
     if (["text", "tool_call", "end"].includes(ev.type)) grokThought = null;
   };
   const agySegs = new Map(); const agyTools = new Map(); /* step_index -> its tool event */ const agyThoughtSteps = new Map(); // chronological thinking step refs per step_index
+  const agyUsage = new Map(); // step_index -> its newest usage; agy reports one per step and one for the whole run
+  const noteAgyUsage = (u, step, out) => {
+    if (!u || typeof u !== "object" || !(num(u.input_tokens) + num(u.cache_read_tokens) + num(u.output_tokens))) return;
+    if (step != null) agyUsage.set(step, u);
+    const sum = (list) => list.reduce((a, x) => ({ inputTokens: a.inputTokens + num(x.input_tokens), outputTokens: a.outputTokens + num(x.output_tokens), cacheReadTokens: a.cacheReadTokens + num(x.cache_read_tokens), thinkingTokens: a.thinkingTokens + num(x.thinking_tokens) }), { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, thinkingTokens: 0 });
+    const last = [...agyUsage.values()].at(-1) || null; // thinking_tokens is a part of output_tokens
+    const { thinkingTokens, ...totals } = sum(step == null ? [u] : [...agyUsage.values()]);
+    usage = { ...totals, cacheWriteTokens: 0, costUsd: null, ...(last ? { contextTokens: num(last.input_tokens) + num(last.cache_read_tokens) + num(last.output_tokens) } : { cumulative: true }), ...(thinkingTokens ? { thinkingTokens } : {}), usageSource: "agy_step" };
+    out.push({ type: "usage", usage });
+  };
   const agyEnvelope = (ev, out) => {
     const su = ev.event === "step_update" && ev.step_update && typeof ev.step_update === "object" ? ev.step_update : null;
+    if (su?.usage && !/checkpoint/i.test(String(su.step_type || ""))) noteAgyUsage(su.usage, String(su.step_index ?? ""), out);
     if (su && su.step_type === "agent_response" && typeof su.text_delta === "string" && su.text_delta) {
       const k = String(su.step_index ?? "");
       agySegs.set(k, (agySegs.get(k) || "") + su.text_delta);
@@ -1290,6 +1308,7 @@ export function createStreamParser(kind, { activity = null } = {}) {
     }
     const r = ev.event === "result" && ev.result && typeof ev.result === "object" ? ev.result : null;
     if (r) {
+      noteAgyUsage(r.usage, null, out);
       const t = typeof r.response === "string" ? r.response : null;
       if (t != null) result = t;
       isError = isError || Boolean(r.is_error) || (typeof r.status === "string" && r.status !== "SUCCESS");
@@ -1369,6 +1388,8 @@ export function createStreamParser(kind, { activity = null } = {}) {
           u.cumulative = true;
         }
       }
+      const own = model && ev.modelUsage && typeof ev.modelUsage === "object" && Object.hasOwn(ev.modelUsage, model) ? ev.modelUsage[model] : null; // sub-agent models stand there too
+      if (own && num(own.contextWindow)) Object.assign(u, { contextWindow: num(own.contextWindow), ...(num(own.maxOutputTokens) ? { maxOutputTokens: num(own.maxOutputTokens) } : {}), ...(num(own.thinkingTokens) ? { thinkingTokens: num(own.thinkingTokens) } : {}), usageSource: "stream" });
       usage = u;
       out.push({ type: "usage", usage: u });
     }
@@ -1447,15 +1468,71 @@ export function createStreamParser(kind, { activity = null } = {}) {
   };
 }
 
+/** The usage of a finished Codex run with the real window of its own session file, when that file can be read. A resumed run may not name its session. */
+function withRolloutUsage(r, codexHome, resume = null) {
+  const sid = r.sessionId || resume;
+  const seen = r.usage ? codexRolloutUsage(sid, { codexHome: codexHome || path.join(os.homedir(), ".codex") }) : null;
+  if (!seen) return r.usage;
+  const { cumulative: _sum, ...kept } = r.usage;
+  return { ...kept, ...seen, usageSource: "session_file" };
+}
+// ---- Codex session file: `exec --json` prints only turn totals, the real window stands in the session's own file (CTX-11) ----
+const CODEX_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ROLLOUT_BLOCK = 64 * 1024; const ROLLOUT_MAX = 1024 * 1024;
+/**
+ * { contextTokens, contextWindow, windowIsUsable } of exactly this Codex session, or null. The id holds its start time, so only the folders of that
+ * day and its neighbours are listed; the file is read backwards in 64 KB blocks, 1 MB at most. Another session's file is never used.
+ */
+export function codexRolloutUsage(sessionId, { codexHome = process.env.CODEX_HOME || path.join(os.homedir(), ".codex") } = {}) {
+  const id = String(sessionId || "").toLowerCase();
+  if (!CODEX_ID_RE.test(id)) return null;
+  let fd = null;
+  try {
+    const at = Number.parseInt(id.replaceAll("-", "").slice(0, 12), 16);
+    let file = null;
+    for (const day of [0, -1, 1]) {
+      const d = new Date(at + day * 86_400_000);
+      const dir = path.join(codexHome, "sessions", String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0"));
+      let names = [];
+      try { names = fs.readdirSync(dir); } catch { continue; }
+      const name = names.find((n) => n.startsWith("rollout-") && n.toLowerCase().endsWith(`-${id}.jsonl`));
+      if (name) { file = path.join(dir, name); break; }
+    }
+    if (!file) return null;
+    fd = fs.openSync(file, "r");
+    let pos = fs.fstatSync(fd).size; const stop = Math.max(0, pos - ROLLOUT_MAX); let tail = Buffer.alloc(0);
+    while (pos > stop) {
+      const size = Math.min(ROLLOUT_BLOCK, pos - stop); pos -= size;
+      const block = Buffer.alloc(size); fs.readSync(fd, block, 0, size, pos);
+      const buf = Buffer.concat([block, tail]);
+      const cut = pos > 0 ? buf.indexOf(10) : -1; // the first line may be only its end
+      if (pos > 0 && cut < 0) { tail = buf; continue; }
+      const lines = buf.subarray(cut + 1).toString("utf8").split("\n");
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (!lines[i].includes('"token_count"')) continue;
+        let info = null;
+        try { const j = JSON.parse(lines[i]); info = j?.payload?.type === "token_count" ? j.payload.info : null; } catch { continue; }
+        const u = info?.last_token_usage; const contextWindow = num(info?.model_context_window);
+        const contextTokens = num(u?.total_tokens) || num(u?.input_tokens) + num(u?.output_tokens);
+        if (contextTokens && contextWindow) return { contextTokens, contextWindow, windowIsUsable: true };
+      }
+      tail = buf.subarray(0, cut + 1);
+    }
+    return null;
+  } catch { return null; } finally { if (fd !== null) try { fs.closeSync(fd); } catch { /* closed */ } }
+}
+
 // ==== Local model runner — one streamed request to Ollama or an OpenAI-style server ====
 
 /** Default startup grace before the first token from a cold-loading local model (ms). */
 export const LOCAL_FIRST_TOKEN_GRACE_MS = 180_000;
 
-export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, system, signal, onEvent, fetchImpl = globalThis.fetch, stallTimeoutMs = 0, firstTokenGraceMs = null, maxRunMs = 0, activityCheckMs = 0, onActivityCheck = null, watchTickMs = null, activityThinker = false, now = Date.now } = {}) {
+export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, system, contextTokens = null, signal, onEvent, fetchImpl = globalThis.fetch, stallTimeoutMs = 0, firstTokenGraceMs = null, maxRunMs = 0, activityCheckMs = 0, onActivityCheck = null, watchTickMs = null, activityThinker = false, now = Date.now } = {}) {
   const base = String(baseUrl).replace(/\/+$/, "");
   const messages = [...(system ? [{ role: "system", content: system }] : []), { role: "user", content: String(prompt || "") }];
   const isOllama = localKind === "ollama";
+  const numCtx = isOllama && Number.isSafeInteger(contextTokens) && contextTokens > 0 ? contextTokens : 0; // v1.2.0 (CTX-12)
+  let usage = null;
   const url = isOllama ? `${base}/api/chat` : `${base}/v1/chat/completions`;
   const stallMs = Number.isFinite(stallTimeoutMs) && stallTimeoutMs > 0 ? stallTimeoutMs : 0;
   const firstMs = stallMs ? (Number.isFinite(firstTokenGraceMs) && firstTokenGraceMs > 0 ? firstTokenGraceMs : Math.max(stallMs, LOCAL_FIRST_TOKEN_GRACE_MS)) : 0;
@@ -1533,7 +1610,7 @@ export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, s
   try {
     const res = await orAborted(fetchImpl(url, {
       method: "POST", signal: inner.signal, headers: { "content-type": "application/json" },
-      body: JSON.stringify({ model, messages, stream: true }),
+      body: JSON.stringify({ model, messages, stream: true, ...(numCtx ? { options: { num_ctx: numCtx } } : {}) }),
     }));
     if (!res.ok || !res.body) throw new Error(`local model HTTP ${res.status}`);
     const dec = new TextDecoder();
@@ -1558,6 +1635,8 @@ export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, s
         failed ??= String((typeof said === "string" && said) || "the server reported an error").slice(0, 400);
         return;
       }
+      const inTok = num(isOllama ? j.prompt_eval_count : j.usage?.prompt_tokens); const outTok = num(isOllama ? j.eval_count : j.usage?.completion_tokens);
+      if (inTok || outTok) usage = { inputTokens: inTok, outputTokens: outTok, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: null, contextTokens: inTok + outTok, ...(numCtx ? { contextWindow: numCtx, windowIsUsable: true } : {}), usageSource: "server" };
       const t = isOllama ? j.message?.content : j.choices?.[0]?.delta?.content;
       if (typeof t === "string" && t) {
         text += t;
@@ -1585,7 +1664,7 @@ export async function runLocal({ baseUrl, localKind = "ollama", model, prompt, s
     if (buf && !failed) handle(buf);
     if (failed) throw Object.assign(new Error(`local model error: ${failed}`), { partialText: text, steps: [{ type: "error", text: failed }] });
     steps.push({ type: "result", text });
-    return { text, steps };
+    return { text, steps, ...(usage ? { usage } : {}) };
   } catch (e) {
     if (timedOut && !signal?.aborted)
       throw Object.assign(new Error(endError), { stalled: true, timedOut: true, stallKind: endKind });
@@ -1634,7 +1713,7 @@ export function resolveReadOnly(readOnly, provider = {}) {
  * v1.1.1 activityThinker: this run only reads and thinks, so new thinking counts as work (see createActivityMonitor);
  * maxStallExtensions: how many more silence windows a busy process tree may get.
  */
-export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, maxRunMs = 0, pollStallMs = null, pollStreakMin = 3, watchTickMs = null, activityCheckMs = 0, onActivityCheck = null, activityThinker = false, maxStallExtensions = STALL_MAX_EXTENSIONS, checkActivity = null, firstTokenGraceMs = null, browserScope = null, browserTabKey = null, imageWorkerId = null, accountEnv = null, checkPermission = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [], maxTurns = 0, noTools = false, queenReads = false } = {}) {
+export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, maxRunMs = 0, pollStallMs = null, pollStreakMin = 3, watchTickMs = null, activityCheckMs = 0, onActivityCheck = null, activityThinker = false, maxStallExtensions = STALL_MAX_EXTENSIONS, checkActivity = null, firstTokenGraceMs = null, browserScope = null, browserTabKey = null, imageWorkerId = null, accountEnv = null, checkPermission = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [], maxTurns = 0, noTools = false, contextTokens = null, queenReads = false } = {}) {
   if (!provider) throw new Error("provider required");
   // v1.2.6 explicit per-run model override (Direct model chat): strictly validated, never a flag-looking value.
   if (model != null && model !== "" && !isValidModelId(model)) throw new Error("invalid model id");
@@ -1657,7 +1736,7 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
         try {
           rec.kind = "local";
           changed();
-          const r = await runLocal({ baseUrl: provider.baseUrl, localKind: provider.localKind, model: m, prompt, system, signal: abort.signal, onEvent, fetchImpl, stallTimeoutMs, firstTokenGraceMs, maxRunMs, activityCheckMs, onActivityCheck, watchTickMs, activityThinker });
+          const r = await runLocal({ baseUrl: provider.baseUrl, localKind: provider.localKind, model: m, prompt, system, contextTokens, signal: abort.signal, onEvent, fetchImpl, stallTimeoutMs, firstTokenGraceMs, maxRunMs, activityCheckMs, onActivityCheck, watchTickMs, activityThinker });
           return { ok: true, code: 0, stopped: false, timedOut: false, stallKind: null, ...r, sessionId: null, stderr: "", providerId: provider.id, model: m };
         } catch (e) {
           const isStalled = Boolean(e?.stalled) && !abort.signal.aborted;
@@ -1672,10 +1751,10 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   if (!provider.binPath) throw new Error(`${provider.id}: CLI not installed`);
   if (m && !isValidModelId(m)) throw new Error("invalid model id"); // a CLI argument: never flag-looking
   // v1.2.33: one shared builder (prompt over stdin, or a temp prompt file for long Copilot / Aider / OpenCode prompts)
-  const { args, stdinText, parserKind, promptFile } = buildRunInvocation({ provider, fullPrompt, model: m, effort: eff, readOnly: ro, resume, addDirs, cwd, web, noSubagents, readOnlyDirs, disableFeatures, configDir: sanitizeAccountEnv(accountEnv).CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || null, maxTurns, noTools, queenReads });
+  const { args, stdinText, parserKind, promptFile } = buildRunInvocation({ provider, fullPrompt, model: m, effort: eff, readOnly: ro, resume, addDirs, cwd, web, noSubagents, readOnlyDirs, disableFeatures, configDir: sanitizeAccountEnv(accountEnv).CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || null, maxTurns, noTools, contextTokens, queenReads });
   const cleanupPrompt = () => promptFile?.cleanup();
   const activity = createActivityTracker({ thinker: activityThinker });
-  const parser = createStreamParser(parserKind, { activity });
+  const parser = createStreamParser(parserKind, { activity, model: m });
   const rawLines = [];
   let stderr = "";
   // Claude CLI children: opt out of non-essential traffic (official env switch); this app sends no analytics itself.
@@ -1729,7 +1808,9 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   const finish = ({ code, stopped, error, stalled, timedOut = false, stallKind = null, killConfirmed = true, permissionDowngraded }) => {
     cleanupPrompt(); browser.revoke(); image.revoke();
     const r = parserKind === "text" ? { text: rawLines.join("\n"), steps: [], sessionId: null, isError: false } : parser.finish();
-    return { ok: code === 0 && !r.isError && !stopped, code, stopped, ...r, stderr, error: error || r.error || null, ...(stalled ? { stalled: true, killConfirmed } : {}), timedOut, stallKind, ...(stalled && parser.lastTool() ? { lastTool: parser.lastTool() } : {}), ...(permissionDowngraded ? { permissionDowngraded: true } : {}), providerId: provider.id, model: m, args: redactArgs(args) };
+    const ok = code === 0 && !r.isError && !stopped;
+    if (parserKind === "codex") r.usage = withRolloutUsage(r, env.CODEX_HOME, resume); // v1.2.0 (CTX-11)
+    return { ok, code, stopped, ...r, stderr, error: error || r.error || null, ...(stalled ? { stalled: true, killConfirmed } : {}), timedOut, stallKind, ...(stalled && parser.lastTool() ? { lastTool: parser.lastTool() } : {}), ...(permissionDowngraded ? { permissionDowngraded: true } : {}), ...(parserKind === "codex" && ok && resume && !r.sessionId ? { sessionId: resume } : {}), providerId: provider.id, model: m, args: redactArgs(args) };
   };
 
   const runCli = runCliOf(provider);

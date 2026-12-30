@@ -420,9 +420,14 @@ and red at 90 %. Click it for the **Context** popover:
 
 - **`% used`** and **`used / limit`** (e.g. `42.5K / 400K`), with a color-coded bar split into **Messages**, **System
   tools**, **MCP tools**, **System prompt** and **Skills**.
-- **Auto-compact at:** **Auto** (model-aware: 1M for Gemini 4, 400K for Claude, Fable, Codex and default), **1M**, **500K**, **400K** or **300K**. Any limit below the current
-  usage is marked *Would compact now*.
-- **Compact now** condenses older turns into one short summary and keeps the latest four messages word for word.
+- **Context limit (model):** a list of plain numbers, such as **32K**, **200K** or **1M**. It only offers sizes the model of this chat
+  can take, and the number you pick is saved for that model and used for its next runs. **Use the model's default** takes your pick back.
+- **Measured** means the AI tool itself reported the size. **≈** means Royal-Swarm estimated it.
+- **Compact now** condenses older turns into one short summary and keeps the latest four messages word for word. In a project,
+  it first saves lasting facts to Project memory. If that takes too long or no low-cost model is free, it compacts anyway.
+- **Project memory** holds short facts and decisions of a project that every new session gets word for word: up to 40 facts,
+  400 bytes each. Facts you add are locked, so only you can change them. Queen Bee can add her own, and the chat
+  tells you when she does. You also find it in the menu of a project.
 
 When a thread reaches its limit, Royal-Swarm compacts it automatically right before Queen Bee reads it and shows a small
 notice. Token counts are a fast estimate (characters ÷ 4), not a billing figure.

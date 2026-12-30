@@ -1,6 +1,6 @@
 // v1.2.2 Context Window Meter: a compact "18%" pill inside the chat composer controls and an Antigravity-dark
-// Context popover (used / limit, color-coded multi-segment bar, Auto-compact at dropdown with "Would compact now"
-// hints, per-bucket breakdown legend and a 1-click Compact now). Pure helpers (no DOM) are unit-tested in Node.
+// Context popover (used / limit, color-coded multi-segment bar, the model's own context limit as plain numbers, project memory,
+// per-bucket breakdown legend and a 1-click Compact now). Pure helpers (no DOM) are unit-tested in Node.
 
 import { esc } from "./shared_utils.js";
 
@@ -64,17 +64,35 @@ export function contextSegments(ctx) {
   });
 }
 
-/** Popover markup (the Auto-compact select carries data-ctx-select; Compact now carries data-ctx-act="compact"). */
-/** v1.2.19: the Auto-compact select (Auto (400K) / 1M / 500K / 400K / 300K). */
-export function presetSelectHtml(ctx) {
-  const presets = Array.isArray(ctx?.presets) ? ctx.presets : [];
-  return `<label class="ctx-row"><span>Auto-compact at</span><select data-ctx-select aria-label="Auto-compact at">${presets.map((p) => `<option value="${esc(p.value)}"${String(p.value) === String(ctx.autoCompactAt) ? " selected" : ""}>${esc(p.label)}${p.wouldCompactNow ? " · Would compact now" : ""}</option>`).join("")}</select></label>`;
+/** The sizes this model can be given. The one in use is always among them, even when it came from the old setting. */
+function sizeOptions(ctx) {
+  const presets = Array.isArray(ctx?.presets) ? ctx.presets : []; const cur = Number(ctx?.configuredTokens) || 0;
+  if (!presets.length || !cur || presets.some((p) => p.value === cur)) return presets;
+  return [...presets, { value: cur, label: fmtTokens(cur) }].sort((a, b) => a.value - b.value);
 }
+/** v1.2.0 (CTX-11): the context limit of this chat's model. An option is a number and nothing else; a model of fixed size shows its number. */
+export function presetSelectHtml(ctx) {
+  const options = sizeOptions(ctx);
+  if (!options.length) return `<div class="ctx-row"><span>Context limit (model)</span><b data-ctx-fixed>${esc(fmtTokens(ctx?.configuredTokens || ctx?.limitTokens))}</b></div>`;
+  return `<label class="ctx-row"><span>Context limit (model)</span><select data-ctx-select aria-label="Context limit of this model">${options.map((p) => `<option value="${esc(p.value)}"${p.value === ctx.configuredTokens ? " selected" : ""}>${esc(p.label)}</option>`).join("")}</select></label>`;
+}
+/** What the number means: when the chat is compacted, Queen Bee's own cap, the usable part, and a saved number this model cannot hold. */
+export function sizeNoteHtml(ctx) {
+  const at = Number(ctx?.compactAtTokens) || 0; const cap = Number(ctx?.queenCeilingTokens) || 0; const usable = Number(ctx?.limitTokens) || 0;
+  const lines = [
+    at ? `Compacts at ${fmtTokens(at)}${cap && !ctx.direct ? ` · Queen ${ctx.pickedTokens ? "" : "default "}cap ${fmtTokens(cap)}` : ""}` : "",
+    ctx?.configuredTokens && usable && usable !== ctx.configuredTokens ? `Usable: ${usable.toLocaleString("en-US")} tokens` : "",
+    ctx?.pickClamped ? `You saved ${fmtTokens(ctx.pickedTokens)}. This model uses ${fmtTokens(ctx.configuredTokens)}.` : "",
+  ].filter(Boolean);
+  return `${lines.map((t) => `<div class="ctx-note">${esc(t)}</div>`).join("")}${ctx?.pickedTokens ? `<button type="button" class="ctx-default" data-ctx-act="default">Use the model's default</button>` : ""}`;
+}
+/** "Messages includes 2.4 KB Project Memory (12 facts)" */
+export const memoryNoteHtml = (ctx) => (Number(ctx?.memoryBytes) > 0 ? `<div class="ctx-note" data-ctx-memory>Messages includes ${esc((ctx.memoryBytes / 1024).toFixed(1))} KB Project Memory (${esc(ctx.memoryFacts)} fact${ctx.memoryFacts === 1 ? "" : "s"})</div>` : "");
 
 export function contextPopoverHtml(ctx, { busy = false } = {}) {
-  if (!ctx) return `<div class="ctx-h">Context</div><div class="ctx-empty">Start a chat to measure its context window.</div>`;
+  if (!ctx) return `<div class="ctx-h">Context Window</div><div class="ctx-empty">Start a chat to measure its context window.</div>`;
   if (ctx.importedArchive) {
-    return `<div class="ctx-h">Context</div>
+    return `<div class="ctx-h">Context Window</div>
     <div class="ctx-top"><span class="ctx-used synced">Synced archive</span><span class="ctx-num">${esc(archiveSourceName(ctx.importedFrom))}</span></div>
     <p class="ctx-archive" data-ctx-archive>This chat was synced from ${esc(archiveSourceName(ctx.importedFrom))} and has not been continued in Royal-Swarm yet, so none of it is in a context window. Context starts fresh if you reply or copy it into a project.</p>
     ${presetSelectHtml(ctx)}`;
@@ -82,17 +100,18 @@ export function contextPopoverHtml(ctx, { busy = false } = {}) {
   const pct = Math.min(100, Math.max(0, Number(ctx.pct) || 0));
   const level = contextLevel(pct);
   const segs = contextSegments(ctx);
-  const presets = Array.isArray(ctx.presets) ? ctx.presets : [];
-  const cur = presets.find((p) => String(p.value) === String(ctx.autoCompactAt)) || presets[0] || null;
-  return `<div class="ctx-h">Context</div>
-    <div class="ctx-top"><span class="ctx-used ${level}">${esc(pct >= 10 ? Math.round(pct) : pct.toFixed(1))}% used</span><span class="ctx-num">${esc(fmtTokens(ctx.usedTokens))} / ${esc(fmtTokens(ctx.limitTokens))}</span></div>
+  return `<div class="ctx-h">Context Window${ctx.windowMeasured ? `<span class="ctx-badge">Measured</span>` : ""}</div>
+    <div class="ctx-top"><span class="ctx-used ${level}">${esc(pct >= 10 ? Math.round(pct) : pct.toFixed(1))}% used</span><span class="ctx-num">${esc(fmtTokens(ctx.usedTokens))} / ${ctx.windowMeasured ? "" : "≈"}${esc(fmtTokens(ctx.limitTokens))}</span></div>
     <div class="ctx-bar" role="img" aria-label="${esc(`${Math.round(pct)}% of the context window used`)}">${segs.filter((s) => s.width > 0).map((s) => `<i style="width:${s.width}%;background:${s.color}" title="${esc(`${s.label}: ${fmtTokens(s.tokens)}`)}"></i>`).join("")}</div>
+    ${memoryNoteHtml(ctx)}
     ${presetSelectHtml(ctx)}
-    ${cur?.wouldCompactNow ? `<div class="ctx-hint">Would compact now</div>` : ""}
+    ${sizeNoteHtml(ctx)}
+    ${ctx.needsCompact ? `<div class="ctx-hint">Would compact now</div>` : ""}
     ${historyNoteHtml(ctx)}
     ${realUsageHtml(ctx)}
     <ul class="ctx-legend">${segs.map((s) => `<li><i style="background:${s.color}"></i><span>${esc(s.label)}</span><b>${esc(fmtTokens(s.tokens))}</b></li>`).join("")}</ul>
-    <button type="button" class="ctx-compact" data-ctx-act="compact"${busy || !ctx.compactable ? " disabled" : ""} data-tip="Condense older turns into one summary (the latest 4 messages stay verbatim)">${busy ? "Compacting…" : "Compact now"}</button>
+    ${ctx.memoryProjectId ? `<button type="button" class="ctx-compact ctx-memory" data-ctx-act="memory">Project memory (${esc(ctx.memoryFacts || 0)})</button>` : ""}
+    <button type="button" class="ctx-compact" data-ctx-act="compact"${busy || !ctx.compactable ? " disabled" : ""} data-tip="Save lasting facts, then condense older turns into one summary (the latest 4 messages stay word for word)">${busy ? "Compacting…" : "Compact now"}</button>
     <button type="button" class="ctx-compact ctx-fresh" data-fresh="open"${busy || !canFreshStart(ctx) ? " disabled" : ""} data-tip="Go on in this chat from a short note that you check first">Fresh Start</button>`;
 }
 
@@ -163,6 +182,13 @@ export const freshPreviewHtml = (d) => `${SHELL_HEAD}<p class="modal-text">Check
   <div class="set-actions"><span class="set-msg err" data-msg></span><button type="button" class="btn" data-x>Cancel</button><button type="button" class="btn primary" data-apply>Apply</button></div>`;
 const noteBytes = (s) => new TextEncoder().encode(s.trim()).length;
 
+/** What happened to the project memory on the way: "" when there was nothing to read. */
+export function compactMemoryText(n) {
+  if (!n) return "";
+  if (n.status === "skipped") return `. Project memory was not updated: ${n.reason}`;
+  return n.saved ? `. ${n.saved} change${n.saved === 1 ? "" : "s"} saved in Project memory` : "";
+}
+
 /** Tiny ring meter for the pill (stroke-dasharray over a 2πr ≈ 37.7 circumference). */
 export function ringSvg(ring) {
   const c = 37.7; const on = Math.max(0, Math.min(1, Number(ring) || 0)) * c;
@@ -173,7 +199,7 @@ export function ringSvg(ring) {
  * DOM wiring: pill = #btnContext, popover = #contextPop, nudge = #freshNudge. deps: { api, getThreadId(), toast(text, opts),
  * modal(html, { onDismiss }), isIdle(threadId), storage }. Returns { refresh(), refreshSoon(), paintNudge(), close(), get snapshot() }.
  */
-export function createContextWidget({ pill, pop, nudge = null, api, getThreadId, toast = () => {}, modal = null, isIdle = () => false, storage = null }) {
+export function createContextWidget({ pill, pop, nudge = null, api, getThreadId, toast = () => {}, modal = null, openMemory = null, isIdle = () => false, storage = null }) {
   let ctx = null; let ctxId = null; let nudgeHtml = ""; let open = false; let busy = false; let seq = 0; let timer = 0;
   const paint = () => {
     const st = contextPill(ctx);
@@ -251,19 +277,25 @@ export function createContextWidget({ pill, pop, nudge = null, api, getThreadId,
   pill.addEventListener("click", () => (open ? close() : show()));
   pop.addEventListener("change", async (e) => {
     const sel = e.target.closest("[data-ctx-select]"); if (!sel) return;
-    const v = sel.value === "auto" ? "auto" : Number(sel.value);
-    try { await api("/api/context/settings", { autoCompactAt: v }); toast(`Auto-compact at ${sel.selectedOptions[0]?.textContent.split(" · ")[0] || v}`, { ms: 1600 }); } catch (err) { toast(err.message, { error: true }); }
-    refresh();
+    await saveSize(Number(sel.value), `Context limit: ${sel.selectedOptions[0]?.textContent || sel.value}`);
   });
+  /** One number per model, for every chat with it. null = back to the model's default. */
+  async function saveSize(value, done) {
+    if (!ctx?.modelKey) return;
+    try { await api("/api/context/settings", { byModel: { [ctx.modelKey]: value } }); toast(done, { ms: 1600 }); } catch (err) { toast(err.message, { error: true }); }
+    refresh();
+  }
   pop.addEventListener("click", async (e) => {
     if (e.target.closest("[data-fresh=open]")) { openFreshStart(); return; }
+    if (e.target.closest("[data-ctx-act=default]")) { await saveSize(null, "Context limit: the model's default"); return; }
+    if (e.target.closest("[data-ctx-act=memory]")) { const id = ctx?.memoryProjectId; close(); openMemory?.(id); return; }
     if (!e.target.closest("[data-ctx-act=compact]") || busy) return;
     const id = getThreadId(); if (!id) return;
     busy = true; paint();
     try {
       const r = await api(`/api/threads/${encodeURIComponent(id)}/compact`, {});
       ctx = r;
-      toast(r.compacted ? `Compacted ${r.compactedCount} earlier messages` : r.sessionReset ? "Started a new Queen session" : "Nothing to compact yet", { ms: 2000 });
+      toast(r.compacted ? `Compacted ${r.compactedCount} earlier messages${compactMemoryText(r.notepad)}` : r.sessionReset ? "Started a new Queen session" : "Nothing to compact yet", { ms: 2000 });
     } catch (err) { toast(err.message, { error: true }); } finally { busy = false; paint(); }
   });
   document.addEventListener("pointerdown", (e) => { if (open && !pop.contains(e.target) && !pill.contains(e.target)) close(); });

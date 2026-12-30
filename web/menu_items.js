@@ -63,6 +63,7 @@ export function projectMenu(p, ctx) {
     { label: p.pinned ? "Unpin project" : "Pin project", icon: p.pinned ? "✧" : "✦", action: call(ctx.updateProject, p, { pinned: !p.pinned }) },
     { label: "Open in File Explorer", icon: "📂", action: call(ctx.openExplorer, p.path, p.id) },
     { label: "Project settings", icon: "⚙", action: call(ctx.projectSettings, p) },
+    { label: "Project memory", icon: "≡", title: "Facts and rules every new chat of this project gets", action: call(ctx.projectMemory, p) }, // v1.2.0 (CTX-13)
     { label: "Copy path", icon: "⧉", action: call(ctx.copy, p.path, "project path") },
     // v1.2.5: no pane toggle here any more: clicking a project only selects it and opens its latest thread.
     "-",

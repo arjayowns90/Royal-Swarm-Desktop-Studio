@@ -9,7 +9,10 @@ import { createCheckpointService, ignoredNow, keptSentence, parentInsideRepo, pu
 import { revertFiles } from "../server/git_ops.mjs";
 import { createAccountStore } from "../server/account_pool.mjs";
 import { createPeerProjectRegistry } from "../server/peer_collab.mjs";
-import { writeFileAtomic } from "../server/state_store.mjs";
+import * as leaf from "../server/atomic_file.mjs";
+import { readHandoffIndex, writeHandoff } from "../server/handoff.mjs";
+import * as state from "../server/state_store.mjs";
+import { WorkflowStore } from "../server/workflows.mjs";
 import { createGitWorkspace } from "../server/hill_climb.mjs";
 import { startServer } from "../server/index.mjs";
 import { parseBlindReply } from "../server/blind_review.mjs";
@@ -24,7 +27,7 @@ import { DEVICE_LAST_SEEN_SAVE_MS, createDeviceTokenStore } from "../server/remo
 import { createScheduler } from "../server/scheduler.mjs";
 import { createSnapshot } from "../server/scoped_snapshots.mjs";
 import { secretText } from "../server/secret_patterns.mjs";
-import { OWNED_TMP_RES } from "../server/storage_hygiene.mjs";
+import { OWNED_TMP_RES, writeHygieneState } from "../server/storage_hygiene.mjs";
 import { failureSignature, failureTail } from "../server/stuck_loop.mjs";
 import { createWebPushConfig } from "../server/v2_routes.mjs";
 import { parseFindings } from "../server/visual_critic.mjs";
@@ -32,6 +35,8 @@ import { LOAD_RETRY_WAITS_MS, createBrowserData } from "../web/browser_data.js";
 import { tempDir } from "./temp_dirs.mjs";
 
 const WIN = process.platform === "win32";
+const { writeFileAtomic } = state;
+const handoffStore = (dataDir) => ({ dataDir, getThread: (id) => ({ id, title: "T" }), getProject: () => null, getMessages: () => [] });
 const at = (dir, rel) => path.join(dir, ...rel.split("/"));
 const put = (dir, rel, text) => { fs.mkdirSync(path.dirname(at(dir, rel)), { recursive: true }); fs.writeFileSync(at(dir, rel), text); };
 const read = (dir, rel) => fs.readFileSync(at(dir, rel), "utf8");
@@ -281,10 +286,25 @@ describe("no temporary file is left behind when a save fails", () => {
     "plugins.json": async (dir) => { const s = createPluginRegistry({ dataDir: dir }); return () => s.installFromManifest({ id: "one-two", name: "P", version: "1.0.0", type: "panel", description: "", entry: "index.html", permissions: [] }, { "index.html": "<p>hi</p>" }); },
     "accounts.json": async (dir) => { const s = createAccountStore({ dataDir: dir }); return () => s.setPolicy("claude", { tosAcknowledged: true }); },
     "peer_shares.json": async (dir) => { const s = createPeerProjectRegistry({ dataDir: dir }); return () => s.createInvite({ projectId: "p1" }); },
+    "workflows.json": async (dir) => { const s = new WorkflowStore({ dataDir: dir }); return () => s.create({ name: "W", steps: [{ prompt: "x" }] }); },
+    "storage_hygiene.json": async (dir) => () => writeHygieneState(dir, { autoCleanBackups: true }),
+    "latest.json": async (dir) => () => writeHandoff(handoffStore(dir), "t1"),
     "browser_data.json": async (dir) => { const s = createBrowserStore({ dataDir: dir }); return () => s.addBookmark({ url: page("x"), title: "x" }); },
   };
   for (const [name, make] of Object.entries(SITES)) for (const step of ["rename", "write"]) test(`${name}, ${step}`, async () => {
     const dir = tempDir("rsds-v1111-tmp-"); const act = await make(dir); await assert.rejects(failing(step, name, async () => act())); assert.deepEqual(names(dir), []); assert.equal(has(dir, name), false);
+  });
+  test("a handoff list that is only locked stays as it is; a missing or damaged one is made again", () => {
+    const dir = tempDir("rsds-v1111-ho-"); const list = path.join(dir, "handoff", "latest.json"); const store = handoffStore(dir); writeHandoff(store, "t1"); const rows = JSON.parse(fs.readFileSync(list, "utf8")); rows.push({ threadId: "t2", path: "x" }); fs.writeFileSync(list, JSON.stringify(rows));
+    const real = fs.readFileSync; fs.readFileSync = (p, ...a) => { if (String(p) === list) throw Object.assign(new Error("EBUSY"), { code: "EBUSY" }); return real(p, ...a); };
+    let r; try { r = writeHandoff(store, "t1"); } finally { fs.readFileSync = real; }
+    assert.ok(r.ok && fs.existsSync(r.path), "the file of the chat itself is written"); assert.deepEqual(JSON.parse(fs.readFileSync(list, "utf8")).map((x) => x.threadId), ["t1", "t2"]);
+    for (const bad of ["{ half", "{}"]) { fs.writeFileSync(list, bad); writeHandoff(store, "t1"); assert.deepEqual(readHandoffIndex(dir).map((x) => x.threadId), ["t1"], bad); }
+  });
+  test("one writer for every module: the leaf imports node modules only, and the old import path still works", () => {
+    const src = fs.readFileSync(new URL("../server/atomic_file.mjs", import.meta.url), "utf8"); const from = [...src.matchAll(/\bfrom\s+"([^"]+)"|\bimport\s*\(?\s*"([^"]+)"/g)].map((m) => m[1] || m[2]);
+    assert.deepEqual(from.filter((x) => !["node:fs", "node:path", "node:crypto"].includes(x)), []);
+    for (const n of ["RENAME_RETRY_CODES", "renameWithRetry", "writeFileAtomic", "writeJsonAtomic"]) assert.equal(state[n], leaf[n], n);
   });
   test("a disk that takes only a part of each write still gets the whole file, and one that takes nothing leaves the old file", () => {
     const dir = tempDir("rsds-v1111-part-"); const file = path.join(dir, "state.json"); const real = fs.writeSync; const text = JSON.stringify({ s: "\u00e4\u6f22\u{1f600}".repeat(400) }); let calls = 0;

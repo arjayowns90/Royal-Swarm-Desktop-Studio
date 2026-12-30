@@ -376,7 +376,7 @@ describe("Fable's tool cap", () => {
       const h = orchestrator([{ ok: false, text: "looking", steps: [], sessionId: "s1", usage: { inputTokens: 5, outputTokens: 1 }, ...end }, { ok: true, text: "the answer", steps: [], sessionId: "s1", usage: { inputTokens: 7, outputTokens: 2 } }]);
       const r = await h.go("fable");
       assert.equal(h.calls.length, 2); assert.equal(h.calls[1].resume, "s1"); assert.equal(h.calls[1].noTools, true); assert.match(h.calls[1].prompt, /^ANSWER NOW/); assert.ok(h.calls[0].maxRunMs + h.calls[1].maxRunMs <= 1_800_000);
-      assert.equal(r.ok, true); assert.equal(r.text, "the answer"); assert.equal(r.finalTurn, true); assert.deepEqual(r.usage, { inputTokens: 12, outputTokens: 3 });
+      assert.equal(r.ok, true); assert.equal(r.text, "the answer"); assert.equal(r.finalTurn, true); assert.equal(r.usage.inputTokens, 12); assert.equal(r.usage.outputTokens, 3);
     }
     const quota = orchestrator([{ ok: false, text: "", steps: [], sessionId: "s1", error: "limit" }]); await quota.go("fable"); assert.equal(quota.calls.length, 1, "any other failure is not started again");
   });

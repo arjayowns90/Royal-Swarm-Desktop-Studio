@@ -13,21 +13,24 @@ import { accountProviderFor } from "./account_pool.mjs";
 import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS, isScoutItem, pickScout, DEFAULT_SCOUT_MODEL, pickCoordinator, pickClaudeTier, withRoutingPrefs, workerSeatBlock, beeTaskType, seatOnSave, DEFAULT_COORDINATOR_MODEL, DEFAULT_QUEEN_MODEL } from "./router.mjs";
 import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, directSessionKey, cleanBeeName, nextBeeName, legacyBeeName, PLAN_RUN_ARMED, isUserVisibleThread } from "./state_store.mjs";
 import { cleanAppActions, cleanAppLookup } from "./app_actions.mjs";
-import { buildModelCatalog, closestEffort, findCatalogModel, looksLikeAuthError, MODEL_EFFORTS, seatModelBlock, seatModelEntry, SIGNIN_CLIS } from "./discovery.mjs";
+import { buildModelCatalog, closestEffort, findCatalogModel, looksLikeAuthError, MODEL_EFFORTS, PROVIDER_CATALOG, seatModelBlock, seatModelEntry, SIGNIN_CLIS } from "./discovery.mjs";
 import { formatHardwareContext, isHeavyItem, isGpuItem } from "./hardware.mjs";
 import { NO_EFFORT, probeCodexSubagentFeatures, sentEffort, usageContextTokens } from "./runners.mjs";
-import { computeThreadContext, compactMessages, freshNoteLines, packHistory, historyStart, historyBudgetTokens, cliPromptMaxBytes, fitPromptBytes, clipMiddleBytes, queenHistoryLine, directHistoryLine, contextLimitTokens, realUsage, queenSessionCeiling, queenSessionOverCeiling, modelContextLimit, estimateTokens, HISTORY_WORKER_CHARS, AUTO_COMPACT_DEFAULT, SYSTEM_TOOLS_TOKENS } from "./context_meter.mjs";
+import { computeThreadContext, freshNoteLines, packHistory, historyStart, historyBudgetTokens, cliPromptMaxBytes, fitPromptBytes, clipMiddleBytes, queenHistoryLine, directHistoryLine, contextModelKey, realUsage, queenSessionCeiling, queenSessionOverCeiling, resolveContext, runContext, windowPromptBytes, estimateTokens, HISTORY_WORKER_CHARS, AUTO_COMPACT_DEFAULT, SYSTEM_TOOLS_TOKENS } from "./context_meter.mjs";
 import { HANDOFF_PROMPT_HINT, SUGGEST_PROMPT_HINT, extractHandoff, extractNextSuggestion, createSuggestionStreamFilter } from "./prompt_suggest.mjs";
 import { appendNote, formatNoteEntry, notesStatus } from "./notes_relay.mjs";
 import { pushCheckpoint, patchCheckpoint, git } from "./checkpoints.mjs";
-import { createStreamScrubber } from "./keystore.mjs";
+import { createStreamScrubber, scrubWorkerText } from "./keystore.mjs";
 import { detectStopOrder, detectChatStartIntent, detectChoiceStartIntent, detectProtocolChange, detectChoiceProtocolChange, permissionTargetProtocol, chatStartTarget, STOPPED_PROTOCOLS, PROTOCOL_LABELS } from "./chat_protocol.mjs";
 import { cleanQuickLaunchSuggestions } from "./quick_launch.mjs"; // v1.2.34
 import { extractSteps, createBatchChecklist, resultStatus } from "./step_checklist.mjs"; // v1.2.34
 import { QUEEN_PICTURE_LIMIT, QUEEN_PICTURE_RULE, attachedPicturePaths, createPictureCounter, queenPictureNote, queenPictureRetryNote } from "./queen_pictures.mjs"; // v2.14.0 (CTX-06)
 import { QUEEN_READ_RULE, createReadWatch } from "./queen_reads.mjs"; // v1.1.1 (CTX-08)
+import { cleanMemoryOps, EMPTY_MEMORY, MEMORY_ASK, MEMORY_FORMAT, memoryHash, memoryRoom } from "./project_memory.mjs"; // v1.2.0 (CTX-13)
+import { createSmartCompact, memoryNotice } from "./smart_compact.mjs"; // v1.2.0 (CTX-13)
+import { verifiedQuotes } from "./fresh_start.mjs";
 import { HANDOFF_ASK_SHARE, cleanHandoff, rotationRecapLines } from "./rotation_recap.mjs"; // v1.1.1 (CTX-09)
-import { planWave, rawNeeds, waitTargets, launchOrder, formatReaderReports, cleanOwns, cleanNeeds, cleanContract, formatContractSuffix, extractBlockedQuestion, hideQuotedMarks, showQuotedMarks, neutralizeControlMarkers, auditBatchChanges, formatAuditBlock } from "./wave_planner.mjs"; // v1.3.20
+import { planWave, rawNeeds, waitTargets, launchOrder, formatReaderReports, cleanOwns, cleanNeeds, cleanContract, cleanContextTokens, formatContractSuffix, extractBlockedQuestion, hideQuotedMarks, showQuotedMarks, neutralizeControlMarkers, auditBatchChanges, formatAuditBlock } from "./wave_planner.mjs"; // v1.3.20
 import { parseBatchCommand, buildBatchWave } from "./batch_planner.mjs"; // v2.0.0 Int 5A
 import { createClaimRegistry, createHandoffNoteBoard } from "./handoff_notes.mjs"; // v2.0.0 Int 5A
 import { fitRulesSections } from "./extensions.mjs"; // v2.4.2 (H5): priority-ordered worker rules cap
@@ -80,7 +83,6 @@ const FABLE_FINAL_PROMPT = "ANSWER NOW. Your tool calls or your time are used up
 /** Time kept back for that last turn: a quarter of the limit, 10 minutes at most. */
 export const finalTurnReserveMs = (limitMs) => Math.min(Math.round(limitMs / 4), 10 * 60_000);
 const fableBudgetNote = (limitMs) => `CALL BUDGET: at most ${FABLE_TOOL_CAP} tool calls${limitMs ? ` and about ${Math.max(1, Math.round((limitMs - finalTurnReserveMs(limitMs)) / 60_000))} minutes` : ""}. Read only what you really need, then answer. When the budget is gone your tools are switched off and you must answer with what you have.`;
-const addUsage = (a, b) => (!a || !b ? a || b || null : Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])].map((k) => [k, typeof (b[k] ?? a[k]) === "number" ? (Number(a[k]) || 0) + (Number(b[k]) || 0) : b[k] ?? a[k]])));
 
 /** v1.2.2 Direct Bee Steering modes (POST /api/workers/:id/steer). */
 export const STEER_MODES = Object.freeze(["append", "followup", "interrupt"]);
@@ -315,6 +317,8 @@ export function sumUsage(a, b) {
   const costUsd = hasCost ? Math.round(((Number(a.costUsd) || 0) + (Number(b.costUsd) || 0)) * 1e6) / 1e6 : null;
   const ctx = n(b.contextTokens) || n(a.contextTokens);
   const cumulative = !ctx && (a.cumulative === true || b.cumulative === true);
+  const win = n(b.contextWindow) ? b : n(a.contextWindow) ? a : null; // v1.2.0 (CTX-11): the newest window, never a sum
+  const maxOut = n(b.maxOutputTokens) || n(a.maxOutputTokens); const thinking = n(a.thinkingTokens) + n(b.thinkingTokens); const source = b.usageSource || a.usageSource;
   return {
     inputTokens: n(a.inputTokens) + n(b.inputTokens),
     outputTokens: n(a.outputTokens) + n(b.outputTokens),
@@ -323,6 +327,8 @@ export function sumUsage(a, b) {
     ...(costUsd != null ? { costUsd } : {}),
     ...(ctx ? { contextTokens: ctx } : {}),
     ...(cumulative ? { cumulative: true } : {}),
+    ...(win ? { contextWindow: n(win.contextWindow), ...(win.windowIsUsable === true ? { windowIsUsable: true } : {}) } : {}),
+    ...(maxOut ? { maxOutputTokens: maxOut } : {}), ...(thinking ? { thinkingTokens: thinking } : {}), ...(source ? { usageSource: source } : {}),
   };
 }
 
@@ -420,6 +426,9 @@ const beeModel = (item, pick) => {
   return pick?.tier?.override ? { model: pick.tier.override, explicitModel: false, tieredModel: true } : {};
 };
 
+/** The seat and model one bee runs on, as the context numbers want it. */
+const seatHint = (item, pick) => ({ providerId: pick?.providerId || pick?.provider?.id || null, runner: pick?.provider?.runner || null, model: beeModel(item, pick).model || pick?.provider?.model || null });
+
 /** v1.1.4 (WRK-41): this task only reads, and it cannot be done without running commands. */
 const needsReadOnlyShell = (item) => item?.needsShell === true && (item.readOnly === true || isScoutItem(item));
 
@@ -455,7 +464,7 @@ REPLY_TO_USER:
 
 DISPATCH_PLAN:
 \`\`\`json
-[{"name": "<optional 2-3 plain words, max 24 chars, e.g. Login fix>", "task": "<self-contained worker instructions>", "taskType": "code|fix|build|test|read_heavy|web_research|summarize|boilerplate|scout|image_gen|media_analysis|pdf_analysis|data_viz", "role": "<optional: scout>", "provider": "<optional provider id>", "effort": "low|medium|high|xhigh", "readOnly": false, "loop": false, "heavy": false, "gpu": false, "owns": ["<optional relative files/folders this bee will edit>"], "needs": [0], "contract": "<optional shared interface text, max 1500 chars>"}]
+[{"name": "<optional 2-3 plain words, max 24 chars, e.g. Login fix>", "task": "<self-contained worker instructions>", "taskType": "code|fix|build|test|read_heavy|web_research|summarize|boilerplate|scout|image_gen|media_analysis|pdf_analysis|data_viz", "role": "<optional: scout>", "provider": "<optional provider id>", "effort": "low|medium|high|xhigh", "readOnly": false, "loop": false, "heavy": false, "gpu": false, "owns": ["<optional relative files/folders this bee will edit>"], "needs": [0], "contract": "<optional shared interface text, max 1500 chars>", "contextTokens": 200000}]
 \`\`\`
 
 PLANNED_OPS:
@@ -463,7 +472,7 @@ PLANNED_OPS:
 {"queenSignedOff": false, "ops": [{"op": "tick", "match": "<unique text of a planned.md item>"}, {"op": "append_wave", "title": "<wave title>", "items": ["..."]}]}
 \`\`\`
 
-Use an empty array [] when no workers are needed. Only set queenSignedOff to true after reviewing finished, verified work. For parallel editing jobs, optionally list "owns" (files/folders each bee edits), "needs" (0-based plan indices it depends on; a read-only bee may also need other read-only bees, starts after them and gets their full reports, but never in a circle), and "contract" (shared interface, up to 1500 chars); overlapping or linked writers are combined automatically into one job before launch.
+Use an empty array [] when no workers are needed. Only set queenSignedOff to true after reviewing finished, verified work. For parallel editing jobs, optionally list "owns" (files/folders each bee edits), "needs" (0-based plan indices it depends on; a read-only bee may also need other read-only bees, starts after them and gets their full reports, but never in a circle), and "contract" (shared interface, up to 1500 chars); overlapping or linked writers are combined automatically into one job before launch. "contextTokens" is optional: a whole number, only when a bee needs a smaller or bigger context than its model's default. It never passes the user's own limit.
 
 Optional, when the user asks you to stop or redirect a running/queued bee, cancel a queued follow-up message, or undo the last turn's file changes via Checkpoint Undo, emit WORKER_ACTIONS (use the live bee id or name shown in Board):
 
@@ -937,7 +946,7 @@ function queenUpdateLines(notices, usage, fixed) {
  * explicitly triggered skill). The full frame (providers, hardware, delegation rules, user rules, skills, thread index,
  * recent history) is for fresh sessions only. rules = { text, hash } from the user's rule files.
  */
-export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = Infinity, historyLimitTokens = AUTO_COMPACT_DEFAULT, tailTokens = 0, maxPromptBytes = Infinity, tailBytes = 0, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, rulesChanged = true, skillsChanged = true, activeWorkers = null, autoDelegateReads = true, scoutLabel = null, liveBees = null, latestCheckpointId = null, unmergedWorktrees = null, threadId = undefined, now = Date.now(), appIndex = "", openQuestions = [], sessionLost = false } = {}) {
+export function buildQueenContext({ protocol, routerState, telemetry, project, thread, messages = [], board = null, hardware = null, maxHistory = Infinity, historyLimitTokens = AUTO_COMPACT_DEFAULT, tailTokens = 0, maxPromptBytes = Infinity, tailBytes = 0, extensions = null, skill = null, threadIndex = null, resuming = false, rules = null, rulesChanged = true, skillsChanged = true, activeWorkers = null, autoDelegateReads = true, scoutLabel = null, liveBees = null, latestCheckpointId = null, unmergedWorktrees = null, threadId = undefined, now = Date.now(), appIndex = "", openQuestions = [], sessionLost = false, memoryText = "" } = {}) {
   const lines = [];
   const openCards = openQuestionsLine(openQuestions, routerState);
   const ext = Array.isArray(extensions) ? extensions : (extensions?.summary || []);
@@ -978,6 +987,7 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
       lines.push(`Unmerged worktrees (NOT in main folder yet): ${unmergedWorktrees.slice(0, 8).map((w) => (typeof w === "string" ? w : `${w.branch}${w.name ? ` (${w.name})` : ""}`)).join(", ")}`);
     }
     if (openCards) lines.push(openCards);
+    if (memoryText) lines.push(memoryText); // v1.2.0 (CTX-13): only when it changed since this session saw it
     if (appIndex) lines.push("", appIndex); // v2.10.0 (ACT-04): only when this session has not seen it yet
     if (rulesText && rulesChanged) lines.push("", "## User rules (updated - follow strictly, they override Royal-Swarm defaults)", rulesText);
     if (ext.length && skillsChanged) lines.push("", "## Skills & rules (updated)", ...ext);
@@ -994,6 +1004,7 @@ export function buildQueenContext({ protocol, routerState, telemetry, project, t
   }
   if (thread) lines.push(`Thread: ${thread.title}`);
   if (openCards) lines.push(openCards);
+  if (memoryText) lines.push(memoryText); // v1.2.0 (CTX-13): the first section, in front of the Fresh Start note
   lines.push(...freshNoteLines(messages)); // v2.12.0 (CTX-05): near the start, where the byte cap never cuts
   // v1.2.5: tell the Queen what she can actually see on disk.
   lines.push(project?.path
@@ -1112,6 +1123,7 @@ function extractJson(seg) {
 
 /** Shown when a reply was nothing but an app section: the section itself is never chat text. */
 const APP_ONLY_REPLY = "This is about Royal-Swarm's own settings.";
+const MEMORY_ONLY_REPLY = "This is about the project memory.";
 /** v2.12.1 (HST-16): put in front of the user's message once, after Queen Bee planned plain writing bees in a Studio project. */
 export const STUDIO_REDO_PROMPT = [
   "## Your plan was not started",
@@ -1120,15 +1132,15 @@ export const STUDIO_REDO_PROMPT = [
   "", "",
 ].join("\n");
 /** What the chat shows for a parsed reply. The raw text is only a fallback for replies without an app section. */
-export const shownReply = (parsed, raw) => parsed.reply || (parsed.appMarked ? APP_ONLY_REPLY : raw);
+export const shownReply = (parsed, raw) => parsed.reply || (parsed.appMarked ? APP_ONLY_REPLY : parsed.memoryMarked ? MEMORY_ONLY_REPLY : raw);
 
 /** Parse the Queen's structured output. Unstructured output becomes a plain reply with no dispatch. */
 export function parseQueenOutput(text) {
   const taken = extractSteps(text); // v1.2.34: the checklist is taken out first, wherever she put it
   const steps = taken.steps;
   const s = hideQuotedMarks(taken.text);
-  const markers = ["REPLY_TO_USER", "DISPATCH_PLAN", "PLANNED_OPS", "APP_LOOKUP", "APP_ACTIONS"];
-  const allMarks = ["REPLY_TO_USER", "DISPATCH_PLAN", "PLANNED_OPS", "REVIEW_SCORES", "PERMISSION_REQUESTS", "USER_QUESTIONS", "QUICK_LAUNCH", "WORKER_ACTIONS", "APP_LOOKUP", "APP_ACTIONS"];
+  const markers = ["REPLY_TO_USER", "DISPATCH_PLAN", "PLANNED_OPS", "APP_LOOKUP", "APP_ACTIONS", "PROJECT_MEMORY"];
+  const allMarks = ["REPLY_TO_USER", "DISPATCH_PLAN", "PLANNED_OPS", "REVIEW_SCORES", "PERMISSION_REQUESTS", "USER_QUESTIONS", "QUICK_LAUNCH", "WORKER_ACTIONS", "APP_LOOKUP", "APP_ACTIONS", "PROJECT_MEMORY"];
   const others = (k) => allMarks.filter((x) => x !== k);
   const section = (k) => showQuotedMarks(sectionAfter(s, k, others(k)));
   const reply = section("REPLY_TO_USER");
@@ -1140,6 +1152,7 @@ export function parseQueenOutput(text) {
   const qlSeg = section("QUICK_LAUNCH");
   const actionsSeg = section("WORKER_ACTIONS");
   const [lookupSeg, appSeg] = [section("APP_LOOKUP"), section("APP_ACTIONS")];
+  const memorySeg = section("PROJECT_MEMORY");
   let scoresRaw = extractJson(scoresSeg);
   if (scoresRaw && !Array.isArray(scoresRaw)) scoresRaw = Array.isArray(scoresRaw.reviews) ? scoresRaw.reviews : [];
   const reviews = (scoresRaw || [])
@@ -1171,6 +1184,7 @@ export function parseQueenOutput(text) {
       ...(owns.length ? { owns } : {}), // v1.3.20 Phase 1: declared relative files/folders
       ...(needs.length ? { needs } : {}), // v1.3.20 Phase 1: 0-based plan dependencies
       ...(contract ? { contract } : {}), // v1.3.20 Phase 1: Queen-written frozen shared contract
+      ...(cleanContextTokens(d.contextTokens) ? { contextTokens: d.contextTokens } : {}), // v1.2.0 (CTX-12)
     };
   });
   const opsRaw = extractJson(opsSeg);
@@ -1180,7 +1194,7 @@ export function parseQueenOutput(text) {
   return {
     structured,
     // text in front of a lone app section is her answer; the older sections keep their own rule
-    reply: reply ?? (structured ? (appMarked ? leadIn(s, allMarks) : "") : showQuotedMarks(s).trim()),
+    reply: reply ?? (structured ? (appMarked || memorySeg !== null ? leadIn(s, allMarks) : "") : showQuotedMarks(s).trim()),
     dispatch,
     plannedOps,
     reviews,
@@ -1191,6 +1205,7 @@ export function parseQueenOutput(text) {
     steps, // v1.2.34 step checklist ([] under 3 steps)
     workerActions: cleanWorkerActions(extractJson(actionsSeg)), // v1.3.12 chat worker controls
     appMarked, // v2.10.0: she used an app section (only handleMessageTurn ever acts on one)
+    memoryMarked: memorySeg !== null, memoryJson: extractJson(memorySeg), // v1.2.0 (CTX-13): only saveMemory() acts on it
     appLookup: cleanAppLookup(extractJson(lookupSeg)),
     appActions: cleanAppActions(extractJson(appSeg)),
   };
@@ -1559,6 +1574,9 @@ export class Orchestrator {
     this.appActions = appActions; // v2.10.0: createAppActions() | null (null = no app sections, prompts unchanged)
     // v2.8.4 (WRK-25): { ready(), coolingDown(), running(), cancelAll(reason), noteRun(info) -> is Nano Banana cooling now? } | null
     this.localImage = localImage;
+    // v1.2.0 (CTX-13): the one way a chat is compacted. compactBusy(threadId) = why it cannot be right now (set by the server)
+    this.compactBusy = null;
+    this.smartCompact = createSmartCompact({ store, orchestrator: () => this, getRouterState: () => this.routerState(), scrub: (s) => scrubWorkerText(this.scrub(s)), busyReason: (id) => this.compactBusy?.(id) || null });
     this.imageAborts = new Map(); // threadId -> AbortControllers of routed pictures (chat Stop and END NOW end them)
     // v2.6.0: studio = createStudio() (or a getter; null = no Studio), jobRegistry = the one Studio / Climb / Ever-Buzz registry
     this.studioSource = studio;
@@ -2626,10 +2644,59 @@ export class Orchestrator {
     let inputs = {};
     try { inputs = (await this.getContextInputs?.({ project })) || {}; } catch { inputs = {}; }
     const thread = this.store.getThread?.(threadId) || null;
-    const modelHint = this.contextModelHint(thread);
+    const modelHint = this.contextHint(this.contextModelHint(thread));
     // v2.4.2 (H3): pack under the active CLI's single-turn byte cap too, exactly like buildQueenContext() does
     const isDirect = Boolean(thread?.directModel?.providerId); const messages = this.store.getMessages(threadId);
-    return computeThreadContext({ thread, messages, skills: inputs.skills, rules: inputs.rules, mcpServers: inputs.mcpServers, autoCompactAt: this.store.getContextSettings?.()?.autoCompactAt ?? "auto", modelHint, historyStyle: isDirect ? "direct" : "queen", recapText: isDirect ? "" : rotationRecapLines(messages).join("\n"), maxPromptBytes: cliPromptMaxBytes(this.contextRunHint(thread)) });
+    const pad = this.notepad(project, modelHint);
+    return { ...this.notepadCount(project), ...computeThreadContext({ thread, messages, memoryText: pad.text, skills: inputs.skills, rules: inputs.rules, mcpServers: inputs.mcpServers, autoCompactAt: this.store.getContextSettings?.()?.autoCompactAt ?? "auto", picked: this.savedContext(modelHint), liveSession: this.hasLiveSession(thread, modelHint), modelHint, historyStyle: isDirect ? "direct" : "queen", recapText: isDirect ? "" : rotationRecapLines(messages).join("\n"), maxPromptBytes: cliPromptMaxBytes(this.contextRunHint(thread)) }) };
+  }
+
+  /**
+   * v1.2.0 (CTX-13): the project notepad for one prompt: { text, hash }. known = the hash this CLI session saw last (null = a fresh one).
+   * text is "" when the session has exactly this version already; save the hash only after the run went well.
+   */
+  notepad(project, runHint = null, known = null) {
+    const memory = this.store.projectMemory;
+    if (!memory || !project?.id) return { text: "", hash: "" };
+    let text;
+    try {
+      text = memory.render(project.id, { maxBytes: memoryRoom({ usableTokens: this.contextNumbers(runHint || {}).usable, promptBytes: cliPromptMaxBytes(runHint) }) }).text;
+    } catch { return { text: "", hash: known || "" }; } // unreadable is not empty
+    const hash = memoryHash(text);
+    return { text: known === hash ? "" : text || (known ? EMPTY_MEMORY : ""), hash };
+  }
+  notepadCount(project) {
+    const memory = project?.id ? this.store.projectMemory : null;
+    try { return memory ? { memoryProjectId: project.id, memoryFacts: memory.counts()[project.id]?.count || 0 } : {}; } catch { return {}; }
+  }
+
+  /**
+   * v1.2.0 (CTX-13): what Queen Bee wrote under PROJECT_MEMORY in her final reply. Only a turn the user started may change the notepad; the
+   * lock and the versions are checked in the database. The chat shows every change and every refusal.
+   */
+  saveMemory(threadId, parsed, { project = null, turn = null, asked = false } = {}) {
+    const memory = this.store.projectMemory;
+    if (!parsed?.memoryMarked || !memory || !project?.id || turn?.stopped) return null;
+    const list = Array.isArray(parsed.memoryJson) ? parsed.memoryJson : null;
+    const no = (why) => ({ saved: [], refused: [why] });
+    let out;
+    if (!list) out = no("the list could not be read");
+    else if (!list.length) out = { saved: [], refused: [] };
+    else if (!turn?.memoryFrom) out = no("you did not start this turn");
+    else if (this.mode(threadId) === "readonly") out = no("this chat is Read-Only");
+    else {
+      const { ops, refused } = cleanMemoryOps(list, { scrub: (s) => scrubWorkerText(this.scrub(s)) });
+      const messages = this.store.getMessages(threadId);
+      out = memory.applyModelOps(project.id, project.path, ops, { source: "queen", threadId, isQuote: (t) => verifiedQuotes([t], messages).length === 1 });
+      out = { saved: out.saved, refused: [...refused, ...out.refused] };
+    }
+    try {
+      const said = memoryNotice(out);
+      if (said) this.store.addMessage(threadId, { role: "system", text: said, meta: { projectMemory: true } });
+      // she was asked for everything that must last and answered, so these messages need no extra run before a compaction
+      if (asked && list && turn?.memoryFrom) this.store.updateThread(threadId, { memorySyncId: this.store.getMessages(threadId).findLast((m) => m?.role === "user")?.id || null });
+    } catch { /* notice only */ }
+    return out;
   }
 
   /** v2.4.2 (H3): { providerId, runner } of the CLI a fresh turn of this thread runs on (its byte cap feeds the meter). */
@@ -2645,8 +2712,68 @@ export class Orchestrator {
    */
   historyLimit(threadId, runHint = null) {
     const thread = this.store.getThread?.(threadId) || null;
-    const limit = contextLimitTokens({ autoCompactAt: this.store.getContextSettings?.()?.autoCompactAt ?? "auto", modelHint: this.contextModelHint(thread) });
-    return runHint?.providerId ? Math.min(limit, modelContextLimit(runHint)) : limit;
+    const autoCompactAt = this.store.getContextSettings?.()?.autoCompactAt ?? "auto";
+    const limit = this.contextNumbers(this.contextModelHint(thread), { autoCompactAt }).usable;
+    return runHint?.providerId ? Math.min(limit, this.contextNumbers(runHint, { autoCompactAt }).usable) : limit;
+  }
+
+  /**
+   * v1.2.0 (CTX-11): everything known about one model's window: its CLI, an Ollama model's loaded size and maximum, and what the same
+   * build of that CLI last reported for the same choice.
+   */
+  contextHint(base = {}, provider = null) {
+    const provs = (this.getCachedProviders ? this.getCachedProviders() : null) || this.lastProviders || null;
+    const p = provider || provs?.[base?.providerId] || null;
+    const model = base?.model || p?.model || PROVIDER_CATALOG[base?.providerId]?.model || null;
+    const local = p?.runner === "local" || p?.tier === "local";
+    const hint = {
+      ...base, model, runner: base?.runner || p?.runner || null, localKind: local ? p.localKind || null : null,
+      localContextLength: base?.localContextLength ?? (local ? p.modelContextLengths?.[model] ?? (model === p.model ? p.contextLength : null) ?? null : null),
+      localMaxLength: local ? p.modelMaxContextLengths?.[model] || null : null,
+    };
+    const reported = this.reportedWindows?.get(this.windowKey(hint, p, resolveContext({ hint, picked: this.savedContext(hint) }).configured));
+    return reported ? { ...hint, reported } : hint;
+  }
+
+  /** Claude reports the model's own window whatever was asked for; Codex reports the one it was started with. */
+  windowKey(hint, provider, configured) {
+    return [contextModelKey(hint), provider?.binPath || "", provider?.version || "", hint.runner === "codex" ? configured : ""].join("|");
+  }
+
+  /** The user's own number for this model (settings.context.byModel), or null. */
+  savedContext(hint) { return this.store.getContextSettings?.()?.byModel?.[contextModelKey(hint)] ?? null; }
+
+  /** The one place the server asks for a model's limit, compact point and pick. */
+  contextNumbers(base, { autoCompactAt = "auto" } = {}) {
+    const hint = this.contextHint(base);
+    return resolveContext({ hint, picked: this.savedContext(hint), autoCompactAt });
+  }
+
+  /** The choices of the model this chat talks to: { key, saved, configured, options }. */
+  contextWindow(threadId) {
+    const hint = this.contextHint(this.contextModelHint(this.store.getThread?.(threadId) || null)); const n = resolveContext({ hint, picked: this.savedContext(hint) });
+    return { key: contextModelKey(hint), saved: n.saved, configured: n.configured, options: [...n.caps.options] };
+  }
+
+  /** What decides when Queen Bee's session is given up: { limitTokens, pickedTokens }. */
+  queenLimit(threadId, runHint) {
+    const own = this.contextNumbers(runHint);
+    return { limitTokens: Math.min(own.usable, this.historyLimit(threadId, runHint)), pickedTokens: own.saved ? own.configured : null };
+  }
+
+  /** Bytes one prompt may take: the CLI's own cap, or less on a small window. */
+  promptCap(runHint, asked = null) {
+    const cap = cliPromptMaxBytes(runHint);
+    if (!Number.isFinite(cap)) return cap;
+    const hint = this.contextHint(runHint);
+    return Math.min(cap, windowPromptBytes(runContext({ hint, picked: this.savedContext(hint), asked }).usable));
+  }
+
+  /** Does the next turn of this chat go on in a CLI session that is still there? */
+  hasLiveSession(thread, hint) {
+    if (!thread?.id || typeof this.store.cliSessionFor !== "function") return false;
+    if (thread.directModel?.providerId) return Boolean(this.directResumeId(thread.id, hint.runner, { providerId: hint.providerId, model: hint.model || "" }));
+    return CLI_SESSION_RUNNERS.includes(hint.runner) && Boolean(this.store.cliSessionFor(thread.id, hint.runner)) && !this.directTurnsSinceQueen(thread.id) && !this.queenSeatChanged(thread.id, hint.providerId) && !this.handoffSinceQueen(thread.id);
   }
 
   /**
@@ -2695,22 +2822,22 @@ export class Orchestrator {
   }
 
   /** Before the Queen runs: compact older turns when the thread reached its auto-compact limit. */
-  async maybeAutoCompact(threadId, project) {
+  async maybeAutoCompact(threadId, project, turn = null) {
     let ctx;
     try { ctx = await this.threadContext(threadId, { project }); } catch { return null; }
     // v1.3.31: also due once the packed prompt would trim older messages (summarise them instead of losing them)
-    if (ctx.usedTokens < ctx.limitTokens && !ctx.needsCompact) return null;
-    const before = this.store.getMessages(threadId);
-    const next = compactMessages(before);
-    if (next === before || next.length >= before.length) return null;
+    if (ctx.usedTokens < (ctx.compactAtTokens ?? ctx.limitTokens) && !ctx.needsCompact) return null;
+    let done;
     try {
-      this.store.setMessages(threadId, next);
+      done = await this.smartCompact.compact(threadId, { project, turn }); // v1.2.0 (CTX-13): saves the lasting facts first
     } catch (e) {
       this.emit("error", { threadId, error: `auto-compact not saved: ${String(e?.message || e)}` });
       return null;
     }
+    if (done.sync?.status === "skipped" && done.compacted) this.emit("notice", { threadId, text: `Project memory not updated before compacting: ${done.sync.reason}` });
+    if (!done.compacted) return null;
     const after = await this.threadContext(threadId, { project });
-    const notice = { threadId, phase: "auto_compact", compactedCount: next[0]?.meta?.compactedCount || 0, beforeTokens: ctx.usedTokens, afterTokens: after.usedTokens, limitTokens: ctx.limitTokens };
+    const notice = { threadId, phase: "auto_compact", compactedCount: done.compactedCount, beforeTokens: ctx.usedTokens, afterTokens: after.usedTokens, limitTokens: ctx.limitTokens };
     this.emit("orchestrator", notice);
     this.emit("notice", { threadId, text: `Context auto-compacted: ${ctx.usedTokens.toLocaleString("en-US")} → ${after.usedTokens.toLocaleString("en-US")} tokens` });
     return { ...notice, context: after };
@@ -2842,7 +2969,7 @@ export class Orchestrator {
    * The worker always leaves the active set (finally), even when a state save or the runner throws, so a crash can
    * never leave NORMAL protocol permanently "one worker busy".
    */
-  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false, resume = null, model = null, record = null, web = false, addDirs = [], checkPermission = null, explicitModel = null, onHandle = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [], noteQuota = false, tieredModel = false, imageRun = false, pictures = null, reads = null, limits = null, maxTurns = 0, noTools = false }) {
+  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false, resume = null, model = null, record = null, web = false, addDirs = [], checkPermission = null, explicitModel = null, onHandle = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [], noteQuota = false, tieredModel = false, imageRun = false, pictures = null, reads = null, limits = null, maxTurns = 0, noTools = false, contextTokens = null }) {
     if (!cwd) throw new Error("run needs a working folder");
     let imageLimit = false; // v2.8.4 (HST-12): Nano Banana's own limit never rests the seat's text quota
     const restIfEmpty = (res) => { if (imageLimit) return res; if (noteQuota && classifyWorkerFailure(res) === "quota") this.noteQuotaExhausted(provider.id, res); return res; };
@@ -2886,7 +3013,12 @@ export class Orchestrator {
       const runStartedAt = Date.now();
       // v2.13.0 (MOD-06): the card shows the level the CLI really gets; when it is not the one asked for, that one is kept beside it
       const shownEffort = sentEffort(provider, actualModel, effort);
-      this.safeUpsertWorker({ id: workerId, threadId, providerId: provider.id, model: actualModel, role, task, readOnly: Boolean(readOnly), effort: shownEffort, ...(shownEffort && shownEffort !== effort ? { effortAsked: effort } : {}), status: "working", startedAt: runStartedAt, activityCheck: null, ...webRecord, ...(record || {}) });
+      // v1.2.0 (CTX-12): sized here, after every seat pick, failover and relaunch, because this is the only door to a CLI
+      const windowHint = this.contextHint({ providerId: provider.id, runner: provider.runner, model: actualModel }, provider);
+      const size = runContext({ hint: windowHint, picked: this.savedContext(windowHint), asked: contextTokens, autoCompactAt: role === "queen" || role === "direct" ? this.store.getContextSettings?.()?.autoCompactAt ?? "auto" : "auto" });
+      const sendSize = size.sent && (size.knob !== "autocompact" || provider.claudeAutocompact === true);
+      const sizeRecord = size.knob ? { contextUsed: size.used, contextKnob: sendSize ? size.knob : "rsds", contextAsked: size.asked } : {};
+      this.safeUpsertWorker({ id: workerId, threadId, providerId: provider.id, model: actualModel, role, task, readOnly: Boolean(readOnly), effort: shownEffort, ...(shownEffort && shownEffort !== effort ? { effortAsked: effort } : {}), status: "working", startedAt: runStartedAt, activityCheck: null, ...sizeRecord, ...webRecord, ...(record || {}) });
       let handle;
       let streamFilter = null;
       // v1.2.26 audit R2: one streaming scrubber per run - a key split across two text deltas is caught (sliding tail),
@@ -2952,6 +3084,7 @@ export class Orchestrator {
           ...(noSubagents ? { noSubagents: true, disableFeatures } : {}), // v2.6.0: a Studio seat does its own work
           ...(readOnlyDirs.length ? { readOnlyDirs } : {}),
           ...(maxTurns ? { maxTurns } : {}), ...(noTools ? { noTools: true } : {}),
+          ...(sendSize ? { contextTokens: size.used } : {}), // v1.2.0 (CTX-12): the number on screen is the number sent
           ...(role === "queen" ? { queenReads: true } : {}), // v1.1.1 (CTX-08): big files in parts, no raw transcripts
           ...(effectiveAddDirs.length ? { addDirs: effectiveAddDirs } : {}), // v1.2.15 read-only grants + v1.2.24 project.extraFolders + v1.3.8 attachments
           onEvent: (ev) => {
@@ -3002,6 +3135,7 @@ export class Orchestrator {
       if (this.userStopped.has(workerId)) res = { ...res, ok: false, stopped: true, ...this.stopInfo(workerId).result };
       else if (pictures?.over) res = { ...res, pictureLimit: true, ...(res.ok ? {} : { stopped: false, error: `ended: it opened more than ${QUEEN_PICTURE_LIMIT} pictures in one turn` }) };
       if (provider?.cli) res.cli = provider.cli; // isAuthFailure() reads it
+      if (Number(res.usage?.contextWindow) > 0 && provider.runner !== "local") (this.reportedWindows ||= new Map()).set(this.windowKey(windowHint, provider, size.used), { tokens: res.usage.contextWindow, usable: res.usage.windowIsUsable === true }); // v1.2.0 (CTX-11)
       if (runAccount?.account?.id) res.accountId = runAccount.account.id;
       this.noteAuthFailure(provider, res);
       imageLimit = imageRun && this.noteImageRun({ provider, res, cwd, startedAt: runStartedAt, workerId }); // v2.8.4 (HST-12)
@@ -3248,11 +3382,13 @@ export class Orchestrator {
     let sessionLost = false; // v1.1.1 (CTX-09): her session ended without a rotated reply, so the fresh prompt gets the recap at once
     let asked = false; // was the final run asked for a handoff note?
     const make = async (resuming) => {
+      runHint.model = startedModel(resuming); // a resumed session keeps its pinned model, so its own saved limit counts
       const p = typeof buildPrompt === "function" ? await buildPrompt({ resuming, runHint, sessionLost }) : prompt;
-      asked = resuming === true && Boolean(stored) && (realUsage(this.store.getMessages?.(threadId))?.windowTokens || 0) >= Math.floor(queenSessionCeiling(this.historyLimit(threadId, runHint)) * HANDOFF_ASK_SHARE);
-      const cap = cliPromptMaxBytes(runHint);
+      const full = this.queenLimit(threadId, runHint);
+      asked = resuming === true && Boolean(stored) && (realUsage(this.store.getMessages?.(threadId))?.windowTokens || 0) >= Math.floor(queenSessionCeiling(full.limitTokens, full.pickedTokens) * HANDOFF_ASK_SHARE);
+      const cap = this.promptCap(runHint);
       const note = opened ? queenPictureRetryNote(opened) : queenPictureNote(p, { attached });
-      const tail = [note, asked ? HANDOFF_PROMPT_HINT : "", this.suggestionsOn() ? SUGGEST_PROMPT_HINT : ""].filter(Boolean).join("\n\n");
+      const tail = [note, asked ? HANDOFF_PROMPT_HINT : "", turn?.memoryFrom ? MEMORY_FORMAT : "", asked && turn?.memoryFrom ? MEMORY_ASK : "", this.suggestionsOn() ? SUGGEST_PROMPT_HINT : ""].filter(Boolean).join("\n\n");
       return tail ? fitPromptBytes(p, tail, cap) : clipMiddleBytes(p, Number.isFinite(cap) ? cap : Infinity, { headShare: 0.3 });
     };
     let pictures = null;
@@ -3283,7 +3419,8 @@ export class Orchestrator {
       session = { runner, resumed: false, fallback: true };
     }
     if (res.pictureLimit) {
-      dropped = { tokens: sessionWindowTokens(lastUsage), ceiling: queenSessionCeiling(contextLimitTokens({ modelHint: runHint })) };
+      const full = this.queenLimit(threadId, runHint);
+      dropped = { tokens: sessionWindowTokens(lastUsage), ceiling: queenSessionCeiling(full.limitTokens, full.pickedTokens) };
       // The session that swallowed the pictures is never continued: a fresh one starts with the chat's own history.
       if (continuity) for (const sid of new Set([stored, res.sessionId])) if (sid) this.forgetSession(threadId, runner, sid);
       if (!res.ok && !turn?.stopped) {
@@ -3317,6 +3454,7 @@ export class Orchestrator {
     if (asked && !out.stopped) {
       const h = cleanHandoff(extractHandoff(out.text), { scrub: this.scrub });
       if (h) out.rotationHandoff = h;
+      if (turn?.memoryFrom) out.memoryAsked = true; // v1.2.0 (CTX-13)
     }
     if (typeof out.text === "string")
       out.text = out.stopped ? extractNextSuggestion(out.text).cleanText : this.takeSuggestion(threadId, out.text);
@@ -3379,8 +3517,8 @@ export class Orchestrator {
     if (!(windowTokens > 0) && !transcriptRead) return null;
     let ctx = null;
     try { ctx = await this.threadContext(threadId, { project }); } catch { /* then only the window of the model counts */ }
-    const limitTokens = Math.min(contextLimitTokens({ modelHint: runHint }), ctx?.limitTokens || Infinity);
-    if (!queenSessionOverCeiling({ windowTokens, limitTokens, freshTokens: ctx?.estimatedTokens ?? ctx?.usedTokens ?? 0, transcriptRead })) return null;
+    const { limitTokens, pickedTokens } = this.queenLimit(threadId, runHint); // v1.2.0: only a number the user picked for this model lifts the ceiling
+    if (!queenSessionOverCeiling({ windowTokens, limitTokens, freshTokens: ctx?.estimatedTokens ?? ctx?.usedTokens ?? 0, pickedTokens, transcriptRead })) return null;
     try {
       if (typeof this.store.clearCliSessions === "function") this.store.clearCliSessions(threadId);
       else this.forgetSession(threadId, runner, sessionId);
@@ -3388,7 +3526,7 @@ export class Orchestrator {
       this.emit("error", { threadId, error: `full session not cleared: ${String(e?.message || e)}` });
       return null;
     }
-    const ceiling = queenSessionCeiling(limitTokens);
+    const ceiling = queenSessionCeiling(limitTokens, pickedTokens);
     const byTranscript = !(windowTokens >= ceiling);
     const rotated = { tokens: windowTokens || 0, ceiling, ...(byTranscript ? { reason: "transcript" } : {}) };
     this.emit("orchestrator", { threadId, phase: "session_rotated", providerId, ...rotated });
@@ -3617,9 +3755,9 @@ export class Orchestrator {
     // v1.3.35: hard per-CLI stdin byte cap (agy 48 KB) for worker briefs too: an oversized brief (e.g. a big combined
     // job) is clipped in the MIDDLE so the task's end, speed rules, steering and contract always arrive intact.
     // Larger-cap CLIs (claude / codex) are only touched past their own much larger cap.
-    const tooBig = this.reportsTooBig(item, pick, [briefHead, briefTail].filter(Boolean).join("\n"));
+    const tooBig = this.reportsTooBig(item, pick, [briefHead, briefTail].filter(Boolean).join("\n")) || this.windowTooSmall(item, pick, briefTail);
     if (tooBig) return Promise.resolve(this.reportsRefusal(workerId, tooBig));
-    const prompt = fitPromptBytes(briefHead, briefTail, cliPromptMaxBytes({ runner: pick?.provider?.runner || null, providerId: pick?.providerId || pick?.provider?.id || null }), briefHead ? "\n" : "");
+    const prompt = fitPromptBytes(briefHead, briefTail, this.promptCap(seatHint(item, pick), item.contextTokens), briefHead ? "\n" : "");
     this.steerNotes.delete(workerId);
     if (studio) { // v2.6.0: checked on the FINAL prompt - a worker never starts from a shortened copy of the user's words
       const v = verifyDirective(prompt, studio.directive);
@@ -3628,7 +3766,17 @@ export class Orchestrator {
     // Manual slash workers (e.g. `/f` Fable) edit files: their explicit readOnly flag wins over the seat default.
     // Auto-routed items never get write access to a read-only seat (beeReadOnly; Fable follows its task).
     const routingRecord = pick?.reason ? { routingReason: oneLine(String(pick.reason), 300) } : null;
-    return this.runProvider({ provider: pick.provider, prompt, cwd: runCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, imageRun: item.taskType === "image_gen", task: studio?.title || item.task, heavy, web: item.web === true, addDirs: readOnly && !studio ? this.grantedFolders(threadId) : extraDirs, ...(routingRecord ? { record: routingRecord } : {}), ...(studio ? this.studioRunOptions(item, project) : {}), ...beeModel(item, pick) });
+    return this.runProvider({ provider: pick.provider, prompt, cwd: runCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, imageRun: item.taskType === "image_gen", task: studio?.title || item.task, heavy, web: item.web === true, addDirs: readOnly && !studio ? this.grantedFolders(threadId) : extraDirs, ...(routingRecord ? { record: routingRecord } : {}), ...(studio ? this.studioRunOptions(item, project) : {}), contextTokens: item.contextTokens ?? null, ...beeModel(item, pick) });
+  }
+
+  /** v1.2.0 (CTX-12): a small window that was asked for or picked must hold the whole task. Returns the plain reason when it does not, else null. */
+  windowTooSmall(item, pick, required) {
+    const seat = seatHint(item, pick); const hint = this.contextHint(seat, pick?.provider || null); const picked = this.savedContext(hint);
+    if (!item.contextTokens && !picked) return null;
+    const { used, usable, knob } = runContext({ hint, picked, asked: item.contextTokens });
+    const room = windowPromptBytes(usable) - 4096; const size = Buffer.byteLength(required, "utf8");
+    if (!knob || size <= room || room >= cliPromptMaxBytes(seat)) return null;
+    return `not started: this task takes about ${Math.ceil(size / 4).toLocaleString("en-US")} tokens, which is too much for a context of ${used.toLocaleString("en-US")}. Pick a bigger context, or split the task`;
   }
 
   /** v2.6.0: run options every Studio worker launch shares (first run and steer relaunch). */
@@ -3642,7 +3790,7 @@ export class Orchestrator {
    */
   reportsTooBig(item, pick, prompt) {
     if (!item.readerReports) return null;
-    const cap = cliPromptMaxBytes({ runner: pick?.provider?.runner || null, providerId: pick?.providerId || pick?.provider?.id || null }) - 4096;
+    const cap = this.promptCap(seatHint(item, pick), item.contextTokens) - 4096;
     const size = Buffer.byteLength(prompt, "utf8");
     if (size <= cap) return null;
     const kb = (n) => `${Math.ceil(n / 1024)} KB`;
@@ -3701,17 +3849,17 @@ export class Orchestrator {
         prior ? `## Your previous output (last 4000 chars)\n${prior.slice(-4000)}\n` : "",
         studio ? `${directiveBlock(studio.directive)}\n` : "", header, step.text,
       ].filter((x) => x !== "").join("\n");
-    const tooBig = resume ? null : this.reportsTooBig(item, pick, rawPrompt);
+    const tooBig = resume ? null : this.reportsTooBig(item, pick, rawPrompt) || this.windowTooSmall(item, pick, rawPrompt);
     if (tooBig) return Promise.resolve(this.reportsRefusal(workerId, tooBig));
     // v1.3.35: same hard per-CLI byte cap; the steering text at the end is kept
-    const prompt = clipMiddleBytes(rawPrompt, cliPromptMaxBytes({ runner: pick?.provider?.runner || null, providerId: pick?.providerId || pick?.provider?.id || null }), { headShare: 0.3 });
+    const prompt = clipMiddleBytes(rawPrompt, this.promptCap(seatHint(item, pick), item.contextTokens), { headShare: 0.3 });
     if (studio) {
       const v = verifyDirective(prompt, studio.directive);
       if (!v.ok) return Promise.resolve(this.directiveRefusal(workerId, v.reason));
     }
     if (heavy) this.heavyWorkers.add(workerId);
     this.safeUpsertWorker({ id: workerId, endedAt: null, error: null, followups: this.followups.get(workerId)?.length || 0, lastSteer: step.kind });
-    return this.runProvider({ provider: pick.provider, prompt, cwd: steerCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, imageRun: item.taskType === "image_gen", task: studio?.title || item.task, heavy, resume, web: item.web === true, addDirs: readOnly && !studio ? this.grantedFolders(threadId) : extraDirs, ...(studio ? this.studioRunOptions(item, project) : {}), ...beeModel(item, pick) });
+    return this.runProvider({ provider: pick.provider, prompt, cwd: steerCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, imageRun: item.taskType === "image_gen", task: studio?.title || item.task, heavy, resume, web: item.web === true, addDirs: readOnly && !studio ? this.grantedFolders(threadId) : extraDirs, ...(studio ? this.studioRunOptions(item, project) : {}), contextTokens: item.contextTokens ?? null, ...beeModel(item, pick) });
   }
 
   /**
@@ -5358,9 +5506,10 @@ export class Orchestrator {
 
   /** v1.3.35: byte budget for a Queen prompt body (the CLI's stdin cap minus the suggestion line runQueen appends). */
   queenPromptBytes(runHint) {
-    const cap = cliPromptMaxBytes(runHint);
+    const cap = this.promptCap(runHint);
     if (!Number.isFinite(cap)) return Infinity;
-    return Math.max(0, cap - (this.suggestionsOn() ? Buffer.byteLength(SUGGEST_PROMPT_HINT, "utf8") + 2 : 0));
+    const notepad = this.store?.projectMemory ? Buffer.byteLength(MEMORY_FORMAT + MEMORY_ASK, "utf8") + 4 : 0; // v1.2.0 (CTX-13)
+    return Math.max(0, cap - notepad - (this.suggestionsOn() ? Buffer.byteLength(SUGGEST_PROMPT_HINT, "utf8") + 2 : 0));
   }
 
   reviewPrompt({ context, userText, results, userStopped = 0, queenStopped = 0, autoRework = false, reworkRound = 0, earlyReviewed = 0, earlyFailed = [], checkpointDiffStat = null, failurePending = null, audit = null, unmergedWorktrees = [], maxBytes = Infinity }) {
@@ -6031,6 +6180,7 @@ export class Orchestrator {
     const webOnce = this.webOnce.delete(threadId);
     if ((webOnce || thread.permissionGrants?.webSearch === true) && options.webSearch !== true && options.draftToNotes !== true)
       options = { ...options, webSearch: true };
+    if (turn && userTurn(options) && project?.id && this.store.projectMemory && this.mode(threadId) !== "readonly") turn.memoryFrom = true; // v1.2.0 (CTX-13)
     const originalText = text;
     const slash = parseSlash(text);
     // v2.0.0 Int 5A: a valid `/batch <template> :: a, b` in a Turbo chat fans out straight through planWave (no Queen plan)
@@ -6089,7 +6239,8 @@ export class Orchestrator {
 
     // v1.2.2: before Queen Bee reads this thread, compact older turns once it reached the auto-compact limit.
     if (!(slash.provider && !slash.queen && this.mode(threadId) === "turbo" && !options.deepResearch))
-      await this.maybeAutoCompact(threadId, project);
+      await this.maybeAutoCompact(threadId, project, turn);
+    if (turn?.stopped) return this.stoppedTurn(threadId);
     // v1.2.6 Direct model chat: a pinned thread.directModel answers straight from its CLI (zero Queen Bee tokens). A
     // one-shot /x slash typed on this message still wins for this message only (thread.directModel is untouched).
     // Scheduled (unattended) runs, Start Work waves and forceQueen hand-offs never take the direct path: they always follow the Hive
@@ -6115,6 +6266,7 @@ export class Orchestrator {
     // (ctxFor.commit), so a failed or stopped run never marks rules as "already sent"
     const sessionsOf = () => Object.values(this.store.getThread(threadId)?.cliSessions || {}).filter(Boolean);
     // v1.3.31: tailTokens = the new message / review tail appended after this context (default: a full review digest)
+    let memSent = ""; // the notepad version of the newest prompt
     const ctxFor = async ({ resuming = false, sessionLost = false, excludeIds = null, runHint = null, tailTokens = Math.ceil(REVIEW_TOTAL_CHARS / 4) + 1_000, tailBytes = REVIEW_TOTAL_CHARS + 4096 } = {}) => {
       let hardware = null;
       if (!resuming) { try { hardware = (await this.getHardware?.()) || null; } catch { hardware = null; } }
@@ -6124,6 +6276,8 @@ export class Orchestrator {
       const rulesChanged = !resuming || !sameSession || sent.rules !== rulesHash;
       const skillsChanged = !resuming || !sameSession || sent.skills !== skillsHash;
       const appIndex = app && (!resuming || !sameSession || sent.app !== app.hash) ? app.index : "";
+      const pad = this.notepad(project, runHint, resuming && sameSession ? sent.mem || "" : null);
+      memSent = pad.hash;
       // v1.2.15: a fresh review session never sees this batch's own worker messages in the history (the capped digest
       // carries them)
       let messages = this.store.getMessages(threadId);
@@ -6144,13 +6298,13 @@ export class Orchestrator {
         // v1.3.29 thread isolation: the Board shows ONLY this thread's bees + checkpoint. The shared Antigravity board
         // (no thread ids) and other chats' bees are never pasted here.
         messages, board: null, hardware, threadId, historyLimitTokens: this.historyLimit(threadId, runHint), tailTokens,
-        maxPromptBytes: cliPromptMaxBytes(runHint), tailBytes: tailBytes + suggestBytes,
+        maxPromptBytes: this.promptCap(runHint), tailBytes: tailBytes + suggestBytes,
         // v2.5.2: standalone / imported-cwd chats (no project.id) start with zero other-project / other-chat context.
         extensions: extSummary, skill, threadIndex: resuming || !project?.id ? null : this.threadIndex(threadId), resuming,
         rules, rulesChanged, skillsChanged, activeWorkers: this.activeWorkerCount(threadId),
         autoDelegateReads: this.autoDelegateReads(), scoutLabel: this.scoutLabel(),
         liveBees: this.liveBeesSnapshot({ threadId }), latestCheckpointId: latestCp, unmergedWorktrees, appIndex,
-        openQuestions: this.openQuestions(threadId).map((q) => q.question), sessionLost,
+        openQuestions: this.openQuestions(threadId).map((q) => q.question), sessionLost, memoryText: pad.text,
       });
     };
     ctxFor.commit = (q) => {
@@ -6158,9 +6312,9 @@ export class Orchestrator {
       if (!session || q.sessionRotated || !(q.ok || String(q.text || "").trim()) || q.stopped) return;
       const sent = this.store.getThread(threadId)?.queenCtxHash || {};
       const appHash = app ? app.hash : sent.session === session ? sent.app : undefined;
-      if (sent.session === session && sent.rules === rulesHash && sent.skills === skillsHash && sent.app === appHash) return;
+      if (sent.session === session && sent.rules === rulesHash && sent.skills === skillsHash && sent.app === appHash && (sent.mem || "") === memSent) return;
       try {
-        this.store.updateThread(threadId, { queenCtxHash: { rules: rulesHash, skills: skillsHash, session, ...(appHash ? { app: appHash } : {}) } });
+        this.store.updateThread(threadId, { queenCtxHash: { rules: rulesHash, skills: skillsHash, session, ...(appHash ? { app: appHash } : {}), ...(memSent ? { mem: memSent } : {}) } });
       } catch { /* re-sent next turn */ }
     };
     // v1.2.5: the prompt is built per attempt: a resumed CLI session gets no pasted history, a fresh one the handoff.
@@ -6188,6 +6342,7 @@ export class Orchestrator {
       }
       const parsed = parseQueenOutput(q.text);
       await this.runQueenActions(threadId, parsed, { turn, readOnly: options.deepResearch === true, fromUser: userTurn(options) });
+      this.saveMemory(threadId, parsed, { project, turn, asked: q.memoryAsked });
       this.store.addMessage(threadId, { role: "queen", text: shownReply(parsed, q.text) + (this.mode(threadId) === "readonly" ? "\n\nRead-Only mode active — no edits or workers dispatched." : ""), meta: { providerId: q.providerId, dispatch: [], readOnly: true, ...stepsMeta(parsed), ignoredDispatch: parsed.dispatch.length, ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
       // v1.2.15: a plan that END NOW / Read-Only blocked becomes a one-click approval card (never a silent no-op)
       const blockedBy = [];
@@ -6251,6 +6406,7 @@ export class Orchestrator {
         this.store.addMessage(threadId, { role: "system", text: "No Studio job was started: Deep Research only reads. Send the request without Deep Research to hand it to your departments." });
       } else if (dept?.entries) {
         await this.runQueenActions(threadId, parsed, { turn, fromUser: userTurn(options) }); // first, so a stopped job makes room for the new one
+        this.saveMemory(threadId, parsed, { project, turn, asked: q.memoryAsked });
         const started = this.dispatchStudio(threadId, project, { q, parsed, entries: dept.entries, directiveText: originalText, planRun: options.planRun === true, workflowRun: options.workflowRun || null });
         this.offerAppActions(threadId, app, parsed);
         return started;
@@ -6262,6 +6418,7 @@ export class Orchestrator {
       const queenMsg = this.store.addMessage(threadId, { role: "queen", text: shownReply(parsed, q.text), meta: { providerId: q.providerId, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q, dispatchActivitySteps(parsed.dispatch)) }, usage: q.usage });
       if (refused) this.sayPlainHold(threadId, refused);
       await this.runQueenActions(threadId, parsed, { turn, readOnly: options.deepResearch === true, fromUser: userTurn(options) }); // before any new bee: "swap" = stop + dispatch
+      this.saveMemory(threadId, parsed, { project, turn, asked: q.memoryAsked });
       this.offerAppActions(threadId, app, parsed);
       if (this.mode(threadId) !== "readonly") this.offerQuickLaunch(project, parsed.quickLaunch);
       const willDispatch = this.mode(threadId) !== "readonly" && parsed.dispatch.length > 0 && !(this.mode(threadId) === "review");
@@ -6420,12 +6577,25 @@ export class Orchestrator {
   parseQueen(text) { return parseQueenOutput(text); }
   shownReply(parsed, raw) { return shownReply(parsed, raw); }
 
+  /** The notepad version Queen Bee's live session holds, or null for a session that got none yet (CTX-13). */
+  notepadSeen(threadId, resuming) {
+    const t = this.store.getThread(threadId); const sent = t?.queenCtxHash;
+    return resuming && sent?.session && Object.values(t.cliSessions || {}).includes(sent.session) ? sent.mem || "" : null;
+  }
+  /** Remember it after a run that went well, in the session the other hashes belong to. Otherwise it is simply sent again. */
+  notepadSaw(threadId, q, hash) {
+    const sent = this.store.getThread(threadId)?.queenCtxHash;
+    if (!sent?.session || sent.session !== q?.session?.sessionId || q.stopped || q.sessionRotated || !String(q.text || "").trim() || (sent.mem || "") === hash) return;
+    try { this.store.updateThread(threadId, { queenCtxHash: { ...sent, mem: hash } }); } catch { /* re-sent next time */ }
+  }
+
   /**
    * The Queen's one review of a finished Studio job, on the user's own thread and in her normal session. tail (v1.1.6, HST-33): a text, or a
    * function of { runHint, maxBytes } that makes it fit the CLI that really reads it.
    */
   async runStudioReview({ threadId, project, turn, tail: tailOf, onHandle }) {
     const thread = this.store.getThread(threadId);
+    let pad = { text: "", hash: "" };
     // v2.6.2: a Studio job reviews outside a chat turn, so no "done" follows her run
     return this.runQueen({
       threadId, turn, project, onHandle,
@@ -6433,14 +6603,15 @@ export class Orchestrator {
         const tail = typeof tailOf === "function" ? tailOf({ runHint, maxBytes: this.queenPromptBytes(runHint) }) : tailOf; // once per prompt, before it is measured
         let telemetry = null;
         try { telemetry = await this.getTelemetry(); } catch { telemetry = null; }
+        pad = this.notepad(project, runHint, this.notepadSeen(threadId, resuming));
         const head = buildQueenContext({
           protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, thread, threadId, resuming, messages: this.store.getMessages(threadId), board: null,
-          historyLimitTokens: this.historyLimit(threadId, runHint), tailTokens: estimateTokens(tail), maxPromptBytes: cliPromptMaxBytes(runHint), tailBytes: Buffer.byteLength(tail, "utf8"),
-          rulesChanged: false, skillsChanged: false, activeWorkers: 0, liveBees: [], openQuestions: this.openQuestions(threadId).map((q) => q.question), sessionLost,
+          historyLimitTokens: this.historyLimit(threadId, runHint), tailTokens: estimateTokens(tail), maxPromptBytes: this.promptCap(runHint), tailBytes: Buffer.byteLength(tail, "utf8"),
+          rulesChanged: false, skillsChanged: false, activeWorkers: 0, liveBees: [], openQuestions: this.openQuestions(threadId).map((q) => q.question), sessionLost, memoryText: pad.text,
         });
         return fitPromptBytes(head, tail, this.queenPromptBytes(runHint));
       },
-    }).finally(() => this.queenIdle(threadId));
+    }).then((q) => { this.notepadSaw(threadId, q, pad.hash); return q; }).finally(() => this.queenIdle(threadId));
   }
 
   /**
@@ -6462,7 +6633,7 @@ export class Orchestrator {
     const first = await this.runProvider({ ...opts, prompt: `${opts.prompt}\n\n${fableBudgetNote(limitMs)}`, maxTurns: FABLE_TOOL_CAP, limits: { ...limits, maxRunMs: limitMs - reserve } });
     if (first.ok || first.stopped || !first.sessionId || !(first.hitMaxTurns || first.timedOut || first.stalled) || this.userStopped.has(opts.workerId)) return first;
     const last = await this.runProvider({ ...opts, prompt: FABLE_FINAL_PROMPT, resume: first.sessionId, noTools: true, limits: { ...limits, maxRunMs: reserve } });
-    return { ...last, text: last.text || first.text, usage: addUsage(first.usage, last.usage), durationMs: (first.durationMs || 0) + (last.durationMs || 0), finalTurn: true };
+    return { ...last, text: last.text || first.text, usage: sumUsage(first.usage, last.usage), durationMs: (first.durationMs || 0) + (last.durationMs || 0), finalTurn: true };
   }
 
   /**
@@ -6474,7 +6645,7 @@ export class Orchestrator {
    * limits: { stallMs } of a council, instead of the app's own silence limit; { maxRunMs } only when a caller really wants a fixed end.
    * overrideSave (v1.1.11): the user picked this seat by name for this one run although it is on SAVE. Nothing automatic may pass it.
    */
-  async runJobSeat({ provider, model = null, effort = "high", prompt, cwd, readOnly = true, threadId = null, projectId = null, role = "lead", workerId = null, task = "", record = {}, resume = null, onHandle = null, turn = null, signal = null, writeLock = null, readOnlyDirs = [], skipQuotaOut = false, tieredModel = false, explicitModel = null, strictEffort = false, limits = null, overrideSave = false }) {
+  async runJobSeat({ provider, model = null, effort = "high", prompt, cwd, readOnly = true, threadId = null, projectId = null, role = "lead", workerId = null, task = "", record = {}, resume = null, onHandle = null, turn = null, signal = null, writeLock = null, readOnlyDirs = [], skipQuotaOut = false, tieredModel = false, explicitModel = null, strictEffort = false, limits = null, overrideSave = false, contextTokens = null }) {
     const id = workerId || `${role}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const chosen = model || provider.model || "";
     const runEffort = this.effortOn(provider, chosen, effort);
@@ -6554,7 +6725,7 @@ export class Orchestrator {
             this.queuedIds.delete(id);
             this.lastLaunchAt = Date.now();
             this.inFlight.add(id);
-            run = this.runWithFinalTurn({ provider, model: model || undefined, explicitModel: typeof explicitModel === "boolean" ? explicitModel : Boolean(model) && !tieredModel, tieredModel, prompt, cwd, effort: runEffort, readOnly, role, workerId: id, threadId, task, resume, record: { projectId, ...record }, onHandle, noSubagents: true, disableFeatures, readOnlyDirs, noteQuota: skipQuotaOut }, { limits, capped });
+            run = this.runWithFinalTurn({ provider, model: model || undefined, explicitModel: typeof explicitModel === "boolean" ? explicitModel : Boolean(model) && !tieredModel, tieredModel, prompt, cwd, effort: runEffort, readOnly, role, workerId: id, threadId, task, resume, record: { projectId, ...record }, onHandle, noSubagents: true, disableFeatures, readOnlyDirs, noteQuota: skipQuotaOut, contextTokens }, { limits, capped });
           }
         } finally { unlock(); }
         if (run) return { ...(await run), workerId: id };
@@ -6594,7 +6765,7 @@ export class Orchestrator {
    * One turn of a department Lead on its hidden thread. Inside one job it resumes its own CLI session; another job or
    * another seat starts fresh. With Memory off nothing is resumed and no session id is stored.
    */
-  async runLead({ threadId, project, pick, cwd, turn = null, memoryOn = true, sessionKey = "", directive, buildPrompt, onHandle = null, readOnlyDirs = [], record = {}, task = "", workerId = null }) {
+  async runLead({ threadId, project, pick, cwd, turn = null, memoryOn = true, sessionKey = "", directive, buildPrompt, onHandle = null, readOnlyDirs = [], record = {}, task = "", workerId = null, contextTokens = null }) {
     const runner = pick.provider?.runner;
     const key = `${sessionKey}|${pick.providerId}|${pick.model || ""}`;
     const stale = memoryOn ? null : this.store.getThread(threadId);
@@ -6603,11 +6774,11 @@ export class Orchestrator {
     const continuity = memoryOn && CLI_SESSION_RUNNERS.includes(runner);
     const stored = continuity && this.store.getThread(threadId)?.leadSession === key ? this.store.cliSessionFor(threadId, runner) : null;
     const once = async (resume, id = workerId) => {
-      const prompt = clipMiddleBytes(await buildPrompt({ resuming: Boolean(resume), session: resume || null }), cliPromptMaxBytes({ runner, providerId: pick.providerId }), { headShare: 0.3 });
+      const prompt = clipMiddleBytes(await buildPrompt({ resuming: Boolean(resume), session: resume || null }), this.promptCap({ runner, providerId: pick.providerId, model: pick.model || null }, contextTokens), { headShare: 0.3 });
       const v = verifyDirective(prompt, directive);
       if (!v.ok)
         return { ...this.directiveRefusal(`lead_${randomUUID().slice(0, 8)}`, v.reason, { threadId, projectId: project?.id || null, role: "lead", providerId: pick.providerId, task, queuedAt: Date.now(), ...record }), directiveBlocked: true };
-      return this.runJobSeat({ provider: pick.provider, model: pick.model || null, effort: pick.effort || "medium", prompt, cwd, readOnly: true, threadId, projectId: project?.id || null, role: "lead", workerId: id, task, record, resume, onHandle, turn, readOnlyDirs, skipQuotaOut: true, tieredModel: Boolean(pick.tier?.override), explicitModel: pick.modelPinned === true });
+      return this.runJobSeat({ provider: pick.provider, model: pick.model || null, effort: pick.effort || "medium", prompt, cwd, readOnly: true, threadId, projectId: project?.id || null, role: "lead", workerId: id, task, record, resume, onHandle, turn, readOnlyDirs, skipQuotaOut: true, tieredModel: Boolean(pick.tier?.override), explicitModel: pick.modelPinned === true, contextTokens });
     };
     let res = await once(stored);
     // v2.7.2: "quota exhausted" with an empty answer is not a bad session: the same seat is never asked twice for it
@@ -6678,11 +6849,13 @@ export class Orchestrator {
   }
 
   /** Prompt for a Direct model turn (a resumed native session gets only the new message, a fresh one the handoff). */
-  directPrompt(threadId, { resuming = false, project = null, readOnly = false, text = "", brief = "", label = "", rules = "", runHint = null } = {}) {
+  directPrompt(threadId, { resuming = false, project = null, readOnly = false, text = "", brief = "", label = "", rules = "", runHint = null, memoryText = "" } = {}) {
     const lines = [];
+    if (resuming && memoryText) lines.push(memoryText, ""); // v1.2.0 (CTX-13): it changed since this session saw it
     if (!resuming) {
       lines.push(`You are ${label || "the selected model"}, chatting directly with the user in Royal-Swarm Desktop Studio (Direct model chat: no Queen Bee orchestration, answer the user yourself).`);
       lines.push(project?.path ? `Project: ${project.name} (${project.path}) - this folder is your working directory.` : "No project folder is selected.");
+      if (memoryText) lines.push(memoryText);
       const note = freshNoteLines(this.store.getMessages(threadId)); // v2.12.0 (CTX-05)
       if (note.length) lines.push(...note, "");
     }
@@ -6704,7 +6877,7 @@ export class Orchestrator {
       // Context budget (newest first, oldest trimmed; only a single huge paste is middle-clipped), like the meter shows
       const tail = `## New message from the user\n${text}`;
       const frame = SYSTEM_TOOLS_TOKENS + estimateTokens(lines.join("\n")) + estimateTokens(tail);
-      const dMaxBytes = cliPromptMaxBytes(runHint);
+      const dMaxBytes = this.promptCap(runHint);
       const dFrameBytes = Buffer.byteLength(lines.join("\n"), "utf8") + Buffer.byteLength(String(text || ""), "utf8") + 2048;
       const packed = packHistory(prior, { budgetTokens: historyBudgetTokens(this.historyLimit(threadId, runHint), frame), maxBytes: Number.isFinite(dMaxBytes) ? Math.max(0, dMaxBytes - dFrameBytes) : Infinity, render: directHistoryLine });
       if (packed.lines.length) {
@@ -6714,10 +6887,10 @@ export class Orchestrator {
         lines.push(...packed.lines);
       }
       lines.push("", "## New message from the user");
-    }
+    } else if (memoryText) lines.push("", "## New message from the user");
     // v1.3.35: hard per-CLI byte cap - the frame / history is clipped in the middle first, the user's message stays last
     if (!lines.length) return String(text ?? "");
-    return fitPromptBytes(lines.join("\n"), String(text ?? ""), cliPromptMaxBytes(runHint), "\n");
+    return fitPromptBytes(lines.join("\n"), String(text ?? ""), this.promptCap(runHint), "\n");
   }
 
   /**
@@ -6909,9 +7082,12 @@ export class Orchestrator {
       }
       const runner = provider.runner;
       const key = route ? null : directSessionKey(runner);
+      let pad = { text: "", hash: "" }; // v1.2.0 (CTX-13)
       const once = (resume) => {
+        const saw = this.store.getThread(threadId)?.directMemory;
+        pad = this.notepad(project, { providerId: provider.id, runner: provider.runner, model: dm.model || null }, resume && saw?.session === resume ? saw.hash : null);
         this.emit("orchestrator", { threadId, phase: "direct", workerId, providerId: provider.id, model, resumed: Boolean(resume) });
-        const prompt = this.directPrompt(threadId, { resuming: Boolean(resume), project, readOnly, text, brief, label, rules, runHint: { providerId: provider.id, runner: provider.runner, model: dm.model || null, localContextLength: provider.contextLength ?? null } });
+        const prompt = this.directPrompt(threadId, { resuming: Boolean(resume), project, readOnly, text, brief, label, rules, memoryText: pad.text, runHint: { providerId: provider.id, runner: provider.runner, model: dm.model || null, localContextLength: provider.contextLength ?? null } });
         // v1.2.26 audit: Direct mode gets the same folder grants as Queen Bee (read-only) / writable bees (project extra folders)
         return this.runProvider({ provider, model: dm.model || "", explicitModel: Boolean(dm.model), prompt, cwd: project?.path || this.standaloneCwd(threadId), effort: runEffort, readOnly, role: "direct", workerId, threadId, task, resume, record, web, imageRun: route?.capability === "image_gen", addDirs: readOnly ? this.grantedFolders(threadId) : this.projectExtraFolders(project) });
       };
@@ -6935,6 +7111,8 @@ export class Orchestrator {
         if (key && res.sessionId && (res.ok || String(res.text || "").trim()) && !isAuthFailure(res)) {
           try {
             this.store.setCliSession(threadId, key, res.sessionId, model);
+            const saw = this.store.getThread(threadId)?.directMemory;
+            if (pad.hash ? saw?.session !== res.sessionId || saw.hash !== pad.hash : saw) this.store.updateThread(threadId, { directMemory: pad.hash ? { session: res.sessionId, hash: pad.hash } : null });
           } catch (e) {
             this.emit("error", { threadId, error: `session id not saved: ${String(e?.message || e)}` });
           }
@@ -7078,8 +7256,8 @@ export class Orchestrator {
       return buildQueenContext({
         protocol: this.store.getProtocol(), routerState: await this.routerState(), telemetry, project, threadId, resuming, rules, sessionLost,
         messages: this.store.getMessages(threadId).filter((m) => !excludeIds.has(m.id)), activeWorkers: this.activeWorkerCount(threadId),
-        historyLimitTokens: this.historyLimit(threadId, runHint), maxPromptBytes: cliPromptMaxBytes(runHint), tailBytes: REVIEW_TOTAL_CHARS + 4096,
-        liveBees: this.liveBeesSnapshot({ threadId }), openQuestions: this.openQuestions(threadId).map((q) => q.question),
+        historyLimitTokens: this.historyLimit(threadId, runHint), maxPromptBytes: this.promptCap(runHint), tailBytes: REVIEW_TOTAL_CHARS + 4096,
+        liveBees: this.liveBeesSnapshot({ threadId }), openQuestions: this.openQuestions(threadId).map((q) => q.question), memoryText: this.notepad(project, runHint, this.notepadSeen(threadId, resuming)).text,
       });
     };
   }
@@ -7104,6 +7282,7 @@ export class Orchestrator {
     this.recordReviews([result], parsed, rv.providerId);
     if (dept) this.sayDeptDropped(threadId, dept);
     await this.runQueenActions(threadId, parsed, { turn, fromUser: false });
+    this.saveMemory(threadId, parsed, { project, turn, asked: rv.memoryAsked });
     if (!turn?.stopped) this.offerQuestions(threadId, parsed.userQuestions, turn?.options || {}); // v1.1.6 (HST-31): finish() may end before its own review, so they are asked here
   }
 
@@ -7271,6 +7450,7 @@ export class Orchestrator {
       if (plainHold) this.sayPlainHold(threadId, plainHold);
       if (dept) this.sayDeptDropped(threadId, dept);
       await this.runQueenActions(threadId, parsed, { turn, fromUser: false });
+      this.saveMemory(threadId, parsed, { project, turn, asked: rv.memoryAsked });
       if (repeatedBlocker) {
         this.store.addMessage(threadId, { role: "system", text: `Auto-rework paused — the same blocker repeated: ${repeatedBlocker}` });
       } else if (multiWtPause) {

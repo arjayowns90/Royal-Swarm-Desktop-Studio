@@ -7,11 +7,13 @@
 //
 // Exposes:
 //  - parseDesignRules(text) / validateDesignRules(parsed)          (doc_sync guard + tests)
-//  - resolveDesignRulesForTask({ projectPath, item })            (worker prompt builder: only the matching rules)
+//  - resolveDesignRulesForTask({ projectPath, item })            (worker prompt builder: only the matching rules + builder cards)
+//  - parseBuilderCards(text) / builderCardProblems(parsed)        (docs/BUILDER_CARDS.md: short checks per area, never rules)
 //  - checkFixGuardGate(results, { projectPath })                  (completion audit for `fix` bees)
 import fs from "node:fs";
 import path from "node:path";
 
+export const BUILDER_CARDS_DOC = "docs/BUILDER_CARDS.md";
 export const DESIGN_RULES_DOC = "docs/DESIGN_RULES.md";
 export const GUARDS_DIR = "tests/guards";
 export const MANUAL_CAP = 5;
@@ -47,6 +49,8 @@ export const MECHANISM_KEYWORDS = Object.freeze({
 
 const MAX_RULES = 16;
 const MAX_BLOCK_CHARS = 4000;
+/** Limits of docs/BUILDER_CARDS.md. A new bullet replaces an old one. */
+export const CARD_LIMITS = Object.freeze({ cards: 6, bullets: 6, chars: 700, perBee: 2 });
 
 // ------------------------------------------------------------------------------------------------ parsing
 
@@ -204,9 +208,16 @@ export function mechanismsForText(text, keywords = MECHANISM_KEYWORDS) {
   return Object.keys(keywords).filter((name) => keywords[name].some((w) => keywordRe(w).test(t)));
 }
 
+/** Does this path name exactly the file of a glob without wildcards? A folder claim does not. */
+function isExactFile(p, glob) {
+  const g = normalizeRulePath(glob); const n = normalizeRulePath(p);
+  return !/[*?]/.test(g) && (n === g || n.endsWith(`/${g}`) || (!n.includes("/") && g.endsWith(`/${n}`)));
+}
+
 /**
  * Pick the rules that apply to a task. paths = owned / mentioned files and folders, text = task text.
- * Returns { rules, mode: "path" | "keyword" | "mixed" | "fallback", byPath: Set<id>, mechanisms: string[] }.
+ * Returns { rules, ranked, matchedIds, mode: "path" | "keyword" | "mixed" | "fallback", byPath: Set<id>, mechanisms: string[] }.
+ * rules: at most MAX_RULES, in document order. ranked: every match, the most specific first.
  */
 export function matchRules(parsed, { paths = [], text = "" } = {}) {
   const rules = parsed?.rules || [];
@@ -214,77 +225,201 @@ export function matchRules(parsed, { paths = [], text = "" } = {}) {
   for (const r of rules) if (paths.some((p) => r.appliesTo.some((g) => pathMatchesGlob(p, g)))) byPath.add(r.id);
   const mechs = mechanismsForText(text);
   const byKw = new Set(rules.filter((r) => mechs.includes(r.mechanism)).map((r) => r.id));
-  const ids = new Set([...byPath, ...byKw]);
-  if (!ids.size) return { rules: [], mode: "fallback", byPath, mechanisms: mechs };
-  let picked = rules.filter((r) => ids.has(r.id));
-  // MANUAL rules of the touched files come first: no guard would catch what the bee was not told
-  const rank = (r) => (byPath.has(r.id) ? (r.manual ? 0 : 1) : 2);
-  if (picked.length > MAX_RULES) picked = [...picked].sort((a, b) => rank(a) - rank(b)).slice(0, MAX_RULES).sort((a, b) => rules.indexOf(a) - rules.indexOf(b));
+  const all = rules.filter((r) => byPath.has(r.id) || byKw.has(r.id));
+  if (!all.length) return { rules: [], ranked: [], matchedIds: [], mode: "fallback", byPath, mechanisms: mechs };
+  // MANUAL rules come first: no guard would catch what the bee was not told. Then the closer a rule is to the files, the earlier.
+  const rankOf = (r) => {
+    if (r.manual) return 0;
+    if (!byPath.has(r.id)) return 4;
+    if (byKw.has(r.id)) return 1;
+    return paths.some((p) => r.appliesTo.some((g) => isExactFile(p, g))) ? 2 : 3;
+  };
+  const ranked = all.map((r, at) => ({ r, at, rank: rankOf(r) })).sort((a, b) => a.rank - b.rank || a.r.appliesTo.length - b.r.appliesTo.length || a.at - b.at).map((x) => x.r);
+  const chosen = new Set(ranked.slice(0, MAX_RULES));
   const mode = byPath.size && byKw.size ? "mixed" : byPath.size ? "path" : "keyword";
-  return { rules: picked, mode, byPath, mechanisms: mechs };
+  return { rules: all.filter((r) => chosen.has(r)), ranked, matchedIds: all.map((r) => r.id), mode, byPath, mechanisms: mechs };
+}
+
+// ------------------------------------------------------------------------------------------------ builder cards
+
+/** docs/BUILDER_CARDS.md: `## Card: NAME`, one `- Files:` line of globs, then the checks as bullets. Returns { cards: [{ name, files, bullets }] }. */
+export function parseBuilderCards(text) {
+  const cards = [];
+  let card = null;
+  for (const raw of String(text || "").replace(/\r\n?/g, "\n").split("\n")) {
+    const h = /^##\s+Card:\s*(\S+)\s*$/.exec(raw);
+    if (h) { card = { name: h[1], files: [], bullets: [] }; cards.push(card); continue; }
+    if (/^#/.test(raw)) { card = null; continue; }
+    if (!card || !raw.startsWith("- ")) continue;
+    const line = raw.slice(2).trim();
+    if (line.startsWith("Files:")) card.files.push(...line.slice(6).split(",").map(clean).filter(Boolean));
+    else if (line) card.bullets.push(line);
+  }
+  return { cards };
+}
+
+/** The lines of one card in a brief. A card over its limits loses its last bullets, so it can never push the rules out. */
+function cardLines(card) {
+  const lines = [`Card ${card.name.slice(0, 20)}:`];
+  let size = lines[0].length;
+  for (const b of card.bullets.slice(0, CARD_LIMITS.bullets)) {
+    size += b.length + 3;
+    if (size > CARD_LIMITS.chars) break;
+    lines.push(`- ${b}`);
+  }
+  return lines;
+}
+
+/** Everything wrong with the page. files: the paths of the repository, to find a glob that names nothing any more. */
+export function builderCardProblems(parsed, files = null) {
+  const out = [];
+  const cards = parsed?.cards || [];
+  if (!cards.length || cards.length > CARD_LIMITS.cards) out.push(`${cards.length} cards (1 to ${CARD_LIMITS.cards})`);
+  if (new Set(cards.map((c) => c.name)).size !== cards.length) out.push("two cards have the same name");
+  for (const c of cards) {
+    if (!c.files.length) out.push(`${c.name}: no Files line`);
+    if (!c.bullets.length || c.bullets.length > CARD_LIMITS.bullets) out.push(`${c.name}: ${c.bullets.length} bullets (1 to ${CARD_LIMITS.bullets}); a new one replaces an old one`);
+    const size = [`Card ${c.name}:`, ...c.bullets.map((b) => `- ${b}`)].join("\n").length;
+    if (size > CARD_LIMITS.chars) out.push(`${c.name}: ${size} characters (at most ${CARD_LIMITS.chars})`);
+    if (files) for (const g of c.files) { const re = globToRegExp(g); if (!files.some((f) => re.test(f.toLowerCase()))) out.push(`${c.name}: '${g}' matches no file`); }
+  }
+  return out;
+}
+
+/** The cards for these paths: most owned files first, then most files named in the task, then the order of the page. */
+function pickCards(parsed, owns, named) {
+  const hits = (card, paths) => paths.filter((p) => card.files.some((g) => pathMatchesGlob(p, g))).length;
+  return (parsed?.cards || []).map((card, at) => ({ card, at, own: hits(card, owns), named: hits(card, named) })).filter((x) => x.own + x.named > 0 && x.card.bullets.length)
+    .sort((a, b) => b.own - a.own || b.named - a.named || a.at - b.at).slice(0, CARD_LIMITS.perBee).map((x) => x.card);
 }
 
 // ------------------------------------------------------------------------------------------------ prompt block
 
 const FIX_GATE_LINE = `Fix gate: if this bug class can come back, add or extend its rule in ${DESIGN_RULES_DOC} and a check in ${GUARDS_DIR}/; for a one-off, non-reusable fix end your final report with \`${NO_NEW_GUARD_MARK} <why>\`.`;
+const SIBLING_LINE = "Search for every other place that uses the same mechanism. Report each as fixed or not affected.";
+const SHORT_NOTE = `Some rules are shortened (\u2026). Before you edit files of such a rule, or of one named by its ID only, read that rule in full in ${DESIGN_RULES_DOC}.`;
+const SHORT_WIDTHS = Object.freeze([240, 200, 160]); // the widest one at which every chosen rule has its line
+const MORE_LINE_CHARS = 340;
 
-/** Compact brief block for the matched rules (or the short fallback pointer). Plain text, hard-capped. */
-export function formatDesignRulesBlock(match, { taskType = "code", mechanisms = [] } = {}) {
-  const lines = [];
-  if (match?.rules?.length) {
-    lines.push(`## Design rules for this task (auto-selected from ${DESIGN_RULES_DOC} — follow them before editing)`);
-    for (const r of match.rules) {
-      lines.push(`- ${r.id} ${r.title}: ${r.rule}${r.manual ? " [manual check]" : ` [guard ${r.guard}]`}`);
-      if (r.safeWrapper) lines.push(`  Safe wrapper: ${r.safeWrapper}`);
-      if (r.exceptionsText) lines.push(`  Exceptions (only the server or the user grants them): ${r.exceptionsText}`);
-    }
-  } else {
+/** At most n characters, cut at a word, with an ellipsis when something is missing. */
+function shorten(text, n) {
+  const s = String(text || "");
+  if (s.length <= n) return s;
+  const cut = s.slice(0, Math.max(0, n - 1)).replace(/[\uD800-\uDBFF]$/, "");
+  const word = cut.lastIndexOf(" ");
+  return `${(word > n / 2 ? cut.slice(0, word) : cut).trimEnd()}\u2026`;
+}
+
+const fullLines = (r) => [
+  `- ${r.id} ${r.title}: ${r.rule}${r.manual ? " [manual check]" : ` [guard ${r.guard}]`}`,
+  ...(r.safeWrapper ? [`  Safe wrapper: ${r.safeWrapper}`] : []),
+  ...(r.exceptionsText ? [`  Exceptions (only the server or the user grants them): ${r.exceptionsText}`] : []),
+];
+
+/** One line: ID, title, the start of the rule, guard, exceptions mark and safe wrapper. Always with an ellipsis. */
+function shortLine(r, width) {
+  const head = `- ${r.id} ${shorten(r.title, 90)}:`;
+  const marks = `${r.manual ? " [manual check]" : ` [guard ${shorten(r.guard, 70)}]`}${r.exceptionsText ? " [has exceptions]" : ""}`;
+  const free = width - head.length - marks.length;
+  const wrapper = r.safeWrapper && free > 90 ? ` Safe wrapper: ${shorten(r.safeWrapper, Math.min(70, free - 75))}` : "";
+  const first = r.rule.split(/(?<=[.!?])\s/, 1)[0];
+  const room = free - wrapper.length - 1;
+  const said = room < 12 ? "\u2026" : first.length < room && first.length < r.rule.length ? `${first}\u2026` : shorten(r.rule, room);
+  return `${head} ${said}${marks}${wrapper}`;
+}
+
+/** "Also matched" by ID, bounded. Always ends with the pointer to the page. */
+function moreLine(ids) {
+  const tail = `\u2026(more rules in ${DESIGN_RULES_DOC})`;
+  if (!ids.length) return `- ${tail}`;
+  let list = "";
+  let n = 0;
+  for (; n < ids.length; n++) {
+    const next = `${list}${n ? ", " : ""}${ids[n]}`;
+    if (`- Also matched: ${next}, +${ids.length} more ${tail}`.length > MORE_LINE_CHARS) break;
+    list = next;
+  }
+  return `- Also matched: ${list}${n < ids.length ? `${n ? ", " : ""}+${ids.length - n} more` : ""} ${tail}`;
+}
+
+/** The brief block and the rules that really stand in it. Plain text, never longer than MAX_BLOCK_CHARS. */
+function renderBlock(match, { taskType, mechanisms, cards }) {
+  const rules = match?.rules || [];
+  const cardText = cards.length ? [SIBLING_LINE, ...cards.flatMap(cardLines)] : [];
+  const tail = ["Before finishing: run `node scripts/run_guards.mjs` (must exit 0).", ...(taskType === "fix" ? [FIX_GATE_LINE] : [])];
+  if (!rules.length) {
     const names = mechanisms.length ? mechanisms.join(", ") : "Windows & GPU, Menus & Overlays, Background Commands, Audio, Startup & Updates, Settings, Workers, Data & Isolation";
-    lines.push(`## Design rules (${DESIGN_RULES_DOC})`);
-    lines.push(`No mechanism rule matched your files. Before touching ${names} code, read that '## Mechanism:' section first.`);
+    return { block: [`## Design rules (${DESIGN_RULES_DOC})`, `No mechanism rule matched your files. Before touching ${names} code, read that '## Mechanism:' section first.`, ...cardText, ...tail].join("\n").slice(0, MAX_BLOCK_CHARS), ruleIds: [] };
   }
-  lines.push("Before finishing: run `node scripts/run_guards.mjs` (must exit 0).");
-  if (taskType === "fix") lines.push(FIX_GATE_LINE);
-  let out = lines.join("\n");
-  if (out.length > MAX_BLOCK_CHARS) {
-    const tail = lines.slice(-(taskType === "fix" ? 2 : 1)).join("\n");
-    const head = out.slice(0, MAX_BLOCK_CHARS - tail.length - 40);
-    out = `${head.slice(0, head.lastIndexOf("\n"))}\n- …(more rules in ${DESIGN_RULES_DOC})\n${tail}`;
+  const head = [`## Design rules for this task (auto-selected from ${DESIGN_RULES_DOC} \u2014 follow them before editing)`];
+  const ranked = match.ranked || rules;
+  const whole = [...head, ...cardText, ...rules.flatMap(fullLines), ...tail].join("\n");
+  if (whole.length <= MAX_BLOCK_CHARS && ranked.length <= rules.length) return { block: whole, ruleIds: rules.map((r) => r.id) };
+
+  // Too much: every chosen rule gets a short line, the closest rules first; then full texts come back while there is room.
+  const chosen = ranked.filter((r) => rules.includes(r));
+  let shown;
+  const build = () => [...head, SHORT_NOTE, ...cardText, ...rules.filter((r) => shown.has(r)).flatMap((r) => shown.get(r)), moreLine(ranked.filter((r) => !shown.has(r)).map((r) => r.id)), ...tail].join("\n");
+  for (const width of SHORT_WIDTHS) {
+    shown = new Map();
+    for (const r of chosen) { shown.set(r, [shortLine(r, width)]); if (build().length > MAX_BLOCK_CHARS) shown.delete(r); }
+    if (shown.size === chosen.length) break;
   }
-  return out;
+  for (const r of chosen) {
+    if (!shown.has(r)) continue;
+    const short = shown.get(r);
+    shown.set(r, fullLines(r));
+    if (build().length > MAX_BLOCK_CHARS) shown.set(r, short);
+  }
+  return { block: build(), ruleIds: rules.filter((r) => shown.has(r)).map((r) => r.id) };
+}
+
+/** Compact brief block for the matched rules (or the short fallback pointer). */
+export function formatDesignRulesBlock(match, { taskType = "code", mechanisms = [], cards = [] } = {}) {
+  return renderBlock(match, { taskType, mechanisms, cards }).block;
 }
 
 const docCache = new Map(); // abs doc path -> { mtimeMs, size, parsed }
 
-/** Parsed doc for a project folder (cached by mtime + size), or null when the project has no design rules doc. */
-export function loadDesignRules(projectPath, { fsImpl = fs } = {}) {
+/** A page of the project, parsed and cached by mtime + size, or null when the project does not have it. */
+function loadDoc(projectPath, rel, parse, fsImpl) {
   if (!projectPath) return null;
-  const file = path.join(String(projectPath), DESIGN_RULES_DOC);
+  const file = path.join(String(projectPath), rel);
   let st;
   try { st = fsImpl.statSync(file); } catch { return null; }
   const hit = docCache.get(file);
   if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.parsed;
   let parsed;
-  try { parsed = parseDesignRules(fsImpl.readFileSync(file, "utf8")); } catch { return null; }
+  try { parsed = parse(fsImpl.readFileSync(file, "utf8")); } catch { return null; }
   docCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, parsed });
   return parsed;
 }
 
+export const loadDesignRules = (projectPath, { fsImpl = fs } = {}) => loadDoc(projectPath, DESIGN_RULES_DOC, parseDesignRules, fsImpl);
+export const loadBuilderCards = (projectPath, { fsImpl = fs } = {}) => loadDoc(projectPath, BUILDER_CARDS_DOC, parseBuilderCards, fsImpl);
+
 /**
  * The design-rules block for one bee. Only code-editing bees (RULE_TASK_TYPES, not read-only / scout) get one; a
- * project without docs/DESIGN_RULES.md gets nothing. Returns { block, ruleIds, mode } (block "" = add nothing).
+ * project without docs/DESIGN_RULES.md gets nothing. Returns { block, ruleIds, matchedIds, cardIds, mode } (block "" = add nothing).
+ * ruleIds: the rules whose full or short line really stands in the block. matchedIds: every rule that applies.
+ * parsed / cards replace the pages of the project; with parsed alone there are no cards.
  */
-export function resolveDesignRulesForTask({ projectPath = null, item = {}, parsed = undefined, fsImpl = fs } = {}) {
-  const none = { block: "", ruleIds: [], mode: "none" };
+export function resolveDesignRulesForTask({ projectPath = null, item = {}, parsed = undefined, cards = undefined, fsImpl = fs } = {}) {
+  const none = { block: "", ruleIds: [], matchedIds: [], cardIds: [], mode: "none" };
   if (!item || item.readOnly === true || item.role === "scout") return none;
   const taskType = String(item.taskType || "code");
   if (!RULE_TASK_TYPES.includes(taskType)) return none;
   const doc = parsed === undefined ? loadDesignRules(projectPath, { fsImpl }) : parsed;
   if (!doc || !doc.rules?.length) return none;
+  const page = cards === undefined && parsed === undefined ? loadBuilderCards(projectPath, { fsImpl }) : cards;
   const text = [item.name, item.task, item.contract].filter((x) => typeof x === "string").join("\n");
-  const owns = Array.isArray(item.owns) ? item.owns.map(String) : [];
-  const match = matchRules(doc, { paths: [...owns, ...extractPaths(text)], text });
-  return { block: formatDesignRulesBlock(match, { taskType, mechanisms: doc.mechanisms.map((m) => m.name) }), ruleIds: match.rules.map((r) => r.id), mode: match.mode };
+  // "server/**" claims the folder "server"; a pattern alone would miss the rules of one exact file in it
+  const owns = Array.isArray(item.owns) ? item.owns.map((o) => String(o).trim().replace(/[\\/]\*{1,2}$/, "")).filter(Boolean) : [];
+  const named = extractPaths(text);
+  const match = matchRules(doc, { paths: [...owns, ...named], text });
+  const picked = pickCards(page, owns, named);
+  const out = renderBlock(match, { taskType, mechanisms: doc.mechanisms.map((m) => m.name), cards: picked });
+  return { block: out.block, ruleIds: out.ruleIds, matchedIds: match.matchedIds, cardIds: picked.map((c) => c.name), mode: match.mode };
 }
 
 // ------------------------------------------------------------------------------------------------ completion gate

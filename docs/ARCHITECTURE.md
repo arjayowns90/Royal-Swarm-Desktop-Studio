@@ -65,6 +65,7 @@ The server never needs the shell: `npm start` runs it alone, and the tests start
 | Entry | `index.mjs`, `v2_routes.mjs` | HTTP server, event stream and wiring of all services; every `/api/v2/…` route |
 | Chat turn | `orchestrator.mjs`, `wave_planner.mjs`, `chat_protocol.mjs` | One turn from start to end: Queen Bee, worker bees, review |
 | Long chats | `context_meter.mjs`, `fresh_start.mjs` | How full a chat is, compaction, and the Fresh Start note (CTX-05) |
+| Project memory | `project_memory.mjs`, `smart_compact.mjs`, `web/project_memory.js` | Facts of a project that every new session gets, and the run that saves them before a compaction (CTX-13) |
 | App changes from chat | `app_actions.mjs` | The list of settings Queen Bee can look up or suggest, and the cards that wait for your click (ACT-01 to ACT-05) |
 | Choosing a model | `router.mjs`, `specialties.mjs`, `telemetry.mjs`, `cli_models.mjs` | Model Controls order, quota, SAVE locks, live model lists (WRK-13, MOD-01) |
 | Running AI tools | `runners.mjs`, `subprocess.mjs`, `run_watch.mjs`, `cli_lock.mjs`, `tool_denied.mjs` | Hidden processes, output parsing, watchdogs, refused tool calls (BG-02, WRK-24, WRK-30) |
@@ -82,7 +83,7 @@ The server never needs the shell: `npm start` runs it alone, and the tests start
 | Paid generations | `media_spend.mjs`, `mcp_oauth.mjs`, `mcp_http_client.mjs`, `provider_higgsfield.mjs`, `paid_mcp.mjs` | Higgsfield sign-in, one click per paid run, no paid tools for bees (MED-01, MED-03 to MED-05) |
 | New and older projects | `project_wizard.mjs`, `methods_upgrade.mjs` | Guided Project Creator; adding a contract to an existing project |
 | Storage | `state_store.mjs`, `db_store.mjs`, `backup_sync.mjs`, `storage_hygiene.mjs` | App state, SQLite, encrypted backups, clean-up |
-| Chats from other tools | `chat_import.mjs`, `live_sync.mjs` | Reading their logs, never writing to them (V2M-07) |
+| Chats from other tools | `chat_import.mjs`, `live_sync.mjs`, `agy_metadata.mjs`, `agy_import_cleanup.mjs` | Reading their logs, never writing to them (V2M-07); which Antigravity logs are chats (V2M-09) |
 | Skills and plugins | `extensions.mjs`, `cli_plugins.mjs`, `plugins.mjs` | Skills, rules and MCP servers; plugins of the CLIs; our own sandboxed plugins |
 | Agent browsing | `agent_browser.mjs`, `browser_approvals.mjs`, `browser_store.mjs` | What a bee may do in the Browser, and the saved browser data |
 | Voice | `voice.mjs`, `sherpa_host.mjs`, `edge_tts.mjs`, `voice_models.mjs` | Speech engines, their models and short-lived voice keys |

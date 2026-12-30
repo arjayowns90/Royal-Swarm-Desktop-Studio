@@ -4,8 +4,11 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { MUTATION_CASE_FLOOR, readCargo, readTestAll, RECEIPT_NAME, receiptProblems, runReleaseCheck, testReceiptPreflight } from "../scripts/release_check.mjs";
+import { guardsForStem, loadGuards, runAllGuards } from "../scripts/run_guards.mjs";
 import { findEmoji, PLAIN_TEXT_DOCS, plainTextProblems } from "../scripts/plain_text_check.mjs";
 import { planReleaseCleanup, verifyReleasesClean, CANONICAL_ASSETS, isPrereleaseTag, releaseFlagsForTag, readmeGalleryPreflight, plainTextPreflight, clientMetadataPreflight } from "../scripts/publish_release.mjs";
 
@@ -218,5 +221,85 @@ describe("publish_release cleanup & verification guards", () => {
       assert.match(preflight({}, { "README.md": raw }).errors.join(), /^README\.md:.*UTF-8/, `${name} in the preflight`);
     }
     assert.deepEqual(plainTextProblems("README.md", Buffer.from(`\uFEFF${TYPOGRAPHY}`)), [], "UTF-8 with a byte order mark is fine");
+  });
+});
+
+// WRK-43: nothing is published without a full test pass on exactly the files of HEAD.
+describe("release test receipt", () => {
+  const TREE = "a".repeat(40);
+  const inTemp = async (fn) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rsds-receipt-")); try { return await fn(dir); } finally { fs.rmSync(dir, { recursive: true, force: true }); } };
+  /** A git that knows one repository. `trees` / `dirt`: the answers one after another, the last one stays. */
+  const fakeGit = (gitDir, { trees = [TREE], dirt = [""] } = {}) => (args) => {
+    const next = (list) => (list.length > 1 ? list.shift() : list[0]);
+    if (args[0] === "status") return next(dirt);
+    return args.includes("--absolute-git-dir") ? gitDir : next(trees);
+  };
+  const TESTS_OUT = `\u2139 mutation cases: ${MUTATION_CASE_FLOOR}\n\ntest:all: fast passed, integration passed, browser passed\n`;
+  const CARGO_OUT = "test result: ok. 40 passed; 0 failed; 0 ignored\ntest result: ok. 2 passed; 0 failed\n";
+  const runs = ({ tests = {}, cargo = {} } = {}) => {
+    const seen = [];
+    return { seen, run: async (job) => { seen.push([job.command, ...job.args].join(" ")); return job.command === "cargo" ? { status: 0, output: CARGO_OUT, ms: 1, ...cargo } : { status: 0, output: TESTS_OUT, ms: 1, ...tests }; } };
+  };
+  const check = (dir, { git = fakeGit(dir), ...over } = {}) => { const r = runs(over); return runReleaseCheck({ git, run: r.run, log: () => {}, now: () => 1_800_000_000_000 }).then((out) => ({ ...out, seen: r.seen })); };
+
+  test("a full pass writes a receipt that publishing accepts, for these files only", () => inTemp(async (dir) => {
+    const r = await check(dir);
+    assert.deepEqual([r.ok, r.errors], [true, []]);
+    assert.deepEqual(r.seen, ["node scripts/test_tiers.mjs all", "cargo test --locked"]);
+    assert.equal(r.receipt.cargo.passed, 42);
+    assert.equal(r.receipt.mutationCases, MUTATION_CASE_FLOOR);
+    assert.deepEqual(fs.readdirSync(dir), [RECEIPT_NAME], "no temporary file stays");
+    assert.deepEqual(testReceiptPreflight({ git: fakeGit(dir) }), { ok: true, errors: [] });
+    assert.match(testReceiptPreflight({ git: fakeGit(dir, { trees: ["b".repeat(40)] }) }).errors.join(), /other files than HEAD/);
+    assert.match(testReceiptPreflight({ git: fakeGit(dir, { dirt: [" M web/app.js"] }) }).errors.join(), /not clean/);
+  }));
+
+  test("a missing or damaged receipt, or no git at all, refuses", () => inTemp(async (dir) => {
+    assert.match(testReceiptPreflight({ git: fakeGit(dir) }).errors.join(), /no readable test receipt/);
+    fs.writeFileSync(path.join(dir, RECEIPT_NAME), "{ half");
+    assert.equal(testReceiptPreflight({ git: fakeGit(dir) }).ok, false);
+    assert.equal(testReceiptPreflight({ git: () => { throw new Error("no git"); } }).ok, false);
+  }));
+
+  for (const [what, over, why] of [
+    ["test:all failed", { tests: { status: 1 } }, /test:all failed/],
+    ["cargo test failed", { cargo: { status: 101 } }, /cargo test failed/],
+    ["a tier is missing", { tests: { output: `mutation cases: ${MUTATION_CASE_FLOOR}\ntest:all: fast passed, integration passed\n` } }, /browser tier did not pass/],
+    ["mutation cases are missing", { tests: { output: TESTS_OUT.replace(String(MUTATION_CASE_FLOOR), String(MUTATION_CASE_FLOOR - 1)) } }, /mutation run had/],
+    ["the mutation run was left out", { tests: { output: "test:all: fast passed, integration passed, browser passed\n" } }, /had no cases/],
+    ["no Rust test ran", { cargo: { output: "" } }, /cargo test did not pass/],
+  ]) {
+    test(`no receipt when ${what}, and the old one is gone`, () => inTemp(async (dir) => {
+      assert.equal((await check(dir)).ok, true);
+      const r = await check(dir, over);
+      assert.equal(r.ok, false);
+      assert.match(r.errors.join("; "), why);
+      assert.deepEqual(fs.readdirSync(dir), []);
+    }));
+  }
+
+  test("a dirty tree starts no test, and a tree that changed meanwhile gets no receipt", () => inTemp(async (dir) => {
+    const dirty = await check(dir, { git: fakeGit(dir, { dirt: ["?? new.txt"] }) });
+    assert.deepEqual([dirty.ok, dirty.seen], [false, []]);
+    assert.match((await check(dir, { git: fakeGit(dir, { dirt: ["", " M a"] }) })).errors.join(), /not clean/);
+    assert.match((await check(dir, { git: fakeGit(dir, { trees: [TREE, "c".repeat(40)] }) })).errors.join(), /HEAD changed/);
+    assert.deepEqual(fs.readdirSync(dir), []);
+  }));
+
+  test("the numbers come from the real output formats", () => {
+    assert.deepEqual(readTestAll("\u001b[34m\u2139 mutation cases: 1600\u001b[39m\r\ntest:all: fast passed, integration FAILED (exit 1), browser passed\r\n"), { tiers: { fast: "passed", integration: "failed", browser: "passed" }, mutationCases: 1600 });
+    assert.equal(readCargo("test result: FAILED. 9 passed; 1 failed"), 0);
+    assert.ok(receiptProblems([], { tree: TREE, clean: true }).length);
+  });
+
+  test("the mutation run uses the one guard that owns a rule, and never none", async () => {
+    const guards = await loadGuards();
+    assert.equal(await loadGuards(), guards, "the guard files are read once");
+    assert.deepEqual(guards.problems, []);
+    assert.deepEqual(guardsForStem(guards.loaded, "gates").map((g) => g.stem), ["gates"]);
+    assert.deepEqual(guardsForStem(guards.loaded, "gpu_").length, guards.loaded.length, "a part of a name owns nothing");
+    assert.deepEqual(guardsForStem([{ stem: "a" }, { stem: "a" }, { stem: "b" }], "a").length, 3, "two owners: every guard runs");
+    const one = await runAllGuards({ guards, exact: "doc_sync" });
+    assert.deepEqual([one.ok, one.guards], [true, 1], "doc_sync still sees the full guard list");
   });
 });

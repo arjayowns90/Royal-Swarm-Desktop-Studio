@@ -7,7 +7,9 @@ import os from "node:os";
 import path from "node:path";
 import * as D from "../server/design_rules.mjs";
 import { Orchestrator } from "../server/orchestrator.mjs";
+import { cliPromptMaxBytes } from "../server/context_meter.mjs";
 import { formatAuditBlock } from "../server/wave_planner.mjs";
+import { briefMain } from "../scripts/builder_brief.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const REAL_DOC = fs.readFileSync(path.join(ROOT, "docs", "DESIGN_RULES.md"), "utf8");
@@ -217,7 +219,7 @@ describe("prompt injection (resolveDesignRulesForTask + launchWorker)", () => {
 
   test("launchWorker puts the matched rules into the real bee brief (and none for a scout)", () => {
     const dir = projectWith(MINI_DOC);
-    const fake = { projectExtraFolders: () => [], grantedFolders: () => [], followups: new Map(), handoffNotesBlock: () => "", steerNotes: new Map(), heavyWorkers: new Set(), runProvider: (o) => o, safeUpsertWorker: () => {}, reportsTooBig: Orchestrator.prototype.reportsTooBig };
+    const fake = { projectExtraFolders: () => [], grantedFolders: () => [], followups: new Map(), handoffNotesBlock: () => "", steerNotes: new Map(), heavyWorkers: new Set(), runProvider: (o) => o, safeUpsertWorker: () => {}, reportsTooBig: Orchestrator.prototype.reportsTooBig, windowTooSmall: () => null, promptCap: (hint) => cliPromptMaxBytes(hint) };
     const pick = { provider: { id: "claude", runner: "claude" }, providerId: "claude" };
     const run = (item) => Orchestrator.prototype.launchWorker.call(fake, item, pick, { workerId: "w1", threadId: "t1", project: { name: "P", path: dir }, manual: false, heavy: false });
     const coder = run({ taskType: "fix", task: "Fix the session name in src-tauri/src/audio_branding.rs" });
@@ -229,6 +231,110 @@ describe("prompt injection (resolveDesignRulesForTask + launchWorker)", () => {
     assert.doesNotMatch(scout.prompt, /Design rules/);
     const steered = Orchestrator.prototype.runSteered.call(fake, { taskType: "code", task: "edit web/airspace.js" }, pick, { workerId: "w1", threadId: "t1", project: { name: "P", path: dir }, manual: false, heavy: false, previous: null, step: { kind: "followup", text: "also this" } });
     assert.match(steered.prompt, /- GPU-01 No popup windows/, "a fresh steered relaunch keeps its rules");
+  });
+});
+
+describe("nothing a bee matched disappears without a word", () => {
+  const long = (n) => `First sentence of the rule. ${"More detail follows here. ".repeat(Math.ceil(n / 26))}`;
+  const rule = (id, applies, { guard = `workers:c-${id.toLowerCase()}`, text = long(900), extra = "" } = {}) => `### ${id}: Title of ${id}\n- Applies-To: ${applies}\n- Guard: ${guard}\n- Rule: ${text}${extra}`;
+  const doc = (...rules) => D.parseDesignRules(["## Mechanism: Workers", ...rules].join("\n"));
+  const task = (parsed, owns, over = {}) => D.resolveDesignRulesForTask({ parsed, item: { taskType: "code", task: "x", owns }, ...over });
+  const lineOf = (block, id) => block.split("\n").find((l) => l.startsWith(`- ${id} `)) || "";
+  const CARDS = D.parseBuilderCards(["## Card: ONE", "- Files: server/a.mjs, server/b*.mjs", "- First check.", "- Second check.", "## Card: TWO", "- Files: server/a.mjs", "- Third check.", "## Card: THREE", "- Files: server/a.mjs, server/c.mjs", "- Fourth check."].join("\n"));
+
+  test("the rule of the exact file is there in full, broad rules before it only get a short line", () => {
+    const parsed = doc(...[1, 2, 3, 4, 5].map((n) => rule(`WRK-${n}`, "server/**")), rule("WRK-6", "server/a.mjs", { extra: "\n- Safe-Wrapper: `safe()`" }));
+    const r = task(parsed, ["server/a.mjs"]);
+    assert.ok(r.block.length <= 4000, String(r.block.length));
+    assert.deepEqual(r.ruleIds, ["WRK-1", "WRK-2", "WRK-3", "WRK-4", "WRK-5", "WRK-6"]);
+    assert.ok(lineOf(r.block, "WRK-6").includes(parsed.rules[5].rule), "full text");
+    const short = lineOf(r.block, "WRK-5");
+    assert.ok(short.length <= 240 && short.includes("\u2026") && short.includes("[guard workers:c-wrk-5]"), short);
+    assert.match(r.block, /Before you edit files of such a rule.*read that rule in full in docs\/DESIGN_RULES\.md/);
+    assert.ok(r.block.indexOf("- WRK-1 ") < r.block.indexOf("- WRK-6 "), "document order");
+  });
+
+  test("ruleIds holds only what really stands in the block; the rest is named by its ID", () => {
+    const parsed = doc(...Array.from({ length: 60 }, (_, i) => rule(`WRK-${i + 1}`, "server/a.mjs")), rule("WRK-99", "server/**", { guard: "MANUAL" }));
+    for (const taskType of ["code", "fix"]) {
+      const r = D.resolveDesignRulesForTask({ parsed, cards: CARDS, item: { taskType, task: "x", owns: ["server/a.mjs"] } });
+      assert.ok(r.block.length <= 4000, String(r.block.length));
+      for (const id of r.ruleIds) assert.ok(lineOf(r.block, id), id);
+      assert.ok(r.ruleIds.includes("WRK-99") && lineOf(r.block, "WRK-99").includes("[manual check]"), "a MANUAL rule always has its line");
+      assert.equal(r.matchedIds.length, 61);
+      const more = r.block.split("\n").find((l) => l.includes("(more rules in docs/DESIGN_RULES.md)"));
+      assert.ok(more.length <= 340 && /WRK-\d+, WRK-\d+/.test(more) && /\+\d+ more/.test(more), more);
+      const named = (more.match(/WRK-\d+/g) || []).length + Number(/\+(\d+) more/.exec(more)[1]);
+      assert.equal(named + r.ruleIds.length, 61, "every matched rule is a line, a name or counted");
+    }
+  });
+
+  test("a rule that does not fit in full is skipped, a later one that fits is still restored", () => {
+    const parsed = doc(rule("WRK-1", "server/a.mjs", { text: long(3900) }), rule("WRK-2", "server/a.mjs, server/b.mjs", { text: "Small rule. With a second sentence." }));
+    const r = task(parsed, ["server/a.mjs"]);
+    assert.ok(lineOf(r.block, "WRK-1").length <= 240);
+    assert.ok(lineOf(r.block, "WRK-2").includes("With a second sentence."));
+  });
+
+  test("a shortened rule with exceptions says so", () => {
+    const r = task(doc(rule("WRK-1", "server/a.mjs", { text: long(4200), extra: "\n- Exceptions: `some_case` (allowed)." })), ["server/a.mjs"]);
+    assert.match(lineOf(r.block, "WRK-1"), /\[has exceptions\]/);
+  });
+
+  test("a claim that ends in /** or /* counts as the folder", () => {
+    const parsed = doc(rule("WRK-1", "server/a.mjs", { text: "Short." }));
+    for (const own of ["server/**", "server/*", "server/", "server", "server\\**"]) assert.deepEqual(task(parsed, [own]).ruleIds, ["WRK-1"], own);
+    assert.deepEqual(task(parsed, ["web/**"]).ruleIds, []);
+  });
+
+  test("cards: at most two, the one with most owned files first, only from a card list that was given", () => {
+    const parsed = doc(rule("WRK-1", "server/**", { text: "Short." }));
+    const got = (owns, over = {}) => task(parsed, owns, { cards: CARDS, ...over });
+    assert.deepEqual(got(["server/a.mjs"]).cardIds, ["ONE", "TWO"], "a tie goes by the order of the page");
+    assert.deepEqual(got(["server/a.mjs", "server/c.mjs"]).cardIds, ["THREE", "ONE"]);
+    assert.deepEqual(got(["server/x.mjs"]).cardIds, []);
+    assert.deepEqual(got([], { item: { taskType: "code", task: "look at server/c.mjs" } }).cardIds, ["THREE"], "a file named in the task counts too");
+    assert.match(got(["server/a.mjs"]).block, /Search for every other place that uses the same mechanism\. Report each as fixed or not affected\.\nCard ONE:\n- First check\.\n- Second check\.\nCard TWO:/);
+    for (const cards of [undefined, null]) { const r = task(parsed, ["server/a.mjs"], { cards }); assert.deepEqual(r.cardIds, []); assert.doesNotMatch(r.block, /Card |Search for every/); }
+  });
+
+  test("the cards of a project are read from its own docs folder; an oversized card never breaks the limit", () => {
+    const dir = projectWith(MINI_DOC);
+    const own = () => D.resolveDesignRulesForTask({ projectPath: dir, item: { taskType: "code", owns: ["server/runners.mjs"] } });
+    assert.deepEqual(own().cardIds, []);
+    fs.writeFileSync(path.join(dir, "docs", "BUILDER_CARDS.md"), `## Card: BIG\n- Files: server/runners.mjs\n${Array.from({ length: 9 }, () => `- ${"y".repeat(300)}`).join("\n")}\n`);
+    const r = own();
+    assert.deepEqual(r.cardIds, ["BIG"]);
+    assert.ok(r.block.length < 1500 && r.ruleIds.join() === "WRK-01", String(r.block.length));
+  });
+
+  test("the real page keeps its limits, and the key rules of three stores arrive next to their cards", () => {
+    const repo = path.resolve(import.meta.dirname, "..");
+    assert.deepEqual(D.builderCardProblems(D.loadBuilderCards(repo)), []);
+    const real = (own) => D.resolveDesignRulesForTask({ projectPath: repo, item: { taskType: "fix", task: "x", owns: [own] } });
+    for (const [file, cards, rules] of [["checkpoints", ["FILES"], ["HST-35"]], ["scheduler", ["STORE", "RUNS"], ["WRK-42", "DAT-21"]], ["browser_store", ["STORE"], ["DAT-07", "DAT-21"]], ["orchestrator", ["RUNS"], []], ["studio", ["RUNS"], []], ["index", [], []], ["workflows", ["STORE", "RUNS"], ["DAT-21"]]]) {
+      const r = real(`server/${file}.mjs`);
+      assert.deepEqual(r.cardIds, cards, file);
+      assert.ok(r.block.length <= 4000, `${file}: ${r.block.length}`);
+      for (const id of rules) assert.ok(lineOf(r.block, id) && r.ruleIds.includes(id), `${file} needs ${id}`);
+    }
+    assert.ok(real("server/**").cardIds.length === 2 && real("server").block.length <= 4000);
+  });
+});
+
+describe("builder_brief.mjs prints the same brief for a session outside the app", () => {
+  const repo = path.resolve(import.meta.dirname, "..");
+  const brief = (args) => { let text = ""; const code = briefMain(args, { write: (t) => { text += t; } }); return { code, text }; };
+  test("same block as the bee gets, for code and fix", () => {
+    for (const type of ["code", "fix"]) {
+      const { code, text } = brief(["--files", "server/scheduler.mjs,server/plugins.mjs", "--task", "tidy", "--type", type]);
+      assert.equal(code, 0);
+      assert.equal(text, `${D.resolveDesignRulesForTask({ projectPath: repo, item: { taskType: type, task: "tidy", owns: ["server/scheduler.mjs", "server/plugins.mjs"] } }).block}\n`);
+    }
+    assert.equal(brief(["--files", "server/a.mjs", "server/b.mjs"]).code, 0, "several files may also be written with spaces");
+  });
+  test("wrong use explains itself and prints no brief", () => {
+    for (const args of [[], ["--files"], ["--files", "a", "--type", "scout"], ["--what"], ["--files", "a", "--task"]]) { const r = brief(args); assert.equal(r.code, 2, args.join(" ")); assert.match(r.text, /usage: node scripts\/builder_brief\.mjs/); }
   });
 });
 

@@ -8,6 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { RENAME_RETRY_CODES, renameWithRetry, sleepSync, writeFileAtomic, writeJsonAtomic } from "./atomic_file.mjs";
 import { PROTOCOLS, PRIOS, TASK_MODEL_SLOTS, DEFAULT_TASK_MODELS } from "./router.mjs";
 import { defaultCouncil, isCustomCouncil, normalizeCouncil } from "./council_presets.mjs"; // v2.13.0
 import { DEFAULT_ORDER, PROVIDER_CATALOG, EXTRA_CLI_IDS, DIRECT_PROVIDER_RE, SIGNIN_CLIS, MODEL_EFFORTS } from "./discovery.mjs";
@@ -36,6 +37,7 @@ import { normalizePlanLabels } from "./plan_detect.mjs";
 import { normalizeQuickLaunch, patchQuickLaunch, upsertItem, removeItem } from "./quick_launch.mjs"; // v1.2.34
 import { normalizeLinkClick, LINK_CLICK_DEFAULTS } from "../web/link_click.js"; // v2.3 per-file-type chat link clicks
 import { normalizeBgMode, normalizeSlideshow, normalizeZoneBackgrounds, normalizeScopedBackgrounds, migrateBackgrounds, migrateZoneBackgrounds, copyPanelImage, bgZoneId, bgImageKey, clearPanelImage, DEFAULT_SLIDESHOW } from "./backgrounds.mjs";
+import { createProjectMemory } from "./project_memory.mjs"; // v1.2.0 (CTX-13)
 import { createStudioStore, PAUSED_ON_RESTART } from "./studio_store.mjs"; // v2.6.0 Studio rows (SQLite only)
 import { normalizeDeptPath } from "./studio_ownership.mjs"; // v2.6.0
 import { endOfPlanSection, insertPlanRows, planTextOf, readPlanText, setPlanBox } from "./plan_text.mjs"; // v1.1.10
@@ -1137,57 +1139,8 @@ export function legacyBeeName(w) {
 }
 
 // ==== Safe writes — a power cut or a virus scanner never leaves half a file ====
-/** Transient Windows sharing violations (antivirus / indexer / another reader holding the target open). */
-export const RENAME_RETRY_CODES = Object.freeze(["EPERM", "EBUSY", "EACCES"]);
-const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
-function sleepSync(ms) { Atomics.wait(sleepBuf, 0, 0, ms); }
-
-/**
- * fs.renameSync with a Windows-safe retry loop: up to `retries` extra attempts, `delayMs` apart, on EPERM / EBUSY /
- * EACCES. Any other error (or the last transient one) is thrown. Returns the number of attempts made.
- */
-export function renameWithRetry(src, dst, { retries = 15, delayMs = 40, renameImpl = fs.renameSync, sleepImpl = sleepSync } = {}) {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      renameImpl(src, dst);
-      return attempt;
-    } catch (e) {
-      if (!RENAME_RETRY_CODES.includes(e?.code) || attempt > retries) throw e;
-      sleepImpl(delayMs);
-    }
-  }
-}
-
-/**
- * Atomic write: temp file in the same folder, then rename (with retry) over the target. `mode`: the access rights of a new file (0o600 for keys).
- * v1.1.11: whatever fails (opening, a full disk, the rename), the temp file goes away again and the first error is thrown.
- */
-export function writeFileAtomic(p, data, { mode, ...renameOpts } = {}) {
-  const buf = ArrayBuffer.isView(data) ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : Buffer.from(data, "utf8"); // anything but a text or bytes throws here
-  fs.mkdirSync(path.dirname(p), { recursive: true });
-  const tmp = `${p}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
-  let fd = null;
-  try {
-    // Write + fsync the temp file BEFORE the rename, so a power cut can never leave a renamed-but-empty state file.
-    fd = fs.openSync(tmp, "w", mode);
-    // v1.1.11: one call may write only a part (a disk that is nearly full), so it goes on until every byte is there.
-    for (let offset = 0; offset < buf.length;) {
-      const n = fs.writeSync(fd, buf, offset, buf.length - offset);
-      if (!(n > 0)) throw Object.assign(new Error("the file could not be written completely"), { code: "EIO" });
-      offset += n;
-    }
-    fs.fsyncSync(fd);
-    const open = fd; fd = null; // a close that fails is not tried twice
-    fs.closeSync(open);
-    renameWithRetry(tmp, p, renameOpts);
-  } catch (e) {
-    if (fd !== null) { try { fs.closeSync(fd); } catch { /* the first error counts */ } }
-    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
-    throw e;
-  }
-}
-
-export function writeJsonAtomic(p, obj, renameOpts) { writeFileAtomic(p, JSON.stringify(obj, null, 2), renameOpts); }
+// They live in atomic_file.mjs, so a module this file imports can use them too.
+export { RENAME_RETRY_CODES, renameWithRetry, writeFileAtomic, writeJsonAtomic };
 
 /** v2.5.1: the few window settings the Rust shell needs before the server is up (state.json is frozen in SQLite mode). */
 export const SHELL_SETTINGS_FILE = "shell-settings.json";
@@ -1303,6 +1256,10 @@ export function normalizeUsage(u) {
   if (ctx) out.contextTokens = ctx;
   else if (u.cumulative === true)
     out.cumulative = true; // v2.1.7: multi-step cumulative sum (never a single-call window)
+  // v1.2.0 (CTX-11): what the CLI itself reported about the model's window
+  for (const k of ["contextWindow", "maxOutputTokens", "thinkingTokens"]) if (tokenCount(u[k])) out[k] = tokenCount(u[k]);
+  if (out.contextWindow && u.windowIsUsable === true) out.windowIsUsable = true;
+  if (typeof u.usageSource === "string" && /^[a-z_]{1,24}$/.test(u.usageSource)) out.usageSource = u.usageSource;
   return out.inputTokens || out.outputTokens || out.cacheReadTokens || out.cacheWriteTokens || out.costUsd ? out : null;
 }
 
@@ -1427,14 +1384,39 @@ export function searchMessages(state, q, { limit = SEARCH_MAX_RESULTS, perThread
 // hardware anti-lockup guards (minFreeRamGb / maxGpuPct / maxVramPct / singleHeavyTask) enforced before every start.
 export const PERMISSION_MODES = ["turbo", "review", "readonly"];
 
-/** v1.2.2 settings.context ({ autoCompactAt: "auto" | 1M | 500K | 400K | 300K }; a legacy 200K loads as 300K). Throws on bad values. */
+/**
+ * settings.context: { autoCompactAt: "auto" | 1M | 500K | 400K | 300K (the old setting for all models; a legacy 200K loads as 300K),
+ * byModel?: { "<runner>:<model>": whole number of tokens } (v1.2.0, CTX-12) }. In a patch, null removes a model's number. Throws on bad values.
+ */
 export const DEFAULT_CONTEXT_SETTINGS = Object.freeze({ autoCompactAt: "auto" });
 export function normalizeContextSettings(patch = {}, base = DEFAULT_CONTEXT_SETTINGS) {
   if (!patch || typeof patch !== "object" || Array.isArray(patch))
     throw new Error("context settings must be an object");
   const out = { ...DEFAULT_CONTEXT_SETTINGS, ...(base || {}) };
-  for (const k of Object.keys(patch)) if (k !== "autoCompactAt") throw new Error(`unknown context setting '${k}'`);
+  for (const k of Object.keys(patch)) if (k !== "autoCompactAt" && k !== "byModel") throw new Error(`unknown context setting '${k}'`);
   if ("autoCompactAt" in patch) out.autoCompactAt = normalizeAutoCompact(patch.autoCompactAt);
+  if ("byModel" in patch) {
+    if (!patch.byModel || typeof patch.byModel !== "object" || Array.isArray(patch.byModel)) throw new Error("byModel must be an object");
+    const byModel = { ...(out.byModel || {}) };
+    for (const [k, v] of Object.entries(patch.byModel)) {
+      if (!CONTEXT_MODEL_KEY_RE.test(k)) throw new Error("a context size needs a '<runner>:<model>' name");
+      if (v === null) { delete byModel[k]; continue; }
+      if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 1024 || v > 100_000_000) throw new Error("a context size must be a whole number of tokens");
+      byModel[k] = v;
+    }
+    if (Object.keys(byModel).length > 200) throw new Error("too many saved context sizes");
+    if (Object.keys(byModel).length) out.byModel = byModel; else delete out.byModel;
+  }
+  return out;
+}
+const CONTEXT_MODEL_KEY_RE = /^[a-z0-9_-]{1,40}:[^\s:\u0000-\u001f\u007f][^\u0000-\u001f\u007f]{0,199}$/i;
+/** Saved context settings at load time: a damaged part is dropped alone, the rest stays. */
+export function loadContextSettings(raw) {
+  let out = { ...DEFAULT_CONTEXT_SETTINGS };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  const add = (patch) => { try { out = normalizeContextSettings(patch, out); } catch { /* this one is not usable */ } };
+  if ("autoCompactAt" in raw) add({ autoCompactAt: raw.autoCompactAt });
+  if (raw.byModel && typeof raw.byModel === "object") for (const [k, v] of Object.entries(raw.byModel)) add({ byModel: { [k]: v } });
   return out;
 }
 export const DEFAULT_SAFETY = Object.freeze({
@@ -2335,11 +2317,7 @@ export class StateStore {
     } catch { /* keep the zones as loaded; retried on the next start */ }
     this.state.settings.layout = migrateLayout(this.state.settings.layout);
     this.state.settings.extensions = normalizeExtensions(this.state.settings.extensions);
-    try {
-      this.state.settings.context = normalizeContextSettings(this.state.settings.context || {});
-    } catch {
-      this.state.settings.context = { ...DEFAULT_CONTEXT_SETTINGS };
-    }
+    this.state.settings.context = loadContextSettings(this.state.settings.context);
     // v1.2.31: an existing saved list is offered newer default rows (e.g. Alt+Shift+G Fix grammar) once
     if (Array.isArray(saved?.settings?.keybinds)) {
       const kb = addLaterDefaults(migrateKeybinds(saved.settings.keybinds), saved.settings.keybindDefaultsSeen);
@@ -2726,6 +2704,10 @@ export class StateStore {
    * `beforeCommit(db)` (SQLite only) runs inside the same transaction, so its changes commit or roll back with the state.
    */
   save({ beforeCommit = null } = {}) {
+    if (this.joinedSaves) { // deleteThreads(): written once, at its end
+      if (beforeCommit) this.joinedSaves.beforeCommit.push(beforeCommit);
+      return;
+    }
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
@@ -2903,6 +2885,16 @@ export class StateStore {
       this.studioRows = createStudioStore(this.db, { dataDir: this.dataDir });
     }
     return this.studioRows;
+  }
+
+  /** v1.2.0 (CTX-13): the project notepad of this database (null in JSON mode: there is none). */
+  get projectMemory() {
+    if (this.storage !== "sqlite" || !this.db) return null;
+    if (this.memoryDb !== this.db) {
+      this.memoryDb = this.db;
+      this.memoryRows = createProjectMemory(this.db);
+    }
+    return this.memoryRows;
   }
 
   /** v2.9.0: the production contract tables of this database (null in JSON mode: no contract, every project is a legacy one). */
@@ -3743,9 +3735,12 @@ export class StateStore {
       if (bg) this.state.settings.threadBackgrounds = bgs;
       throw e;
     }
-    try { removeHandoff(this.dataDir, t); } catch { /* best-effort: never blocks the delete */ }
-    if (bg) { try { clearPanelImage(this.dataDir, bgImageKey("thread", id)); } catch { /* best-effort */ } }
-    this.emit("thread", { id, deleted: true });
+    const gone = () => { // only once the delete is saved: a file cannot be put back
+      try { removeHandoff(this.dataDir, t); } catch { /* best-effort: never blocks the delete */ }
+      if (bg) { try { clearPanelImage(this.dataDir, bgImageKey("thread", id)); } catch { /* best-effort */ } }
+      this.emit("thread", { id, deleted: true });
+    };
+    if (this.joinedSaves) this.joinedSaves.afterCommit.push(gone); else gone();
     return { ok: true, id };
   }
 
@@ -3830,6 +3825,31 @@ export class StateStore {
 
   // ==== Extensions and imported CLI chats ====
 
+  /**
+   * V2M-09: deleteThread() for several chats with ONE save, because every save writes the whole state. All in one
+   * transaction: when it fails, every chat is back and the error is thrown. Files and events follow the save.
+   * Runs without a pause, so keep groups small.
+   */
+  deleteThreads(ids) {
+    const { threads, quotaPaused } = this.state;
+    const messages = { ...this.state.messages };
+    const paused = quotaPaused ? { ...quotaPaused } : quotaPaused;
+    const bgs = this.state.settings.threadBackgrounds;
+    const work = { beforeCommit: [], afterCommit: [] };
+    this.joinedSaves = work;
+    try {
+      for (const id of ids) this.deleteThread(id);
+      this.joinedSaves = null;
+      this.save({ beforeCommit: (db) => { for (const f of work.beforeCommit) f(db); } });
+    } catch (e) {
+      this.joinedSaves = null;
+      Object.assign(this.state, { threads, messages, quotaPaused: paused });
+      this.state.settings.threadBackgrounds = bgs;
+      throw e;
+    }
+    for (const f of work.afterCommit) f();
+    return ids.length;
+  }
   getExtensions() { return normalizeExtensions(this.state.settings.extensions); }
 
   setExtensions(ext) {
@@ -4029,6 +4049,24 @@ export class StateStore {
     if (save) this.save();
     this.emit("thread", t);
     return { changed: true, added };
+  }
+
+  /**
+   * V2M-09: remember Antigravity's own archive flag of an imported chat and follow it when it flips. The first sighting only
+   * stores the value. A chat the user moved, continued, pinned, renamed or put in a project keeps its place. In memory
+   * only: the caller saves. Returns true when something changed.
+   */
+  applySourceArchived(threadId, archived) {
+    const t = this.getThread(threadId);
+    if (!t?.importedKey || typeof archived !== "boolean" || t.sourceArchived === archived) return false;
+    const follows = typeof t.sourceArchived === "boolean" && Boolean(t.archived) === t.sourceArchived
+      && !t.pinned && !t.titleCustomized && !t.projectId && this.isUntouchedImport(t);
+    t.sourceArchived = archived;
+    if (follows) {
+      t.archived = archived;
+      this.emit("thread", t);
+    }
+    return true;
   }
 
   addMessage(threadId, { role, text, meta = {}, usage = null }) {

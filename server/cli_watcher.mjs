@@ -12,6 +12,7 @@
 // manual-update instruction, because npm would add a second copy instead of updating the installed one.
 import fs from "node:fs";
 import path from "node:path";
+import { writeJsonAtomic } from "./atomic_file.mjs";
 import { execHiddenAsync } from "./subprocess.mjs";
 import { cacheFile, readableCacheFile } from "./data_layout.mjs"; // v2.12.1 (DAT-12)
 import { createCliLock } from "./cli_lock.mjs";
@@ -251,18 +252,6 @@ function assertCliId(cliId) {
   if (typeof cliId !== "string" || !Object.hasOwn(WATCHED_CLIS, cliId)) throw new Error(`unknown watched CLI: ${String(cliId).slice(0, 40)}`);
 }
 
-function writeAtomic(file, obj) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now().toString(36)}.tmp`;
-  try {
-    fs.writeFileSync(tmp, JSON.stringify(obj, null, 2));
-    fs.renameSync(tmp, file);
-  } catch (e) {
-    try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ }
-    throw e;
-  }
-}
-
 const defaultExec = (file, args, opts) => execHiddenAsync(file, args, opts);
 
 /**
@@ -329,7 +318,7 @@ export function createCliWatcher({ dataDir, execImpl = defaultExec, fetchImpl = 
     if (!stateFile) return;
     const clis = {};
     for (const id of WATCHED_CLI_IDS) clis[id] = entries[id];
-    writeAtomic(stateFile, { version: 1, ...(userChoice === null ? {} : { autoUpdateEnabled: userChoice }), ...(lastAutoCheckAt === null ? {} : { lastAutoCheckAt }), clis });
+    writeJsonAtomic(stateFile, { version: 1, ...(userChoice === null ? {} : { autoUpdateEnabled: userChoice }), ...(lastAutoCheckAt === null ? {} : { lastAutoCheckAt }), clis });
   }
 
   async function run(exePath, args, cliId = null) {

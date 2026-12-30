@@ -517,11 +517,11 @@ export function verifyCli(entry, { timeoutMs = 6000, execImpl = execHidden } = {
   });
 }
 
-async function fetchJson(url, { timeoutMs = 800, fetchImpl = globalThis.fetch } = {}) {
+async function fetchJson(url, { timeoutMs = 800, fetchImpl = globalThis.fetch, body = null } = {}) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetchImpl(url, { signal: ctrl.signal });
+    const res = await fetchImpl(url, { signal: ctrl.signal, ...(body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {}) });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
   } finally {
@@ -539,10 +539,34 @@ function localModelCtxOf(m) {
   return null;
 }
 
+const ollamaMaxCache = new Map(); // base|name|digest -> the model's own maximum
+/** v1.2.0 (CTX-11): the size every loaded Ollama model runs with (/api/ps) and the most each model can take (/api/show, asked once per model). */
+async function readOllamaWindows(out, base, models, { timeoutMs, fetchImpl }) {
+  try {
+    for (const m of (await fetchJson(`${base}/api/ps`, { timeoutMs, fetchImpl }))?.models || []) {
+      const n = Number(m?.context_length); const name = m?.name || m?.model;
+      if (out.models.includes(name) && Number.isSafeInteger(n) && n >= 256) out.modelContextLengths[name] = n;
+    }
+  } catch { /* an older Ollama: the loaded size stays unknown */ }
+  await Promise.all(models.slice(0, 40).map(async (m) => {
+    const name = m?.name || m?.model;
+    if (!name) return;
+    const key = `${base}|${name}|${m.digest || ""}`;
+    if (!ollamaMaxCache.has(key)) {
+      try {
+        const info = (await fetchJson(`${base}/api/show`, { timeoutMs, fetchImpl, body: { model: name } }))?.model_info || {};
+        const n = Number(Object.entries(info).find(([k]) => k.endsWith(".context_length"))?.[1]);
+        if (Number.isSafeInteger(n) && n >= 256) ollamaMaxCache.set(key, n);
+      } catch { /* asked again on the next look */ }
+    }
+    if (ollamaMaxCache.has(key)) out.modelMaxContextLengths[name] = ollamaMaxCache.get(key);
+  }));
+}
+
 /** Probe one local model endpoint. Never throws, never waits longer than timeoutMs. */
 export async function probeLocalEndpoint(ep, { timeoutMs = 800, fetchImpl, hmdPort = brandEnv(process.env, "PORT") } = {}) {
   const base = String(ep.baseUrl || "").replace(/\/+$/, "");
-  const out = { id: ep.id, kind: ep.kind, baseUrl: base, reachable: false, models: [], modelSizes: {}, modelContextLengths: {}, tier: "local", costPerMTok: 0 };
+  const out = { id: ep.id, kind: ep.kind, baseUrl: base, reachable: false, models: [], modelSizes: {}, modelContextLengths: {}, modelMaxContextLengths: {}, tier: "local", costPerMTok: 0 };
   if (!isLocalUrl(base, { hmdPort })) return { ...out, error: "only loopback/local URLs are allowed" };
   try {
     if (ep.kind === "ollama") {
@@ -555,6 +579,7 @@ export async function probeLocalEndpoint(ep, { timeoutMs = 800, fetchImpl, hmdPo
         const ctx = localModelCtxOf(m) ?? localModelCtxOf(m?.details);
         if (ctx) out.modelContextLengths[name] = ctx;
       }
+      await readOllamaWindows(out, base, j?.models || [], { timeoutMs, fetchImpl });
     } else {
       const j = await fetchJson(`${base}/v1/models`, { timeoutMs, fetchImpl });
       for (const m of j?.data || []) {
@@ -789,7 +814,7 @@ export function buildProviders({ clis = {}, local = {}, localModel = "", env = p
       const pick = choose(l);
       const ctxMap = l?.modelContextLengths && typeof l.modelContextLengths === "object" ? l.modelContextLengths : {};
       const ctxLen = (pick.model && ctxMap[pick.model]) || (Number(l?.contextLength) > 0 ? Math.round(Number(l.contextLength)) : null);
-      providers[id] = { id, ...cat, available, configured: true, needsApiKey: false, signedIn: true, needsSignIn: false, baseUrl: l?.baseUrl || null, localKind: l?.kind || cat.local, models: l?.models || [], model: pick.model, modelSource: pick.source, modelMissing: pick.missing || null, ...(ctxLen ? { contextLength: ctxLen } : {}), ...(Object.keys(ctxMap).length ? { modelContextLengths: ctxMap } : {}), discovery: available ? "reachable" : (l?.error || "offline") };
+      providers[id] = { id, ...cat, available, configured: true, needsApiKey: false, signedIn: true, needsSignIn: false, baseUrl: l?.baseUrl || null, localKind: l?.kind || cat.local, models: l?.models || [], model: pick.model, modelSource: pick.source, modelMissing: pick.missing || null, ...(ctxLen ? { contextLength: ctxLen } : {}), ...(Object.keys(ctxMap).length ? { modelContextLengths: ctxMap } : {}), ...(Object.keys(l?.modelMaxContextLengths || {}).length ? { modelMaxContextLengths: l.modelMaxContextLengths } : {}), discovery: available ? "reachable" : (l?.error || "offline") };
     }
   }
   for (const [lid, l] of Object.entries(local)) {
@@ -801,7 +826,7 @@ export function buildProviders({ clis = {}, local = {}, localModel = "", env = p
     providers[id] = {
       id, label: `${lid} (local)`, short: lid, local: l.kind, runner: "local", tier: "local", quotaGroup: "local",
       capabilities: [...PROVIDER_CATALOG.ollama.capabilities], defaultPrio: "burn", effort: "medium",
-      available: l.reachable, configured: true, needsApiKey: false, signedIn: true, needsSignIn: false, baseUrl: l.baseUrl, localKind: l.kind, models: l.models, model: pick.model, modelSource: pick.source, modelMissing: pick.missing || null, ...(ctxLen ? { contextLength: ctxLen } : {}), ...(Object.keys(ctxMap).length ? { modelContextLengths: ctxMap } : {}), discovery: l.reachable ? "reachable" : (l.error || "offline"),
+      available: l.reachable, configured: true, needsApiKey: false, signedIn: true, needsSignIn: false, baseUrl: l.baseUrl, localKind: l.kind, models: l.models, model: pick.model, modelSource: pick.source, modelMissing: pick.missing || null, ...(ctxLen ? { contextLength: ctxLen } : {}), ...(Object.keys(ctxMap).length ? { modelContextLengths: ctxMap } : {}), ...(Object.keys(l?.modelMaxContextLengths || {}).length ? { modelMaxContextLengths: l.modelMaxContextLengths } : {}), discovery: l.reachable ? "reachable" : (l.error || "offline"),
     };
   }
   return providers;
@@ -813,7 +838,7 @@ export function buildProviders({ clis = {}, local = {}, localModel = "", env = p
  * hasStoredKey: boolean only (Royal-Swarm's key store has an OpenAI / Anthropic key) - never the key itself.
  * v1.2.22: telemetry (last usage snapshot, for the sign-in fallback) + authFailedClis (CLIs that hit an auth error).
  */
-export async function discoverAll({ overrides = {}, localEndpoints = [], localModel = "", env = process.env, platform = process.platform, home = os.homedir(), verify = false, timeoutMs = 800, fetchImpl, skipPath = false, skipLocal = false, hasStoredKey = false, exists = isFile, telemetry = null, authFailedClis = null, hmdPort = brandEnv(process.env, "PORT"), extraExec = null, agyExec = null, codexExec = null } = {}) {
+export async function discoverAll({ overrides = {}, localEndpoints = [], localModel = "", env = process.env, platform = process.platform, home = os.homedir(), verify = false, timeoutMs = 800, fetchImpl, skipPath = false, skipLocal = false, hasStoredKey = false, exists = isFile, telemetry = null, authFailedClis = null, hmdPort = brandEnv(process.env, "PORT"), extraExec = null, agyExec = null, codexExec = null, claudeExec = null } = {}) {
   const clis = discoverClis({ overrides, env, platform, home, skipPath });
   if (verify) {
     const verified = await Promise.all(Object.values(clis).map((c) => verifyCli(c)));
@@ -830,6 +855,11 @@ export async function discoverAll({ overrides = {}, localEndpoints = [], localMo
   if ((verify || codexExec) && clis.codex?.found && clis.codex.path) {
     const flag = await probeCodexEffortFlag(clis.codex.path, codexExec ? { execImpl: codexExec } : {});
     if (flag !== null) for (const p of Object.values(providers)) if (p?.runner === "codex") p.codexEffortFlag = flag;
+  }
+  // v1.2.0 (CTX-12): the context number reaches Claude only when this build lists --autocompact
+  if ((verify || claudeExec) && clis.claude?.found && clis.claude.path) {
+    const flag = await probeClaudeAutocompact(clis.claude.path, claudeExec ? { execImpl: claudeExec } : {});
+    for (const p of Object.values(providers)) if (p?.runner === "claude") p.claudeAutocompact = flag === true;
   }
   // v2.4 Wave C2: Cursor CLI / Grok Build — real PATH + install-folder probe, hidden --version only when installed
   const extraClis = await discoverExtraClis({ overrides, env, platform, home, skipPath, ...(extraExec ? { execImpl: extraExec } : {}) });
@@ -867,6 +897,21 @@ export async function probeAgyPlanMode(binPath, { execImpl = execHiddenAsync, ti
   let found = null;
   try { const r = await execImpl(binPath, ["--help"], { timeout: timeoutMs, windowsHide: true }); found = parseAgyPlanMode(`${r?.stdout || ""}\n${r?.stderr || ""}`); } catch { found = null; }
   if (found === null) agyPlanMisses.set(key, now()); else { agyPlanCache.set(key, found); agyPlanMisses.delete(key); }
+  return found;
+}
+
+const claudeCompactCache = new Map(); // binPath|mtime -> does this claude.exe know --autocompact
+/** v1.2.0 (CTX-12): does this Claude build take `--autocompact <tokens>`? Asked once per installed build. null = unknown, asked again on the next scan. */
+export async function probeClaudeAutocompact(binPath, { execImpl = execHiddenAsync, timeoutMs = 6000 } = {}) {
+  let key = String(binPath || "");
+  if (!key) return null;
+  try { key += `|${fs.statSync(binPath).mtimeMs}`; } catch { /* a command on PATH */ }
+  if (claudeCompactCache.has(key)) return claudeCompactCache.get(key);
+  let help = "";
+  try { const r = await execImpl(binPath, ["--help"], { timeout: timeoutMs, windowsHide: true }); help = `${r?.stdout || ""}\n${r?.stderr || ""}`; } catch { return null; }
+  if (!/--model\b/.test(help) && !/--autocompact\b/.test(help)) return null; // not the help text at all
+  const found = /--autocompact\b/.test(help);
+  claudeCompactCache.set(key, found);
   return found;
 }
 

@@ -20,7 +20,7 @@ const OPENS = ["<!--hmd-next:", "<!--hmd-handoff:"];
 const OPEN_RE = /<!--\s*hmd-(?:next|handoff)\s*:/i;
 const isOpenPrefix = (tail) => tail.length > 0 && OPENS.some((o) => o.startsWith(tail));
 /** Section marks of a Queen reply (wave_planner.mjs): a handoff note never reaches over one of them. */
-const SECTION_SRC = "(?:^|\\n)[ \\t#*]*(?:REPLY_TO_USER|DISPATCH_PLAN|PLANNED_OPS|REVIEW_SCORES|PERMISSION_REQUESTS|USER_QUESTIONS|QUICK_LAUNCH|WORKER_ACTIONS|APP_LOOKUP|APP_ACTIONS|DEPT_DISPATCH)\\b";
+const SECTION_SRC = "(?:^|\\n)[ \\t#*]*(?:REPLY_TO_USER|DISPATCH_PLAN|PLANNED_OPS|REVIEW_SCORES|PERMISSION_REQUESTS|USER_QUESTIONS|QUICK_LAUNCH|WORKER_ACTIONS|APP_LOOKUP|APP_ACTIONS|PROJECT_MEMORY|DEPT_DISPATCH)\\b";
 
 /** find(from) = the first match at or after `from`, or -1. It remembers the last one, so many tags do not scan a reply again and again. */
 function finder(src, re) {

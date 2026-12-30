@@ -34,6 +34,7 @@ import { Orchestrator } from "./orchestrator.mjs";
 import { MetricsService } from "./metrics.mjs";
 import { TerminalManager, TERMINAL_KINDS, SIGNIN_LAUNCH_CMDS, launchSignInTerminal, shellCommand } from "./terminal.mjs";
 import { HardwareService } from "./hardware.mjs";
+import { MEMORY_BLOCK_BYTES, MEMORY_MAX_ENTRIES, MEMORY_NEEDS_SQLITE, MEMORY_TEXT_BYTES, renderMemory } from "./project_memory.mjs"; // v1.2.0 (CTX-13)
 import { sweepStalePackets } from "./blind_review.mjs";
 import { createKeyStore, scrubWorkerText } from "./keystore.mjs";
 import { detectProviderPlans, normalizePlanLabels } from "./plan_detect.mjs";
@@ -56,7 +57,6 @@ import { migrateDataLayout, cacheFile, readableCacheFile } from "./data_layout.m
 import { createStorageHygiene, hygieneLock } from "./storage_hygiene.mjs"; // v2.4.3 DAT-09 / DAT-10 Settings › Storage
 import { createSherpaHost } from "./sherpa_host.mjs";
 import { notesStatus, readNotesForHandoff, markHandedOff } from "./notes_relay.mjs";
-import { compactMessages } from "./context_meter.mjs";
 import { createUpdateChecker, parseRepo, UPDATE_CACHE_MS } from "./updater.mjs";
 import { createUpdateInstaller } from "./update_installer.mjs";
 import { createUpdateGate } from "./update_gate.mjs";
@@ -78,6 +78,7 @@ import { createCheckpointService, checkpointTree as snapshotTree, checkpointFact
 import * as gitOps from "./git_ops.mjs";
 import { extensionsSnapshot, writeClaudeMcpConfig, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, loadPluginCss, previewBridge, applyBridge, isPortableSkill, computeReach, BRIDGE_TARGETS, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE, loadRulesText, readGlobalRules, writeGlobalRules, buildRulesImport, globalRuleSources, GLOBAL_RULES_MAX, HMD_RULES_FILE, RULES_TEXT_CAP } from "./extensions.mjs";
 import { scanImportableChats, loadChat, importedKey, importChatIntoStore, autoImportChats, importRootLists, IMPORT_SOURCES, ALL_IMPORT_SOURCES } from "./chat_import.mjs";
+import { runAgyImportCleanup } from "./agy_import_cleanup.mjs";
 import { LiveSync, validateSyncDir } from "./live_sync.mjs";
 import { threadToMarkdown, markdownFileName, uiBootstrap, injectBootstrap } from "./chat_export.mjs";
 import { handoffPrompt } from "./handoff.mjs";
@@ -559,6 +560,9 @@ async function runServer({
       resolve(sum);
     }, 0);
   });
+  // V2M-09: once, after the imports above, take out the Antigravity workers an earlier version imported as chats. Its own
+  // promise, so chatImportDone still resolves to null when no import ran. Live Sync and close() wait for it.
+  const agyCleanDone = chatImportDone.then(() => runAgyImportCleanup({ store, homeDir, shouldStop: () => chatImportStop })).catch(() => null);
   /** Import-list rows + whether each chat already has a Royal-Swarm thread. */
   const markImported = (chats) => chats.map((c) => { const t = store.findThreadByImportedKey(c.key); return { ...c, alreadyImported: Boolean(t), threadId: t?.id || null }; });
   const applySafety = () => runners.configureSafety?.(store.getSafety());
@@ -1082,6 +1086,7 @@ async function runServer({
     apply: { settings: (x) => sharedApply.settings(x), safety: (x) => sharedApply.safety(x), protocol: (x, why) => sharedApply.protocol(x, why), context: (x) => sharedApply.context(x), metrics: (x) => sharedApply.metrics(x), priority: (x) => sharedApply.priority(x), studio: (x) => sharedApply.studio(x), proofBudget: (x) => sharedApply.proofBudget(x) },
     providers: () => discNow()?.providers || null, catalog: () => (disc?.providers ? buildModelCatalog(discNow().providers) : []),
     keys: () => { try { return keystore.status(); } catch { return {}; } },
+    contextWindow: (threadId) => orchestrator.contextWindow(threadId), // v1.2.0 (CTX-11)
   });
   appActions.sweepStored(); // no card survives a restart or a restored backup
   const orchestrator = new Orchestrator({
@@ -1132,7 +1137,7 @@ async function runServer({
 
   // v1.2.8 Live CLI Folder Sync (read-only on the CLI folders; first pass ~1.5 s after startup, after the one-time import).
   const liveSync = liveSyncOptions === false ? null : new LiveSync({
-    store, homeDir, dataDir, broadcast, attachmentsDir: importAttDir, waitFor: chatImportDone,
+    store, homeDir, dataDir, broadcast, attachmentsDir: importAttDir, waitFor: agyCleanDone,
     isThreadBusy: (id) => orchestrator.isThreadBusy(id), ...liveSyncOptions,
   });
   const liveSyncOff = () => ({ enabled: false, running: false, watching: 0, sources: {}, readOnly: true });
@@ -1216,8 +1221,9 @@ async function runServer({
     store.setProtocol(protocol, reason);
     return { protocol: store.getProtocol(), killed: [] };
   };
-  const applyContextSettings = ({ autoCompactAt } = {}) => {
-    const context = store.setContextSettings({ autoCompactAt });
+  const applyContextSettings = (input = {}) => {
+    // only the keys that were sent: an absent one must not overwrite or fail
+    const context = store.setContextSettings(Object.fromEntries(["autoCompactAt", "byModel"].filter((k) => input?.[k] !== undefined).map((k) => [k, input[k]])));
     broadcast("context", { context });
     return { context };
   };
@@ -1862,6 +1868,26 @@ async function runServer({
       return { branch, commit, worktrees: (open?.worktrees || []).map((w) => w.branch), planItems: plan ? plannedPayload(plan).waves.flatMap((w) => w.items.filter((i) => !i.done).map((i) => i.text)) : [] };
     },
   });
+  orchestrator.compactBusy = (threadId) => freshStart.blocked(threadId, { compacting: true }); // v1.2.0 (CTX-13): compacting by hand waits for the same things
+  /** v1.2.0 (CTX-13): the notepad routes of one project. Everything the user writes here is locked unless they say otherwise. */
+  const projectNotepad = (project) => {
+    const memory = store.projectMemory;
+    if (!memory) throw Object.assign(new Error(MEMORY_NEEDS_SQLITE), { status: 409 });
+    const scrub = (s) => scrubWorkerText(orchestrator.scrub(s)); const known = (id) => Boolean(store.getProject(id));
+    const rev = (v) => { const n = Number(v); if (!Number.isSafeInteger(n) || n < 1) throw Object.assign(new Error("ifRev is missing"), { status: 400 }); return n; };
+    const done = (out) => { broadcast("state", { projectId: project.id, projectMemory: true }); return { ...view(), ...out }; };
+    const view = () => {
+      const entries = memory.list(project.id);
+      return { projectId: project.id, entries, history: memory.history(project.id), bytes: renderMemory(entries).bytes, maxBytes: MEMORY_BLOCK_BYTES, maxEntries: MEMORY_MAX_ENTRIES, maxTextBytes: MEMORY_TEXT_BYTES, earlier: entries.length ? null : memory.leftBehind(project.id, project.path, known) };
+    };
+    return {
+      view,
+      add: (b) => done({ entry: memory.addByUser(project.id, project.path, { topic: b?.topic, kind: b?.kind, text: b?.text, locked: b?.locked }, { scrub }) }),
+      edit: (id, b) => done({ entry: memory.editByUser(project.id, project.path, id, { kind: b?.kind, text: b?.text, locked: b?.locked }, { ifRev: rev(b?.ifRev), scrub }) }),
+      remove: (id, ifRev) => done(memory.deleteByUser(project.id, id, { ifRev: rev(ifRev) })),
+      attach: () => done(memory.attach(project.id, project.path, known)),
+    };
+  };
   const plannedPayload = (target, overrideText = null) => {
     if (!target) return { exists: false, projectId: null, projectName: null, waves: [], current: null, raw: "" };
     let text = overrideText;
@@ -2126,7 +2152,7 @@ async function runServer({
         // v2.4.2 (DAT-08): ?compact=1[&threadId=a,b] ships full messages only for the open thread(s); bare /api/state is unchanged
         const compact = url.searchParams.get("compact") === "1";
         const openIds = compact ? url.searchParams.getAll("threadId").flatMap((v) => String(v).split(",")).map((v) => v.trim()).filter((v) => /^[\w-]{1,80}$/.test(v)).slice(0, 16) : [];
-        return send(res, 200, { ...(compact ? store.compactSnapshot({ threadIds: openIds }) : store.snapshot()), activeRuns: runners.listRuns ? runners.listRuns() : [], sharedBoard: store.sharedBoard(), slashCommands: slashCommandTable(slashProviders), providerMeta: providerMetaPayload(), machineQuotas: v2.machineQuotas(), modelCatalog: slashProviders ? buildModelCatalog(slashProviders) : [], claudeGate: runners.claudeStatus ? runners.claudeStatus() : null, localGate: runners.localStatus ? runners.localStatus() : null, workerSlots: orchestrator.workerSlots(), queenBusy: orchestrator.busyThreadIds?.() || [], queenTurns: orchestrator.busyTurns?.() || [], recovery: store.recovery, metricsEnabled: metrics.enabled, terminal: terminal.info() });
+        return send(res, 200, { ...(compact ? store.compactSnapshot({ threadIds: openIds }) : store.snapshot()), activeRuns: runners.listRuns ? runners.listRuns() : [], sharedBoard: store.sharedBoard(), slashCommands: slashCommandTable(slashProviders), providerMeta: providerMetaPayload(), machineQuotas: v2.machineQuotas(), modelCatalog: slashProviders ? buildModelCatalog(slashProviders) : [], claudeGate: runners.claudeStatus ? runners.claudeStatus() : null, localGate: runners.localStatus ? runners.localStatus() : null, workerSlots: orchestrator.workerSlots(), queenBusy: orchestrator.busyThreadIds?.() || [], queenTurns: orchestrator.busyTurns?.() || [], projectMemory: store.projectMemory?.counts() || null, recovery: store.recovery, metricsEnabled: metrics.enabled, terminal: terminal.info() });
       }
       // ==== Routes: setup, tools and terminal ====
       // ---- v1.3.18 First-Time Launch / Quick Setup: live detection + rankings-chart Smart Default (never a fixed preset)
@@ -2780,6 +2806,19 @@ async function runServer({
         if (working) return send(res, 409, { error: `Work is still running in the chat "${String(working.title || "Chat").slice(0, 80)}" of this project. Stop it before you remove the project.` });
         return send(res, 200, store.removeProject(mm[1]));
       }
+      // ---- v1.2.0 (CTX-13) project notepad. Only the page uses these routes.
+      if ((mm = p.match(/^\/api\/projects\/([\w-]+)\/memory(?:\/([\w-]+))?$/))) {
+        const project = store.getProject(mm[1]);
+        if (!project) return send(res, 404, { error: "unknown project" });
+        const body = m === "GET" ? null : await readBody(req, 16 * 1024);
+        const pad = projectNotepad(project); const id = mm[2] || null;
+        if (m === "GET" && !id) return send(res, 200, pad.view());
+        if (m === "POST" && !id) return send(res, 200, pad.add(body));
+        if (m === "POST" && id === "attach") return send(res, 200, pad.attach());
+        if (m === "PATCH" && id) return send(res, 200, pad.edit(id, body));
+        if (m === "DELETE" && id) return send(res, 200, pad.remove(id, url.searchParams.get("ifRev") ?? body?.ifRev));
+        return send(res, 405, { error: "method not allowed" });
+      }
       // ---- v1.2.2 Context Window Meter & Auto-Compact
       if (m === "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/context$/))) {
         const th = store.getThread(mm[1]);
@@ -2791,17 +2830,14 @@ async function runServer({
         if (!th) return send(res, 404, { error: "unknown thread" });
         await readBody(req);
         const project = th.projectId ? store.getProject(th.projectId) : null;
-        const before = store.getMessages(th.id);
-        const next = compactMessages(before);
-        const compacted = next !== before && next.length < before.length;
-        if (compacted) store.setMessages(th.id, next); // emits SSE "state"
-        else broadcast("state", { threadId: th.id, compacted: false });
+        const { compacted, compactedCount, sync } = await orchestrator.smartCompact.compact(th.id, { project, manual: true }); // v1.2.0 (CTX-13): 409 while the chat works; emits SSE "state"
+        if (!compacted) broadcast("state", { threadId: th.id, compacted: false });
         const sessionReset = !compacted && store.clearCliSessions(th.id); // v1.1.1 (CTX-07): nothing to fold, so at least the full session goes
         if (sessionReset) {
-          const last = before.findLast((x) => x?.usage && (x.role !== "worker" || x.meta?.direct)); // the reply whose window the meter shows
+          const last = store.getMessages(th.id).findLast((x) => x?.usage && (x.role !== "worker" || x.meta?.direct)); // the reply whose window the meter shows
           try { if (last && !last.meta?.sessionRotated) store.updateMessageMeta(th.id, last.id, { sessionRotated: { tokens: 0, ceiling: 0, reason: "manual" } }); } catch { /* the session is gone all the same; the meter follows with the next reply */ }
         }
-        return send(res, 200, { threadId: th.id, compacted, ...(sessionReset ? { sessionReset } : {}), compactedCount: compacted ? next[0]?.meta?.compactedCount || 0 : 0, ...(await orchestrator.threadContext(th.id, { project })) });
+        return send(res, 200, { threadId: th.id, compacted, ...(sessionReset ? { sessionReset } : {}), compactedCount, ...(sync ? { notepad: { status: sync.status, reason: sync.reason || null, saved: sync.saved.length, refused: sync.refused.length } } : {}), ...(await orchestrator.threadContext(th.id, { project })) });
       }
       // ---- v2.12.0 (CTX-05) Fresh Start: draft writes nothing into the chat, apply checks everything again and archives first
       if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/fresh-start\/draft$/))) {
@@ -3717,7 +3753,7 @@ async function runServer({
         }
         if (p === "/api/backup/inspect") { const r = inspectEncryptedBackup(body?.filePath); return send(res, r.valid ? 200 : 400, r); }
         if (p === "/api/backup/restore") {
-          return send(res, 200, await stageEncryptedRestore({ dataDir, filePath: body?.filePath, password: body?.password, vaultImport: (v) => passwordVault.importFromBackup(v) }));
+          return send(res, 200, await stageEncryptedRestore({ dataDir, filePath: body?.filePath, password: body?.password, acceptNotepadLoss: body?.acceptNotepadLoss === true, vaultImport: (v) => passwordVault.importFromBackup(v) }));
         }
         if (p === "/api/sync/publish") {
           return send(res, 200, await publishSyncForDataDir({ dataDir, db: store.db, syncDir: body?.syncDir, password: body?.password, includeVault: body?.includeVault === true, retain: body?.retain, appVersion: PKG.version, vaultExport, collectAttachmentRefs: () => hygiene.collectRefs() }));
@@ -3815,6 +3851,9 @@ async function runServer({
       browserImportTimer = null;
     }
     try { await chatImportDone; } catch { /* never rejects */ }
+    let cleanWait = null; // never rejects and stops before its next change; a folder that hangs must not keep the last save below waiting
+    await Promise.race([agyCleanDone, new Promise((r) => { cleanWait = setTimeout(r, 2000); })]);
+    clearTimeout(cleanWait);
     clearInterval(syncTimer);
     syncTimer = null;
     // Writes before closes: the store may still hold unsaved changes, and it needs its open database to save them.
@@ -3869,7 +3908,7 @@ async function runServer({
   }
   const url = `http://${host}:${boundPort}`;
 
-  return { server, url, localImage, toolCooldowns, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, stagedRestore, legacyCleanup, hygiene, installerPreset, chatImportDone, hive, jobRegistry, orchestrator, appActions, worktrees, checkpoints, updates, updateInstaller, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, voiceModels, sherpa, secretsReady, endNow, getDiscovery, broadcast, syncTick, scheduleResetWake, liveSync, agentBrowser, browserStore, close };
+  return { server, url, localImage, toolCooldowns, port: boundPort, accessToken: token, requireAuth: Boolean(token), store, stagedRestore, legacyCleanup, hygiene, installerPreset, chatImportDone, agyCleanDone, hive, jobRegistry, orchestrator, appActions, worktrees, checkpoints, updates, updateInstaller, scheduler, workTimers, telemetry, metrics, terminal, hardware, keystore, voice, voiceModels, sherpa, secretsReady, endNow, getDiscovery, broadcast, syncTick, scheduleResetWake, liveSync, agentBrowser, browserStore, close };
 }
 
 // ==== Run as a program — signals, the parent watch and the last flush ====

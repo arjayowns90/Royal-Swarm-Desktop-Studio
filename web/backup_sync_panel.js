@@ -236,13 +236,20 @@ export function wireBackupSyncCard(container, { api = defaultApi, toast = defaul
   const restoreNo = q("[data-bs-restore-no]");
   if (restoreNo) restoreNo.onclick = () => { if (restoreConfirm) restoreConfirm.hidden = true; };
   const restoreYes = q("[data-bs-restore-yes]");
+  let notepadLossOk = ""; // v1.2.0 (CTX-13): the backup file the user agreed to restore without its project memory
   if (restoreYes) restoreYes.onclick = () => guarded(async () => {
     if (restoreConfirm) restoreConfirm.hidden = true;
     const filePath = String(restorePath?.value || "").trim();
     const password = String(restorePw?.value || "");
     if (!filePath || !password) return;
     try {
-      const res = await api("/api/backup/restore", { filePath, password });
+      const res = await api("/api/backup/restore", { filePath, password, ...(notepadLossOk === filePath ? { acceptNotepadLoss: true } : {}) });
+      if (res?.needsConfirm === "project_notepad") {
+        notepadLossOk = filePath;
+        show(restoreMsg, `<span role="alert">${esc(res.message)} To go on without it, click Restore Backup and confirm again.</span>`);
+        return;
+      }
+      notepadLossOk = "";
       if (restorePw) restorePw.value = "";
       const vaultN = Number(res?.restoredVaultCount) || 0;
       const lostMedia = Array.isArray(res?.skippedMediaFiles) ? res.skippedMediaFiles : [];

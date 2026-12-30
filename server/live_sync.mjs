@@ -21,6 +21,7 @@ import {
   IMPORT_SOURCES, SOURCE_LABEL, ZSTD_SUPPORTED, importRoots, importRootLists, importedKey, idOf, classifyChat,
   findChatFiles, findChatFilesStrict, isTransientFsError, antigravityTranscript, loadChatFile, importChatIntoStore, AUTO_IMPORT_MAX,
 } from "./chat_import.mjs";
+import { readAgyAnnotation } from "./agy_metadata.mjs";
 import { cacheFile, readableCacheFile } from "./data_layout.mjs"; // v2.12.1 (DAT-12)
 import { writeJsonAtomic, STALE_WORKER_STATUSES } from "./state_store.mjs";
 
@@ -275,6 +276,7 @@ export class LiveSync {
         } catch { res.errors++; }
         await yieldToLoop();
       }
+      if (source === "antigravity" && (await this.followArchive(roots))) storeDirty = true;
       // Fingerprints of logs that disappeared from a watched folder are forgotten; their threads stay untouched.
       const watched = roots.filter((r) => !failedRoots.has(fileKey(r))).map((r) => fileKey(r) + path.sep);
       const failedPrefixes = [...failedRoots].map((k) => k + path.sep);
@@ -294,6 +296,26 @@ export class LiveSync {
     this.last = { at: Date.now(), durationMs: res.durationMs, result: res, error: null, reason };
     if (res.threadIds.length) this.broadcast("sync", { threadIds: res.threadIds, imported: res.imported, updated: res.updated, at: this.last.at });
     return res;
+  }
+
+  /**
+   * V2M-09: imported Antigravity chats follow its archive flag, which changes without the log changing. A missing or locked
+   * annotation says nothing. Returns true when the store changed.
+   */
+  async followArchive(roots) {
+    let changed = false;
+    for (const t of [...this.store.state.threads]) {
+      if (this.closed) break;
+      if (!String(t?.importedKey || "").startsWith("antigravity:")) continue;
+      const id = t.importedKey.slice("antigravity:".length);
+      for (const r of roots) {
+        const note = await readAgyAnnotation(path.dirname(r), id);
+        if (note.state !== "present") continue;
+        if (this.store.applySourceArchived(t.id, note.archived)) changed = true;
+        break;
+      }
+    }
+    return changed;
   }
 
   /**
@@ -341,6 +363,8 @@ export class LiveSync {
           if (isTransientFsError(e)) throw e; // v1.2.26 audit R3: a locked log is retried, not filed as unreadable
           kind = "unreadable";
         }
+        // V2M-09: no fingerprint for these two. Antigravity can add the annotation or unarchive the chat while its log stays the same
+        if (kind === "unconfirmed" || kind === "archived") return {};
         if (kind !== "chat") { this.record(c.file, { ...base, threadId: null, kind }); return {}; }
         if (!allowNew) return {}; // budget used up: picked up on the next pass (fingerprint not recorded)
         const chat = await loadChatFile(c, { zstd: this.zstd, attachmentsDir: this.attachmentsDir });

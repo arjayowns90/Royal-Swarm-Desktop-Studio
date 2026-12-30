@@ -12,7 +12,7 @@ import crypto from "node:crypto";
 import { PRIOS, PROTOCOLS, TASK_MODEL_SLOTS, TASK_MODEL_LABELS, DEFAULT_TASK_MODELS } from "./router.mjs";
 import { PROVIDER_CATALOG, MODEL_EFFORTS, closestEffort, findCatalogModel } from "./discovery.mjs";
 import { STYLES, STYLE_LABELS, FONTS, DENSITIES, SEASON_MODES, PATTERNS, SURFACES, BG_SCOPES, WINDOW_EFFECTS, APPEARANCE_RANGES } from "./appearance.mjs";
-import { AUTO_COMPACT_PRESETS, presetLabel } from "./context_meter.mjs";
+import { fmtTokens, optionLabel } from "./context_meter.mjs";
 import { PALETTES, AI_HEAD_MODES, AI_HEAD_PALETTE_CHOICES, AI_HEAD_MATERIALS, PERMISSION_MODES, SAFETY_RANGES, STALL_RANGES, RUN_CEILING_RANGES, VOICE_AUTO_MUTE_RANGE, normalizeProjectStudio, settleAppAction } from "./state_store.mjs";
 import { LINK_CLICK_TYPES, LINK_CLICK_OPTIONS, LINK_CLICK_DEFAULTS, LINK_CLICK_TYPE_LABELS, LINK_CLICK_ACTION_LABELS } from "../web/link_click.js";
 
@@ -125,6 +125,24 @@ function seatOf(d, raw) {
   return hit;
 }
 const prioOf = (d, id) => { const p = d.store.state.priorities[id]; return PRIOS.includes(p) ? p : d.providers()?.[id]?.defaultPrio || PROVIDER_CATALOG[id]?.defaultPrio || "normal"; };
+
+/** v1.2.0 (CTX-11): the context limit of the model this chat talks to: numbers only, and only the ones that model can really be given. 0 = its default. */
+const contextSize = {
+  id: "auto_compact", title: "Context limit of this chat's model", panel: "routing", tier: "confirm", scope: "app", expose: "value", undo: true, covers: ["context.autoCompactAt"],
+  aliases: ["auto compact", "context limit", "context window limit", "context size"], hint: "a number of tokens this model offers, or 0 for its default",
+  read: (d, target, c) => { const w = d.contextWindow(c?.threadId); return w && (!target || target === w.key) ? w.saved || 0 : 0; },
+  show: (v) => (v ? fmtTokens(v) : "Model default"),
+  live: (d, c) => { const w = d.contextWindow(c?.threadId); return w ? `${fmtTokens(w.configured)} for ${flatLine(w.key, 80)}; choices: ${w.options.join(", ") || "none, this model has a fixed size"}` : "not available"; },
+  effect: () => "Counts for every chat with this model. A bigger limit makes each turn use more quota.",
+  validate(raw, d, c) {
+    const w = d.contextWindow(c?.threadId);
+    if (!w?.options.length) throw bad("the size of this chat's model is fixed");
+    const n = /^\s*(?:default|auto)\s*$/i.test(String(raw.value ?? "")) ? 0 : whole(raw.value);
+    if (n !== 0 && !w.options.includes(n)) throw bad(`it must be one of: ${w.options.map(optionLabel).join(", ")}`);
+    return { target: w.key, value: n };
+  },
+  apply: (d, target, value) => d.apply.context({ byModel: { [target]: value || null } }),
+};
 
 const priority = {
   id: "seat_priority", title: "Seat priority", panel: "routing", tier: "confirm", scope: "app", expose: "value", undo: true, covers: [],
@@ -315,7 +333,7 @@ export const APP_ACTION_REGISTRY = freeze([
   S("scout_reads", "Scout bee for big reads", "autoDelegateReads", BOOL, ROUTING, ["scout first", "scout reads", "delegate reads", "quota protection"]),
   S("auto_models", "Refresh model lists", "autoRefreshModels", BOOL, "cli_updates", ["model auto refresh", "refresh models", "model auto update"]),
   S("reconcile_local", "Keep local model list in step", "autoReconcileLocal", BOOL, "cli_updates", ["local model reconcile", "reconcile local"]),
-  { ...S("auto_compact", "Auto-compact limit", "context.autoCompactAt", oneOf(AUTO_COMPACT_PRESETS, Object.fromEntries(AUTO_COMPACT_PRESETS.map((x) => [x, presetLabel(x)]))), ROUTING, ["auto compact", "context limit", "context window limit"], { dflt: "auto" }), apply: (d, target, value) => d.apply.context({ autoCompactAt: value }) },
+  contextSize,
   S("local_image", "Local image generator", "localImage.enabled", BOOL, "local_image", ["local image generator", "local images"], { dflt: true }),
   // ---- protocol and safety
   protocol,
@@ -481,8 +499,8 @@ export function cleanAppActions(raw) {
  * createAppActions({ store, apply, gate, catalog, providers, keys, version, proofLimits, now })
  * `apply` holds the same functions the settings routes use. Only respond() ever calls them.
  */
-export function createAppActions({ store, apply, gate = () => null, catalog = () => [], providers = () => null, keys = () => ({}), version = null, proofLimits = { maxLaunches: 24, maxNewAssets: 24 }, now = Date.now, ttlMs = APP_ACTION_TTL_MS } = {}) {
-  const d = Object.freeze({ store, apply, gate, catalog, providers, keys, version, proofLimits });
+export function createAppActions({ store, apply, gate = () => null, catalog = () => [], providers = () => null, keys = () => ({}), contextWindow = () => null, version = null, proofLimits = { maxLaunches: 24, maxNewAssets: 24 }, now = Date.now, ttlMs = APP_ACTION_TTL_MS } = {}) {
+  const d = Object.freeze({ store, apply, gate, catalog, providers, keys, contextWindow, version, proofLimits });
   /** actionId -> { entry, args (frozen), ctx, beforeHash, before, expiresAt, state, view, promise } */
   const live = new Map();
   let timer = null;

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   normalizeWorkflow, renderWorkflowPrompt, expandWorkflowSteps, computeNextRunAt, findMissedRuns,
-  WorkflowStore, MAX_RUNS, templateVariables,
+  WorkflowStore, MAX_RUNS, executeWorkflowRun, templateVariables,
 } from "../server/workflows.mjs";
 
 const MIN = 60_000;
@@ -312,5 +312,120 @@ describe("WorkflowStore", () => {
     assert.equal(store.listRuns({ workflowId: "other" }).length, 0);
     assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "workflow_runs.json"), "utf8")).runs.length, 200);
     assert.equal(new WorkflowStore({ dataDir: dir }).listRuns({ limit: 1000 }).length, 200);
+  });
+});
+
+// The two files go through createSafeJson() (DAT-21): nothing is taken for empty that is only locked or damaged, and a change that
+// could not be saved never comes back later.
+describe("WorkflowStore keeps what is on the disk", () => {
+  const files = (dir, prefix) => { try { return fs.readdirSync(path.join(dir, "backups")).filter((f) => f.startsWith(prefix)); } catch { return []; } };
+  const onDisk = (dir, name) => JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+  /** Reading (op "readFileSync") or replacing (op "renameSync") one file fails while work() runs. `skip`: let the first ones through. */
+  const blocked = (op, name, work, { code = "EBUSY", skip = 0 } = {}) => {
+    const real = fs[op]; let left = skip;
+    fs[op] = (...a) => { if (path.basename(String(a[op === "renameSync" ? 1 : 0])) === name && left-- <= 0) throw Object.assign(new Error(`${code}: ${name}`), { code }); return real(...a); };
+    try { return work(); } finally { fs[op] = real; }
+  };
+  const make = (dir = tmpDir()) => { const store = new WorkflowStore({ dataDir: dir, clock: () => 5_000 }); return { dir, store, wf: store.create({ name: "W", steps: [{ prompt: "go" }] }) }; };
+  const unavailable = (e) => e.status === 409;
+
+  test("a byte mark in front of the text is no damage", () => {
+    const { dir, wf } = make();
+    for (const n of ["workflows.json", "workflow_runs.json"]) if (fs.existsSync(path.join(dir, n))) fs.writeFileSync(path.join(dir, n), `\uFEFF${fs.readFileSync(path.join(dir, n), "utf8")}`);
+    const again = new WorkflowStore({ dataDir: dir });
+    assert.deepEqual(again.list().map((w) => w.id), [wf.id]);
+    assert.deepEqual(files(dir, "workflows.json"), []);
+  });
+
+  test("a locked file refuses every change and is there again afterwards", () => {
+    const { dir, wf } = make();
+    const store = blocked("readFileSync", "workflows.json", () => {
+      const s = new WorkflowStore({ dataDir: dir });
+      assert.throws(() => s.create({ name: "New", steps: [{ prompt: "x" }] }), unavailable);
+      assert.throws(() => s.delete(wf.id), unavailable);
+      assert.throws(() => s.beginRun(wf.id, { runId: "r1" }), unavailable);
+      return s;
+    });
+    assert.deepEqual(store.list().map((w) => w.name), ["W"]);
+    assert.equal(store.beginRun(wf.id, { runId: "r1" }).duplicate, false);
+  });
+
+  test("an entry that cannot be read is copied before the first change drops it", () => {
+    const { dir } = make();
+    const raw = onDisk(dir, "workflows.json"); raw.workflows.push({ name: "", steps: "?" }); const text = JSON.stringify(raw);
+    fs.writeFileSync(path.join(dir, "workflows.json"), text); fs.writeFileSync(path.join(dir, "workflow_runs.json"), JSON.stringify({ version: 1, runs: [{ id: 7 }] }));
+    const store = new WorkflowStore({ dataDir: dir });
+    assert.equal(store.list().length, 1);
+    store.beginRun(store.list()[0].id, { runId: "r1" });
+    const [copy] = files(dir, "workflows.json.corrupt-");
+    assert.equal(fs.readFileSync(path.join(dir, "backups", copy), "utf8"), text);
+    assert.equal(files(dir, "workflow_runs.json.corrupt-").length, 1);
+  });
+
+  test("a change that could not be saved does not come back with a later save or after a restart", () => {
+    const { dir, store, wf } = make();
+    for (const change of [() => store.create({ name: "Ghost", steps: [{ prompt: "x" }] }), () => store.update(wf.id, { name: "Ghost" }), () => store.delete(wf.id)]) {
+      assert.throws(() => blocked("renameSync", "workflows.json", change), unavailable);
+      assert.deepEqual(store.list().map((w) => w.name), ["W"]);
+    }
+    store.create({ name: "Later", steps: [{ prompt: "x" }] });
+    assert.deepEqual(new WorkflowStore({ dataDir: dir }).list().map((w) => w.name), ["W", "Later"]);
+    assert.deepEqual(fs.readdirSync(dir).filter((f) => /tmp/.test(f)), []);
+  });
+
+  test("a run whose claim could not be saved starts nothing, and the same run ID can be tried again", async () => {
+    const { dir, store, wf } = make(); const sent = [];
+    const go = () => executeWorkflowRun({ store, workflowId: wf.id, runId: "r1", createThread: async () => ({ id: "t1" }), submitMessage: async (t, m) => { sent.push(m.text); } });
+    await assert.rejects(async () => { const real = fs.renameSync; fs.renameSync = (a, b) => { if (String(b).endsWith("workflow_runs.json")) throw Object.assign(new Error("EPERM"), { code: "EPERM" }); return real(a, b); }; try { await go(); } finally { fs.renameSync = real; } }, unavailable);
+    assert.deepEqual([sent.length, store.listRuns().length, store.get(wf.id).lastRunId], [0, 0, null]);
+    const r = await go();
+    assert.deepEqual([r.ok, r.duplicate, sent.length], [true, undefined, 1], "the second try is a real start");
+    assert.equal(new WorkflowStore({ dataDir: dir }).getRun("r1").threadId, "t1");
+  });
+
+  test("when only the second save fails, nothing starts, the run is recorded as failed, and its ID never reports success", async () => {
+    const { dir, store, wf } = make(); const sent = [];
+    const go = () => executeWorkflowRun({ store, workflowId: wf.id, runId: "r1", createThread: async () => ({ id: "t1" }), submitMessage: async () => { sent.push(1); } });
+    await assert.rejects(async () => { const real = fs.renameSync; fs.renameSync = (a, b) => { if (String(b).endsWith("workflows.json")) throw Object.assign(new Error("EPERM"), { code: "EPERM" }); return real(a, b); }; try { await go(); } finally { fs.renameSync = real; } }, unavailable);
+    assert.equal(sent.length, 0);
+    assert.equal(onDisk(dir, "workflow_runs.json").runs[0].status, "failed");
+    assert.equal(store.get(wf.id).lastRunId, null);
+    const again = await go();
+    assert.deepEqual([again.ok, again.duplicate, sent.length], [false, true, 0]);
+    assert.match(again.error, /not started/i);
+    assert.equal((await executeWorkflowRun({ store, workflowId: wf.id, runId: "r2", createThread: async () => ({ id: "t1" }), submitMessage: async () => { sent.push(1); } })).ok, true);
+  });
+
+  test("a result that could not be saved stays open and is saved by the next try", () => {
+    for (const name of ["workflows.json", "workflow_runs.json"]) {
+      const { store, wf } = make(); store.beginRun(wf.id, { runId: "r1" });
+      assert.throws(() => blocked("renameSync", name, () => store.finishRun("r1", { status: "failed", summary: "boom" })), unavailable);
+      assert.deepEqual(store.runningRuns().map((r) => r.id), ["r1"], name);
+      assert.equal(store.finishRun("r1", { status: "failed", summary: "boom" }).alreadyFinished, false);
+      assert.deepEqual([store.getRun("r1").status, store.get(wf.id).lastStatus], ["failed", "failed"]);
+    }
+  });
+
+  test("a store that started while the run file was locked keeps the first result too", () => {
+    for (const name of ["workflows.json", "workflow_runs.json"]) {
+      const { dir, store: first, wf } = make(); first.beginRun(wf.id, { runId: "r1" });
+      const store = blocked("readFileSync", "workflow_runs.json", () => new WorkflowStore({ dataDir: dir, clock: () => 6_000 }));
+      assert.throws(() => blocked("renameSync", name, () => store.finishRun("r1", { status: "failed", summary: "boom" })), unavailable);
+      assert.deepEqual(store.unsavedResult("r1"), { status: "failed", summary: "boom", finishedAt: 6_000 }, name);
+      assert.equal(store.finishRun("r1", { status: "done", summary: "later look" }).run.summary, "boom"); assert.equal(store.unsavedResult("r1"), null);
+      assert.deepEqual([store.getRun("r1").status, store.get(wf.id).lastStatus], ["failed", "failed"]);
+    }
+  });
+
+  test("when neither the start nor its failure can be saved, the same ID reports the failure, and the next save records it", () => {
+    const { dir, store, wf } = make(); const real = fs.renameSync; let saves = 0;
+    fs.renameSync = (a, b) => { if (String(b).endsWith(".json") && saves++ > 0) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" }); return real(a, b); };
+    try { assert.throws(() => store.beginRun(wf.id, { runId: "r1" }), unavailable); } finally { fs.renameSync = real; }
+    const again = store.beginRun(wf.id, { runId: "r1" });
+    assert.deepEqual([again.duplicate, again.run.status, again.run.notStarted], [true, "failed", true]);
+    store.finishRun("r1", { status: "done", summary: "2 steps finished" });
+    const [run] = onDisk(dir, "workflow_runs.json").runs;
+    assert.deepEqual([run.status, run.notStarted], ["failed", true]); assert.match(run.summary, /not started/i);
+    assert.equal(store.unsavedResult("r1"), null);
   });
 });

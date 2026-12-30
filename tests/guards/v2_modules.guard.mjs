@@ -1,8 +1,8 @@
-// Mechanism: Data & Isolation — v2 module hardening (docs/DESIGN_RULES.md V2M-01..V2M-08): peer sync never truncates or
+// Mechanism: Data & Isolation — v2 module hardening (docs/DESIGN_RULES.md V2M-01..V2M-09): peer sync never truncates or
 // wipes a snapshot, plugin upgrades are transactional, the plugin sandbox never leaks listeners, CLI updates are verified
 // honestly under one lock, remote approvals surface failures with bounded tickets, account usage stays honest, and chat
 // import picks one canonical transcript, parses one-line JSONL, streams the extra importers and reports failed saves; a rescan never
-// loads a chat that only mentions the id.
+// loads a chat that only mentions the id, and an Antigravity log is only a chat with proof that a person opened it.
 import { blockAfter, matchParen, stripJsComments, verdict } from "./_scan.mjs";
 
 export const guardMeta = {
@@ -17,6 +17,7 @@ export const guardMeta = {
     "v2_modules:account-usage-honest",
     "v2_modules:chat-import-deterministic-bounded",
     "v2_modules:chat-rescan-exact",
+    "v2_modules:chat-import-proven-origin",
   ],
 };
 
@@ -190,6 +191,36 @@ export async function run(ctx) {
     if (!/if \(cands\.length !== 1\) cands = \[\];/.test(load)) p.push(`${F}: loadChat() must refuse when several logs claim the id`);
     if (!/NAME_UUID_RE\.test\(/.test(fnBody(ci, /function nameHoldsId\(/))) p.push(`${F}: nameHoldsId() must know the uuid in a Codex log name`);
     out.push(verdict("v2_modules:chat-rescan-exact", p));
+  }
+
+  // V2M-09: an Antigravity log is a chat only with an annotation; its metadata is read from a copy; old workers leave once,
+  // behind a backup and with two proofs
+  {
+    const p = [];
+    const ci = src("server/chat_import.mjs");
+    const agy = fnBody(ci, /async function classifyAntigravity\(/);
+    const steps = ["isRoyalSwarmInternalPrompt(agyFirstPrompt(first))", 'if (isAgyCliRow(row) && note.state === "absent") return { kind: "headless"', 'if (isAgyWorkerRow(row)) return { kind: "subagent"', 'if (note.state === "present") return { kind: note.archived ? "archived" : "chat"', 'if (!(await hasAgyMetadata(dataRoot))) return { kind: "chat"', 'return { kind: "unconfirmed"'];
+    if (!steps.every((s, i) => agy.includes(s) && (!i || order(agy, steps[i - 1], s))) || (agy.match(/"chat"/g) || []).length !== 2) p.push("server/chat_import.mjs: classifyAntigravity() must check its evidence in the V2M-09 order and call a log a chat only for its annotation or a folder without any metadata");
+    const cls = fnBody(ci, /export async function classifyChat\(/);
+    if (!/if \(c\.source === "antigravity"\) return classifyAntigravity\(/.test(cls)) p.push("server/chat_import.mjs: classifyChat() must leave Antigravity logs to classifyAntigravity()");
+    if (!/safeStat\(c\.file\)\?\.size\) > CLAUDE_HEAD_BYTES\)/.test(cls) || !/o = await readClaudeOpening\(c\.file\);/.test(cls) || !/entry \? \/\^sdk\/i\.test\(entry\) : origin === "sdk"/.test(cls)) p.push("server/chat_import.mjs: a Claude log whose head does not say how it was started must be read on, and an SDK run stays hidden");
+    if (!/first = await readFirstLine\(c\.file/.test(cls)) p.push("server/chat_import.mjs: a Codex first record cut by the head must be read whole");
+    if (!/try \{ cls = await classifyChat\(c, \{ zstd \}\); \} catch/.test(fnBody(ci, /export async function scanImportableChats\(/))) p.push("server/chat_import.mjs: one log that cannot be read must never end the Import list");
+    const am = src("server/agy_metadata.mjs");
+    if (!am || /homedir\(|immutable|-shm|\b(?:writeFile|appendFile|rename|unlink|utimes|truncate)(?:Sync)?\(/.test(am)) p.push("server/agy_metadata.mjs: the folder comes from the caller, immutable=1 is never used (it skips the -wal) and nothing is written");
+    const copy = fnBody(am, /async function readCopy\(/);
+    if ((am.match(/new DatabaseSync\(/g) || []).length !== 1 || !/new DatabaseSync\(dst, \{ readOnly: true \}\)/.test(copy) || !order(copy, "copyFile(db, dst)", "new DatabaseSync(") || !/copyFile\(`\$\{db\}-wal`, `\$\{dst\}-wal`\)/.test(copy) || !/\(await fingerprint\(db\)\) !== before/.test(copy) || !/finally \{[\s\S]*fsp\.rm\(dir,/.test(copy)) p.push("server/agy_metadata.mjs: only a temp copy of the database and its -wal is opened, checked for changes and removed in finally");
+    if (!/row\.agentName \|\| row\.parentId \|\| row\.depth > 0/.test(am)) p.push("server/agy_metadata.mjs: a named agent, a parent or a depth marks a worker (research workers have depth 0)");
+    if (!/state: e\?\.code === "ENOENT" \? "absent" : "unreadable"/.test(fnBody(am, /export async function readAgyAnnotation\(/))) p.push("server/agy_metadata.mjs: only a missing annotation is absent, a locked one is unreadable");
+    const sf = fnBody(src("server/live_sync.mjs"), /async syncFile\(/);
+    if (!order(sf, 'if (kind === "unconfirmed" || kind === "archived") return {};', 'if (kind !== "chat") { this.record(')) p.push("server/live_sync.mjs: an unconfirmed or archived log gets no fingerprint, so it is looked at again");
+    const cl = src("server/agy_import_cleanup.mjs");
+    const go = fnBody(cl, /export async function runAgyImportCleanup\(/);
+    if (!order(go, "store.writeCleanupBackup(dest);", "t.archived = true;") || !order(go, "store.writeCleanupBackup(dest);", "store.deleteThreads(group);") || !/if \(!fs\.existsSync\(dest\)\) throw/.test(go) || !order(go, "REMOVE_GROUP).filter(still);", "store.deleteThreads(group);")) p.push("server/agy_import_cleanup.mjs: a written backup comes before the first change, and each chat is checked again right before it is deleted");
+    if (!order(fnBody(cl, /async function judgeAntigravity\(/), 'if (note.state === "present") return worker ? "keep" : "archive";', 'return worker ? "remove" : "keep";') || !/\/\^sdk\/i\.test\(o\.entrypoint \|\| ""\) && o\.turnOrigin === "sdk" && o\.turns === 0/.test(fnBody(cl, /async function judgeClaude\(/))) p.push("server/agy_import_cleanup.mjs: a delete needs both proofs");
+    const own = fnBody(cl, /function isUnclaimed\(/);
+    if (!["store.isUntouchedImport(t)", "!t.pinned", "!t.titleCustomized", "!t.projectId", "!t.archived"].every((s) => own.includes(s))) p.push("server/agy_import_cleanup.mjs: a chat the user continued, pinned, renamed, filed or archived is never cleaned up");
+    out.push(verdict("v2_modules:chat-import-proven-origin", p));
   }
   return out;
 }

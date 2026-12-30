@@ -8,9 +8,9 @@
 //  - accounts.json stores metadata only: { id, provider, label, configDir, active, createdAt }.
 //    API keys, tokens and passwords are never accepted, read or written.
 
-import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { writeFileAtomic } from "./atomic_file.mjs";
 import { isUncPath } from "./local_open.mjs";
 import { createSafeJson, isPlainObject, wrongShape } from "./safe_json_store.mjs";
 
@@ -87,17 +87,7 @@ function sanitizePolicy(p) {
   return out;
 }
 
-function atomicWriteJson(file, data) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  try { // v1.1.11: a write that fails half-way leaves no temporary file either
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n", "utf8");
-    fs.renameSync(tmp, file);
-  } catch (e) {
-    try { fs.unlinkSync(tmp); } catch {}
-    throw e;
-  }
-}
+const atomicWriteJson = (file, data) => writeFileAtomic(file, `${JSON.stringify(data, null, 2)}\n`);
 
 export function createAccountStore({ dataDir, now = Date.now } = {}) {
   if (typeof dataDir !== "string" || !dataDir) throw new Error("dataDir is required");

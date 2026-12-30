@@ -63,6 +63,13 @@ CREATE TABLE IF NOT EXISTS studio_memory (
   source TEXT NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, superseded_by TEXT, created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS studio_memory_dept ON studio_memory(dept_id, created_at);
+CREATE TABLE IF NOT EXISTS project_memory (
+  id TEXT PRIMARY KEY, project_id TEXT NOT NULL, project_path TEXT, topic_key TEXT NOT NULL, kind TEXT NOT NULL,
+  text TEXT NOT NULL, locked INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL, source_thread_id TEXT,
+  rev INTEGER NOT NULL DEFAULT 1, superseded_by TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS project_memory_active ON project_memory(project_id, topic_key) WHERE superseded_by IS NULL;
+CREATE INDEX IF NOT EXISTS project_memory_path ON project_memory(project_path);
 CREATE TABLE IF NOT EXISTS studio_directives (
   id TEXT PRIMARY KEY, project_id TEXT NOT NULL, job_id TEXT, message_id TEXT, text TEXT NOT NULL, sha256 TEXT NOT NULL,
   amends_id TEXT, created_at INTEGER NOT NULL

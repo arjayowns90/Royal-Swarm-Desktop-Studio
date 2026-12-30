@@ -214,7 +214,7 @@ describe("Claude Code import", () => {
     const home = tmp("claude"); makeClaude(home);
     const scan = await CI.scanImportableChats({ homeDir: home, sources: ["claude"] });
     assert.deepEqual(scan.chats.map((c) => c.id).sort(), [CL_REAL, CL_FORK].sort());
-    assert.deepEqual(scan.hidden, { headless: 1, subagent: 1, scheduled: 1, released: 1, royalswarm: 0 });
+    assert.deepEqual(scan.hidden, { headless: 1, subagent: 1, scheduled: 1, released: 1, royalswarm: 0, archived: 0, unconfirmed: 0 });
     const byId = Object.fromEntries(scan.chats.map((c) => [c.id, c]));
     assert.equal(byId[CL_REAL].title, "Sample thread Bravo", "LAST custom-title line wins");
     assert.equal(byId[CL_FORK].title, "Sample thread Bravo (fork)", "fork: file stem is the id, <stem>/custom-title.json is its title");
@@ -507,7 +507,7 @@ describe("HTTP: startup re-import + GET /api/import/chats + POST /api/import/res
       assert.equal(ag.title, "Sample \"Alpha\" — thread");
       const list = await (await fetch(app.url + "/api/import/chats")).json();
       assert.equal(list.chats.length, 5); assert.ok(list.chats.every((c) => c.alreadyImported && !c.hidden));
-      assert.deepEqual(list.hidden, { headless: 2, subagent: 3, scheduled: 1, released: 1, royalswarm: 0 });
+      assert.deepEqual(list.hidden, { headless: 2, subagent: 3, scheduled: 1, released: 1, royalswarm: 0, archived: 0, unconfirmed: 0 });
       const all = await (await fetch(app.url + "/api/import/chats?all=1")).json();
       assert.equal(all.chats.filter((c) => c.hidden).length, 6, "released sessions' logs still exist here, so all 6 hidden runs are listable");
       // the CLI keeps writing: rescan picks up the new turn (thread id kept)

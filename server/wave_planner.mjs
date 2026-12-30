@@ -9,9 +9,9 @@ export const REVIEW_FLAGS_MAX_CHARS = 1500;
 export const BLOCKED_QUESTION_MAX_CHARS = 400;
 
 const EFFORT_RANK = Object.freeze({ low: 1, medium: 2, high: 3, xhigh: 4, max: 5, ultra: 6 });
-const QUEEN_MARKER_LINE_RE = /^([^\S\r\n\u2028\u2029]*(?:#+[^\S\r\n\u2028\u2029]*)?\**)(REPLY_TO_USER|DISPATCH_PLAN|PLANNED_OPS|REVIEW_SCORES|PERMISSION_REQUESTS|USER_QUESTIONS|QUICK_LAUNCH|WORKER_ACTIONS|APP_LOOKUP|APP_ACTIONS|DEPT_DISPATCH|DEPT_REPORT|DEPT_PROPOSE_CLIMB|SHARED_FILE_REQUEST)\b/gm;
+const QUEEN_MARKER_LINE_RE = /^([^\S\r\n\u2028\u2029]*(?:#+[^\S\r\n\u2028\u2029]*)?\**)(REPLY_TO_USER|DISPATCH_PLAN|PLANNED_OPS|REVIEW_SCORES|PERMISSION_REQUESTS|USER_QUESTIONS|QUICK_LAUNCH|WORKER_ACTIONS|APP_LOOKUP|APP_ACTIONS|PROJECT_MEMORY|DEPT_DISPATCH|DEPT_REPORT|DEPT_PROPOSE_CLIMB|SHARED_FILE_REQUEST)\b/gm;
 /** Every marker that makes the server DO something. REPLY_TO_USER only shows text, so it is not in here. */
-const ACTION_MARK_RE = /\b(?:DISPATCH_PLAN|PLANNED_OPS|REVIEW_SCORES|PERMISSION_REQUESTS|USER_QUESTIONS|QUICK_LAUNCH|WORKER_ACTIONS|APP_LOOKUP|APP_ACTIONS|DEPT_DISPATCH)\b/g;
+const ACTION_MARK_RE = /\b(?:DISPATCH_PLAN|PLANNED_OPS|REVIEW_SCORES|PERMISSION_REQUESTS|USER_QUESTIONS|QUICK_LAUNCH|WORKER_ACTIONS|APP_LOOKUP|APP_ACTIONS|PROJECT_MEMORY|DEPT_DISPATCH)\b/g;
 const BLOCKED_LINE_RE = /^BLOCKED:\s*(.+)$/i;
 
 // v2.10.0 (ACT-02), v2.12.2 (WRK-32): a marker inside a code block, an indented block or a quote is something Queen Bee shows, not
@@ -67,6 +67,9 @@ export function pathsOverlap(a, b) {
   if (a === b) return true;
   return a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
 }
+
+/** v1.2.0 (CTX-12): `contextTokens` of a task counts only as a positive whole JSON number. "200K", "200000", 1.5 and true are nothing. */
+export const cleanContextTokens = (v) => (typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : null);
 
 /** Sanitize an item's optional `owns` array (normalized, deduplicated, bounded). */
 export function cleanOwns(raw, opts = {}) {
@@ -317,6 +320,7 @@ export function planWave(items, { parallel = false, worktrees = true, caseInsens
     const first = norm[members[0]].item;
     const allOwns = [...new Set(members.flatMap((m) => norm[m].owns))];
     const contracts = [...new Set(members.map((m) => norm[m].contract).filter(Boolean))];
+    const contextTokens = Math.max(0, ...members.map((m) => cleanContextTokens(norm[m].item.contextTokens) || 0)); // the biggest part decides
     let effort = first.effort || null;
     let heavy = first.heavy === true;
     let gpu = first.gpu === true;
@@ -347,6 +351,7 @@ export function planWave(items, { parallel = false, worktrees = true, caseInsens
       ...(baseName ? { name: baseName } : {}),
       task: combinedTask,
       ...(effort ? { effort } : {}),
+      ...(contextTokens ? { contextTokens } : {}),
       heavy,
       ...(gpu ? { gpu: true } : {}),
       ...(allOwns.length ? { owns: allOwns } : { unclaimedOwns: true }),

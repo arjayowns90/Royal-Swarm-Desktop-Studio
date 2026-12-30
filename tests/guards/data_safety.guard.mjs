@@ -32,8 +32,35 @@ const BACKUP_NAME_ALLOWED = [
 /** DAT-21: every small JSON file of the data folder and the module that opens it through createSafeJson(). A new store is added here. */
 const SAFE_JSON_STORES = Object.freeze({
   "server/account_pool.mjs": 2, "server/keystore.mjs": 1, "server/peer_collab.mjs": 2, "server/plugins.mjs": 1, "server/remote_gateway.mjs": 1, "server/royal_sky.mjs": 1,
-  "server/scheduler.mjs": 1, "server/storage_hygiene.mjs": 1, "server/ui_memory.mjs": 1, "server/v2_routes.mjs": 1, "server/voice_models.mjs": 1,
+  "server/scheduler.mjs": 1, "server/storage_hygiene.mjs": 1, "server/ui_memory.mjs": 1, "server/v2_routes.mjs": 1, "server/voice_models.mjs": 1, "server/workflows.mjs": 2,
 });
+
+/**
+ * DAT-21 (v1.2.0): who still moves a temporary file or folder over the real one by itself, how often and why. Everyone else uses
+ * server/atomic_file.mjs. The list only shrinks: one more fails, and one less fails until the number here is lowered too.
+ */
+const PRIVATE_ATOMIC_WRITERS = Object.freeze({
+  "server/appearance.mjs": [1, "the chat background, with its own retry"],
+  "server/backgrounds.mjs": [1, "a panel picture"],
+  "server/backup_sync.mjs": [4, "exclusive backup files, a restored database and a staging folder"],
+  "server/chat_import.mjs": [1, "an imported picture; one that another import just wrote is fine too"],
+  "server/db_migrate.mjs": [3, "the marker and the database itself, swapped under its own retry"],
+  "server/extensions.mjs": [1, "a whole folder"],
+  "server/local_image_cli.mjs": [1, "an exclusive picture in the user's folder"],
+  "server/media_store.mjs": [1, "a finished media file that was checked first"],
+  "server/media_upscale.mjs": [1, "a whole folder"],
+  "server/methods.mjs": [1, "files of the user's project"],
+  "server/methods_upgrade.mjs": [1, "a file of the user's project"],
+  "server/password_vault.mjs": [1, "asynchronous, with a rename the tests replace"],
+  "server/plugins.mjs": [1, "a whole folder"],
+  "server/proof_capture.mjs": [1, "a checked copy from another drive"],
+  "server/scoped_snapshots.mjs": [3, "exclusive blobs, durable manifests and the swap of a restored file"],
+  "server/state_store.mjs": [1, "a copied file whose hash was checked"],
+  "server/storage_hygiene.mjs": [1, "the checked database copy"],
+  "server/telemetry.mjs": [2, "high-rate usage files, with their own retry"],
+  "server/voice_models.mjs": [2, "a whole folder, and the file of this PC with its own durable write"],
+});
+const TEMP_RENAME = /\brename\w*\(\s*(?:tmp|temp|stag)\w*\s*,/g;
 
 export const guardMeta = {
   id: "data_safety",
@@ -58,7 +85,7 @@ export const guardMeta = {
     "data_safety:clean-data-layout",
     "data_safety:legacy-data-copied-once", "data_safety:legacy-cleanup-verified",
     "data_safety:vault-never-reset", "data_safety:worker-secrets-masked", "data_safety:diff-secrets-hidden",
-    "data_safety:one-server-per-folder", "data_safety:safe-json-stores", "data_safety:undo-keeps-user-files",
+    "data_safety:one-server-per-folder", "data_safety:safe-json-stores", "data_safety:undo-keeps-user-files", "data_safety:project-memory",
   ],
 };
 
@@ -656,6 +683,16 @@ export async function run(ctx) {
     if (!/replace\(\/\^\\uFEFF\/, ""\)/.test(s)) p.push(`${S}: a byte mark in front of the text is not damage`);
     if (!/if \(status === "busy"\) throw unavailable\(/.test(s) || !/try \{ keepOriginal\(\); \} catch \(e\) \{ throw unavailable\(/.test(s) || !/if \(status === "busy" \|\| \(original && !copied\)\) throw unavailable\(/.test(s)) p.push(`${S}: nothing is written over a file that cannot be read, nor over a damaged one without a copy`);
     if (!/backupFile\(dataDir, `\$\{prefix\}\$\{at\}`\), original, \{ flag: "wx", mode: 0o600 \}/.test(s)) p.push(`${S}: the damaged original is copied byte for byte and replaces no older copy`);
+    // v1.2.0: one writer for whole files, in a leaf that can never be part of an import circle
+    const A = "server/atomic_file.mjs"; const leaf = stripJsComments(ctx.text(A) || "");
+    for (const m of leaf.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*)["'`]([^"'`]+)["'`]/g)) if (!m[1].startsWith("node:")) p.push(`${A}: may import node: modules only, found ${m[1]}`);
+    for (const n of ["renameWithRetry", "writeFileAtomic", "writeJsonAtomic"]) if (!leaf.includes(`export function ${n}(`)) p.push(`${A}: must export ${n}()`);
+    for (const f of new Set([...ctx.files.keys(), ...Object.keys(PRIVATE_ATOMIC_WRITERS)])) {
+      if (!/^server\/.+\.mjs$/.test(f) || f === A) continue;
+      const found = (ctx.files.get(f) || "").match(TEMP_RENAME)?.length || 0; const allowed = Object.hasOwn(PRIVATE_ATOMIC_WRITERS, f) ? PRIVATE_ATOMIC_WRITERS[f][0] : 0;
+      if (found > allowed) p.push(`${f}: ${found} private temp-file rename(s), ${allowed} allowed: use writeFileAtomic() of ${A}`);
+      if (found < allowed) p.push(`${f}: only ${found} private temp-file rename(s) left: lower its number in PRIVATE_ATOMIC_WRITERS (tests/guards/data_safety.guard.mjs)`);
+    }
     // browser_data.json keeps its own reader (DAT-07), with the same promises
     if (!/replace\(\/\^\\uFEFF\/, ""\)/.test(bstore) || !/\.corrupt-\$\{/.test(bstore) || !/if \(damaged \|\| repaired\)|repaired = true/.test(bstore)) p.push("server/browser_store.mjs: a damaged or repaired browser_data.json is copied before it is written");
     // v1.1.11: a scheduled run is claimed on the disk before anything is started, so a file that cannot be written never costs a second paid run
@@ -689,6 +726,23 @@ export async function run(ctx) {
     if (!/for \(const \[k, l\] of oldNames\)/.test(snap) || !/ctx\.links\.has\(keyOf\(segs\.slice\(0, i \+ 1\)\.join\("\/"\)\)\)\)\) return skip\("link"\);/.test(snap)) p.push("server/scoped_snapshots.mjs: a link that is gone is a change too, and what took its place is never removed");
     if (!/for \(const l of scan\.links\)/.test(snap) || !/const blocker = firstInside\(target, relPath\);/.test(snap)) p.push("server/scoped_snapshots.mjs: a new link is a change, and a folder in a file's place is looked into first");
     out.push(verdict("data_safety:undo-keeps-user-files", p));
+  }
+
+  // CTX-13 (v1.2.0): the project notepad: the user's lock, the limits, the pin, and Smart Compact that archives first and never hangs
+  {
+    const p = []; const M = "server/project_memory.mjs"; const S = "server/smart_compact.mjs"; const O = "server/orchestrator.mjs";
+    const mem = stripJsComments(ctx.text(M) || ""); const sc = stripJsComments(ctx.text(S) || ""); const o = stripJsComments(orch);
+    if (!mem.includes('${byModel ? "AND locked = 0 " : ""}AND superseded_by IS NULL') || (mem.match(/retire\(row, op\.ifRev, [^\n]*, true\);/g) || []).length !== 2) p.push(`${M}: a model's change must carry the lock and the version in the SQL condition itself`);
+    if (!/if \(op\.kind === "user_rule" && !isQuote\(op\.text\)\) throw/.test(mem)) p.push(`${M}: a rule of the user must be the user's own words`);
+    for (const [name, n] of [["MEMORY_MAX_ENTRIES", 40], ["MEMORY_TEXT_BYTES", 400], ["MEMORY_BLOCK_BYTES", 8192], ["MEMORY_MAX_OPS", 6]]) if (num(new RegExp(`export const ${name} = ([\\d_]+);`), mem) !== n) p.push(`${M}: ${name} must be ${n}`);
+    if ((mem.match(/\bmustFit\(projectId, /g) || []).length !== 4 || !/Math\.min\(MEMORY_BLOCK_BYTES, Number\(usableTokens\) \* 0\.05 \* 4, Number\(promptBytes\) \* 0\.1\)/.test(mem)) p.push(`${M}: every way in checks the limits, and a small window gets a small notepad`);
+    if (!/return Math\.max\(0, \.\.\.\[note, pad\]\.filter\(/.test(stripJsComments(meter))) p.push("server/context_meter.mjs: pinnedBytes() must protect the notepad like the Fresh Start note");
+    if (!/else if \(!turn\?\.memoryFrom\) out = no\(/.test(o) || !/if \(turn && userTurn\(options\) && project\?\.id && [^\n]*this\.mode\(threadId\) !== "readonly"\) turn\.memoryFrom = true;/.test(o)) p.push(`${O}: only a turn the user started, outside a Read-Only chat, may change the notepad`);
+    if (!/return \{ text: known === hash \? "" : text \|\| \(known \? EMPTY_MEMORY : ""\), hash \};/.test(o)) p.push(`${O}: a new session gets the notepad, a resumed one only a changed or emptied one`);
+    if (!/store\.setMessages\(threadId, next, \{ requireArchive: true \}\);/.test(sc) || !/Promise\.race\(\[work\(\)\.catch\([^\n]*, limit\]\)/.test(sc) || !/seats: \[\]/.test(sc) || !/readOnly: true, cwd: dir, threadId: null/.test(sc)) p.push(`${S}: archive first, one read-only run of the low-cost seat, and a time limit`);
+    if (num(/export const SYNC_TIMEOUT_AUTO_MS = ([\d_]+);/, sc) > 45_000 || num(/export const SYNC_TIMEOUT_MANUAL_MS = ([\d_]+);/, sc) > 60_000) p.push(`${S}: compaction waits at most 45 or 60 seconds for the notepad`);
+    if (!/if \(facts\) return \{ ok: false, staged: false, needsConfirm: "project_notepad"/.test(stripJsComments(bsync))) p.push("server/backup_sync.mjs: a restore that would drop the notepad must ask first");
+    out.push(verdict("data_safety:project-memory", p));
   }
 
   return out;

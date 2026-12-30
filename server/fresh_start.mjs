@@ -168,10 +168,11 @@ export function createFreshStart({ store, orchestrator, busyReason, endNow = () 
   const drafting = new Set();
 
   /** Why this chat cannot be replaced right now, or null. Synchronous, so nothing can start between the check and the save. */
-  function blocked(threadId) {
+  function blocked(threadId, { compacting = false } = {}) {
     const orch = orchestrator();
     const t = store.getThread(threadId);
-    if (endNow()) return "END NOW is active. Switch it off first.";
+    // compacting works during END NOW: it starts nothing then (smart_compact.mjs skips its run)
+    if (!compacting && endNow()) return "END NOW is active. Switch it off first.";
     if (orch.isThreadBusy(threadId) || orch.hasQueued(threadId) || (store.state.workers || []).some((w) => w?.threadId === threadId && ["working", "queued", "starting"].includes(w.status)))
       return "This chat is still working. Wait until it is finished, or stop it first.";
     const studio = busyReason(threadId);

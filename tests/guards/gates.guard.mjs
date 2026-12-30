@@ -10,7 +10,7 @@ import { blockAfter, matchParen, stripJsComments, verdict } from "./_scan.mjs";
 export const guardMeta = {
   id: "gates",
   mechanism: "Workers",
-  rules: ["gates:run-guards-wired", "gates:release-readme-gallery", "gates:github-page-plain-text", "gates:release-paths-stripped"],
+  rules: ["gates:run-guards-wired", "gates:release-readme-gallery", "gates:github-page-plain-text", "gates:release-paths-stripped", "gates:release-test-receipt"],
 };
 
 const RUNNER = "scripts/run_guards.mjs";
@@ -35,6 +35,42 @@ function topLevel(block) {
   return out;
 }
 const importsGate = (src) => /import\s*\{[^}]*\brunGuardsGate\b[^}]*\}\s*from\s*["']\.\/run_guards\.mjs["']/.test(src);
+
+/** WRK-43: publishing needs a full test pass on exactly the files of HEAD. The rules of the receipt are judged by what the scanned text does. */
+async function testReceipt(ctx, publishPath) {
+  const RC = "scripts/release_check.mjs"; const PR = "scripts/publish_release.mjs"; const MT = "tests/guards_mutation.test.mjs"; const p = [];
+  const pub = stripJsComments(ctx.text(PR) || "");
+  if (!/import\s*\{[^}]*\btestReceiptPreflight\b[^}]*\}\s*from\s*["']\.\/release_check\.mjs["']/.test(pub)) p.push(`${PR}: must import testReceiptPreflight from ./release_check.mjs`);
+  const at = topLevel(publishPath).search(/(?<=[;{}]\s*)const\s+receipt\s*=\s*testReceiptPreflight\s*\(/);
+  const stop = at < 0 ? null : /^const\s+receipt\s*=\s*testReceiptPreflight\(\)\s*;\s*if\s*\(\s*!receipt\.ok\s*\)\s*(?=\{)/.exec(publishPath.slice(at));
+  if (!stop) p.push(`${PR}: main() must always call testReceiptPreflight(), outside any condition (also with --skip-git-check), and test !receipt.ok right after it`);
+  else {
+    const branch = topLevel(blockAfter(publishPath, at + stop[0].length));
+    if (/\breturn\b|\bprocess\.exit\(\s*0?\s*\)/.test(branch) || !/(?<=[;{}]\s*)process\.exit\(\s*1\s*\)/.test(branch)) p.push(`${PR}: a refused receipt must always end with process.exit(1)`);
+    const guard = gateCallIndex(publishPath); const git = publishPath.search(/\bgitPreflight\s*\(/); const hub = publishPath.search(/\b(?:gh|listAllReleases|deleteRelease|uploadWithRetry)\s*\(/);
+    if (guard < 0 || git < 0 || at < guard || at < git || (hub >= 0 && hub < at)) p.push(`${PR}: the receipt is checked after the guards and the git preflight, and before the first GitHub call`);
+  }
+  if (ctx.json("package.json")?.scripts?.["release:check"] !== `node ${RC}`) p.push(`package.json: 'release:check' must run node ${RC}`);
+  try {
+    const M = await import(`data:text/javascript;base64,${Buffer.from(ctx.text(RC) || "", "utf8").toString("base64")}`);
+    if (M.RELEASE_RUNS.testAll.args.join(" ") !== "scripts/test_tiers.mjs all" || M.RELEASE_RUNS.cargo.args.join(" ") !== "test --locked") p.push(`${RC}: a full pass is the unfiltered test:all and cargo test --locked`);
+    const tree = "a".repeat(40); const here = { tree, clean: true };
+    const good = { version: M.RECEIPT_VERSION, ok: true, tree, testAll: { ok: true, tiers: { fast: "passed", integration: "passed", browser: "passed" } }, cargo: { ok: true, passed: 1 }, mutationCases: M.MUTATION_CASE_FLOOR, finishedAt: "2026-01-01T00:00:00Z" };
+    if (M.receiptProblems(good, here).length) p.push(`${RC}: a complete receipt for this tree must be accepted`);
+    const bad = [["a missing receipt", null], ["a failed pass", { ...good, ok: false }], ["other files", { ...good, tree: "b".repeat(40) }], ["a missing tier", { ...good, testAll: { ok: true, tiers: { fast: "passed", integration: "passed" } } }], ["a failed test:all", { ...good, testAll: { ...good.testAll, ok: false } }],
+      ["no Rust tests", { ...good, cargo: { ok: true, passed: 0 } }], ["failed Rust tests", { ...good, cargo: { ok: false, passed: 1 } }], ["too few mutation cases", { ...good, mutationCases: M.MUTATION_CASE_FLOOR - 1 }]];
+    for (const [what, r] of bad) if (!M.receiptProblems(r, here).length) p.push(`${RC}: receiptProblems() must refuse ${what}`);
+    if (!M.receiptProblems(good, { ...here, clean: false }).length) p.push(`${RC}: receiptProblems() must refuse a tree with changed files`);
+    const asked = []; const state = M.treeState((args) => { asked.push(args.join(" ")); return ""; });
+    if (state.clean !== true || !asked.includes("rev-parse HEAD^{tree}") || !asked.includes("status --porcelain")) p.push(`${RC}: the receipt is tied to HEAD^{tree} and a clean tree`);
+    const cases = (ctx.text(MT) || "").match(/^    \["[a-z0-9_]+:/gm)?.length || 0;
+    if (!(M.MUTATION_CASE_FLOOR >= cases) || !/\n    assert\.ok\(cases\.length >= MUTATION_CASE_FLOOR,/.test(ctx.text(MT) || "")) p.push(`${RC}, ${MT}: MUTATION_CASE_FLOOR must cover all ${cases} listed cases, and the test must hold it`);
+  } catch (e) { p.push(`${RC}: self-test failed: ${e?.message || e}`); }
+  const order = blockAfter(stripJsComments(ctx.text(RC) || ""), (stripJsComments(ctx.text(RC) || "")).indexOf("} = {}) {", (stripJsComments(ctx.text(RC) || "")).indexOf("export async function runReleaseCheck(")) + 8);
+  const gone = order.indexOf("fs.rmSync(file, { force: true });"); const ran = order.indexOf("await run(");
+  if (gone < 0 || ran < gone) p.push(`${RC}: the old receipt is deleted before the first test starts`);
+  return p;
+}
 
 /** WRK-39 (v1.0.0): a release is built by one script that takes the builder's own folders out of the program and checks it. */
 function releasePaths(ctx) {
@@ -224,6 +260,7 @@ export async function run(ctx) {
     verdict("gates:run-guards-wired", bad),
     verdict("gates:release-readme-gallery", gal),
     verdict("gates:release-paths-stripped", releasePaths(ctx)),
+    verdict("gates:release-test-receipt", await testReceipt(ctx, publishPath)),
     verdict("gates:github-page-plain-text", plain, `${PLAIN_TEXT_DOCS.length} files without emoji`),
   ];
 }

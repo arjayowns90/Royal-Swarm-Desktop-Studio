@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { writeFileAtomic } from "./atomic_file.mjs";
 import { BACKUPS_DIR, findBackupFile } from "./data_layout.mjs";
 import { DB_FILENAME, LEGACY_DB_FILENAME } from "./db_store.mjs"; // the older app keeps the old name, this app's copy gets the new one
 import { LEGACY_LAST_GOOD_DB_NAME } from "./storage_hygiene.mjs";
@@ -217,9 +218,7 @@ function cleanupPlan({ doubt, pending, source, verifiedFiles }) {
 }
 
 function saveMarker(dataDir, marker) {
-  const file = path.join(dataDir, IMPORT_MARKER);
-  fs.writeFileSync(`${file}.tmp`, `${JSON.stringify(marker, null, 2)}\n`, "utf8");
-  fs.renameSync(`${file}.tmp`, file);
+  writeFileAtomic(path.join(dataDir, IMPORT_MARKER), `${JSON.stringify(marker, null, 2)}\n`);
 }
 
 /**

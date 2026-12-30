@@ -480,9 +480,9 @@ stream sentence by sentence and must never clip, truncate or stall (AUD-06, AUD-
 - Safe-Wrapper: `cmdQuote()` in `server/subprocess.mjs`
 
 ### WRK-02: Coding bees receive their matching design rules
-- Applies-To: server/orchestrator.mjs, server/design_rules.mjs
+- Applies-To: server/orchestrator.mjs, server/design_rules.mjs, server/studio.mjs, docs/BUILDER_CARDS.md, scripts/builder_brief.mjs
 - Guard: workers:design-rules-injected
-- Rule: Every code/fix/build/test bee brief includes `resolveDesignRulesForTask()` output: only the rules whose `Applies-To` or mechanism keywords match its files and task, with a compact pointer when nothing matches.
+- Rule: Every code/fix/build/test bee brief includes `resolveDesignRulesForTask()` output: only the rules whose `Applies-To` or mechanism keywords match its files and task, with a compact pointer when nothing matches. v1.2.0: Honey Climb and Ever-Buzz workers get the same block, and `scripts/builder_brief.mjs` prints it for a session outside the app. The block has at most 4000 characters. Rules of the exact file come first, a rule that does not fit in full keeps a short line, and the rest is named by its ID; `ruleIds` lists only rules that have a line. At most 2 cards of `docs/BUILDER_CARDS.md` go with it.
 
 ### WRK-03: Fix bees leave regression protection
 - Applies-To: server/orchestrator.mjs, server/design_rules.mjs, server/wave_planner.mjs
@@ -505,9 +505,9 @@ stream sentence by sentence and must never clip, truncate or stall (AUD-06, AUD-
 - Rule: At most 5 rules project-wide may use `Guard: MANUAL`; anything checkable gets a real guard.
 
 ### WRK-07: Rules follow the shared contract format
-- Applies-To: docs/DESIGN_RULES.md
+- Applies-To: docs/DESIGN_RULES.md, docs/BUILDER_CARDS.md
 - Guard: doc_sync:contract-format
-- Rule: Every rule sits under a `## Mechanism:` section with a unique `### <RULE-ID>: <Title>` heading and non-empty `Applies-To:`, `Guard:` and `Rule:` lines. An optional `Exceptions:` line lists predicate ids of `PREDICATES` in `server/methods.mjs`, separated by `;`, each with its meaning in brackets; WRK-23 and MTH-01 to MTH-08 must have one.
+- Rule: Every rule sits under a `## Mechanism:` section with a unique `### <RULE-ID>: <Title>` heading and non-empty `Applies-To:`, `Guard:` and `Rule:` lines. `docs/BUILDER_CARDS.md` holds at most 6 cards with 6 bullets and 700 characters each, and every path pattern on a card matches a file. An optional `Exceptions:` line lists predicate ids of `PREDICATES` in `server/methods.mjs`, separated by `;`, each with its meaning in brackets; WRK-23 and MTH-01 to MTH-08 must have one.
 
 ### WRK-08: Pre-ship checklist
 - Applies-To: src-tauri/**, web/**, server/**, scripts/**
@@ -1254,6 +1254,12 @@ Pictures such as the hive on the start-up splash are flat, but people read them 
 - Rule: A strike never darkens the hive slabs or drops a brown/grey shadow over them (`SLAB_DIM`, `bodyCut`, `dusk()`, `night()` stay banned) and never dims the crown glint. Instead, the warm orange ambient glow (`.halo`, `.glow`, `.seams`, `#fx-canvas` warm glow, and golden floor reflection) yields via `--duck` during a strike so the blazing bluish-white surge (`.elecaura`, `.flashbloom`, and `spillLight()` -> `addSpill(fx)` with `lighter` before `cutCrownFrom(fx)`) completely overpowers the orange hue without mixing into muddy grey-violet. `spillLight()` prepares its volumetric seam rays, bloom and slab rims in its own buffers and never writes to `out`; `addSpill()` only adds them on `#fx-canvas` via `lighter` scaled by `SPILL_GAIN`.
 - Safe-Wrapper: `spillLight()` + `addSpill()` in `web/splash.js`
 
+### WRK-43: A release needs a full test pass on exactly its files
+- Applies-To: scripts/release_check.mjs, scripts/publish_release.mjs, scripts/run_guards.mjs, tests/guards_mutation.test.mjs, package.json
+- Guard: gates:release-test-receipt
+- Rule: No release, patches included, is published without a full pass of `test:all` and `cargo test --locked` on the files of `HEAD`. `npm run release:check` (`scripts/release_check.mjs`) needs a clean tree, deletes the old receipt first, runs both without any filter, looks at the tree again and only then writes `.git/rsds-test-receipt.json` with the `HEAD^{tree}` id, the three tiers, the Rust tests, the number of mutation cases and the time. `testReceiptPreflight()` in `scripts/publish_release.mjs` runs after the guards, the plain text check and the git preflight and before the first GitHub call, outside the `--skip-git-check` branch. A missing, failed, partial or older receipt, too few mutation cases or a changed tree refuses. `MUTATION_CASE_FLOOR` only goes up. Order: finish everything, commit, `release:check`, `release:build`, push, publish; a changed file after the commit needs a new commit and a new check. The mutation test runs every case, each with the one guard that owns its rule (`loadGuards()` and `exact` in `scripts/run_guards.mjs`); gates and the command line always run every guard.
+- Safe-Wrapper: `runReleaseCheck()` + `testReceiptPreflight()` in `scripts/release_check.mjs`
+
 ---
 
 ## Mechanism: Data & Isolation
@@ -1381,10 +1387,10 @@ wrappers so async waits, exits, retries, or fallback paths never lose or leak da
 - Safe-Wrapper: `acquireDataLock()` in `server/data_lock.mjs`
 
 ### DAT-21: A small JSON file that cannot be read is never taken for an empty one
-- Applies-To: server/safe_json_store.mjs, server/account_pool.mjs, server/keystore.mjs, server/peer_collab.mjs, server/plugins.mjs, server/remote_gateway.mjs, server/royal_sky.mjs, server/scheduler.mjs, server/storage_hygiene.mjs, server/ui_memory.mjs, server/v2_routes.mjs, server/voice_models.mjs, server/browser_store.mjs
+- Applies-To: server/safe_json_store.mjs, server/account_pool.mjs, server/keystore.mjs, server/peer_collab.mjs, server/plugins.mjs, server/remote_gateway.mjs, server/royal_sky.mjs, server/scheduler.mjs, server/storage_hygiene.mjs, server/ui_memory.mjs, server/v2_routes.mjs, server/voice_models.mjs, server/workflows.mjs, server/atomic_file.mjs, server/browser_store.mjs
 - Guard: data_safety:safe-json-stores
-- Rule: Every store in `SAFE_JSON_STORES` (the guard) opens its file through `createSafeJson()`. Only a missing file means "nothing saved yet". A file another program holds is tried again for a moment; until it can be read, a change is refused with 409 `STORE_UNAVAILABLE` and nothing is written. A damaged file, one with the wrong shape and one in which single entries had to be left out are copied byte for byte to `backups/<name>.corrupt-<time>` before the first write; without that copy nothing is written. A byte mark in front of the text is not damage. The log names the kind of damage and its position only, never the message of `JSON.parse()`, because that quotes the file. A store calls `ready()` first, then changes its memory, then calls `save()`. `browser_data.json` keeps its own reader with the same promises (DAT-07). v1.1.11: whoever writes such a file uses `writeFileAtomic()`, which goes on until every byte is written, or removes its own temporary file on every failure, and `OWNED_TMP_RES` names leftovers by their exact file names. A scheduled run that is due saves a claim (`claimedDueAt`, the next time) before it starts; without it nothing starts. A result that cannot be saved waits in `pendingCommits` and the run is not repeated; a claim without a run means the app was closed in the middle, which is reported once and never run again by itself.
-- Safe-Wrapper: `createSafeJson()` in `server/safe_json_store.mjs`
+- Rule: Every store in `SAFE_JSON_STORES` (the guard) opens its file through `createSafeJson()`. Only a missing file means "nothing saved yet". A file another program holds is tried again for a moment; until it can be read, a change is refused with 409 `STORE_UNAVAILABLE` and nothing is written. A damaged file, one with the wrong shape and one in which single entries had to be left out are copied byte for byte to `backups/<name>.corrupt-<time>` before the first write; without that copy nothing is written. A byte mark in front of the text is not damage. The log names the kind of damage and its position only, never the message of `JSON.parse()`, because that quotes the file. A store calls `ready()` first, then changes its memory, then calls `save()`. `browser_data.json` keeps its own reader with the same promises (DAT-07). v1.1.11: whoever writes such a file uses `writeFileAtomic()`, which goes on until every byte is written, or removes its own temporary file on every failure, and `OWNED_TMP_RES` names leftovers by their exact file names. A scheduled run that is due saves a claim (`claimedDueAt`, the next time) before it starts; without it nothing starts. A result that cannot be saved waits in `pendingCommits` and the run is not repeated; a claim without a run means the app was closed in the middle, which is reported once and never run again by itself. v1.2.0: `writeFileAtomic()` lives in `server/atomic_file.mjs`, which imports node: modules only. A private copy of it needs a line with its reason in `PRIVATE_ATOMIC_WRITERS` (the guard), and that list only shrinks.
+- Safe-Wrapper: `createSafeJson()` in `server/safe_json_store.mjs`, `writeFileAtomic()` in `server/atomic_file.mjs`
 
 ### CTX-03: The Context meter honours the active CLI's single-turn byte cap
 - Applies-To: server/context_meter.mjs, server/orchestrator.mjs, web/context_widget.js
@@ -1427,6 +1433,24 @@ wrappers so async waits, exits, retries, or fallback paths never lose or leak da
 - Guard: bees:queen-updates
 - Rule: A system handoff marked by `meta.handoff === true` or a leading `**Handoff` after the last Queen reply rules out both warm tier preference and session reuse. Fresh history keeps the handoff even if newer messages fill the budget. Resumed chat and review prompts include recent system notices within the 1,200-byte base limit. On cards and in system history, label old Studio login failures as historical only when the named CLI is available and signed in. If no CLI is named, the body after `Studio job failed:` must start with a CLI login answer (`LOGIN_ANSWER_RE`) and all installed login CLIs must be ready. Keep project API errors unchanged. Preserve the saved record.
 - Safe-Wrapper: `handoffSinceQueen()`, `queenUpdateLines()` and `studioFailureForQueen()` in `server/orchestrator.mjs`
+
+### CTX-11: Context numbers are the model's real ones
+- Applies-To: server/context_meter.mjs, server/orchestrator.mjs, server/runners.mjs, web/context_widget.js
+- Guard: bees:real-context-limits
+- Rule: `resolveContext()` is the only place that turns a model and a pick into configured, usable and compact-at tokens. Codex can use 95% of what was configured; a window Codex reports has that 5% taken off already and is never reduced again. The pick is saved per model (`settings.context.byModel`) and is never changed, only what is used is kept inside the model's range. The old setting for all models never goes above a known maximum, also not for a loaded local model. Only a number picked for this model lifts the Queen's ceiling above 160K. A choice on screen is a number and nothing else.
+- Safe-Wrapper: `modelCaps()` + `resolveContext()` in `server/context_meter.mjs`
+
+### CTX-12: The context number on screen reaches the CLI
+- Applies-To: server/orchestrator.mjs, server/runners.mjs, server/wave_planner.mjs, server/studio.mjs
+- Guard: bees:context-reaches-cli
+- Rule: `runProvider()` sizes every run with `runContext()`, after the last seat pick, and passes that same number on: `--autocompact` for a Claude build that knows it (fresh and resumed), `model_context_window` plus a compact point for Codex, `num_ctx` for Ollama. Gemini has no such switch, so the app limits the prompt. A task may ask for less, never for more than the user picked. A task that does not fit a small window is refused with a plain reason, never cut.
+- Safe-Wrapper: `runContext()` in `server/context_meter.mjs` + `codexWindowArgs()` in `server/runners.mjs`
+
+### CTX-13: Project memory is the user's, stays small and survives compaction
+- Applies-To: server/project_memory.mjs, server/smart_compact.mjs, server/orchestrator.mjs, server/context_meter.mjs, server/index.mjs, server/backup_sync.mjs, web/project_memory.js
+- Guard: data_safety:project-memory
+- Rule: A model can never change a locked fact: lock and version stand in the SQL condition, not in a prompt. A model may write only on a turn the user started, outside a Read-Only chat, and a rule of the user needs the user's exact words. Limits: 40 facts, 400 bytes each, 8,192 bytes together, 6 changes per reply, and in one prompt at most 5% of the usable window and 10% of the CLI's prompt cap, whole facts only. A new session gets the notepad pinned as the first section; a resumed one only after a change. Smart Compact reads the messages first with one read-only run of the Scout seat, waits 45 s (60 s by hand) at most, archives before it replaces, and still compacts when that run fails. A restore that would drop the facts asks first.
+- Safe-Wrapper: `createProjectMemory()` in `server/project_memory.mjs` + `createSmartCompact()` in `server/smart_compact.mjs`
 
 ### CTX-01: Sends and dictation pin their owning thread before awaiting
 - Applies-To: web/app.js, web/voice.js, web/capability_picker.js
@@ -1580,3 +1604,9 @@ wrappers so async waits, exits, retries, or fallback paths never lose or leak da
 - Guard: v2_modules:chat-rescan-exact
 - Rule: `loadChat()` finds a log by the id in its file name. Only when no name matches may it look inside logs, and then only in logs whose name carries no chat id (`nameHoldsId()`), only for the log's own id (exactly equal, never a text search), and only when exactly one log matches. Otherwise the chat is reported as not found, and the open chat stays as it is.
 - Safe-Wrapper: `loadChat()` in `server/chat_import.mjs`
+
+### V2M-09: An Antigravity log is a chat only with proof that a person opened it
+- Applies-To: server/chat_import.mjs, server/agy_metadata.mjs, server/live_sync.mjs, server/agy_import_cleanup.mjs
+- Guard: v2_modules:chat-import-proven-origin
+- Rule: Antigravity's own workers start with a user turn too, so the first record can only rule a log out. `classifyAntigravity()` asks in this order: Royal-Swarm's own prompt, command-line source without an annotation, worker row (agent name, parent or depth), archived annotation, annotation, folder without any metadata, else `unconfirmed`. Titles, wording and batch size decide nothing. The summaries database can only veto. `server/agy_metadata.mjs` reads a temp copy of the database and its `-wal`, takes the folder from the caller and writes nothing there; only a missing annotation counts as absent. Live Sync keeps no fingerprint for `unconfirmed` and `archived`, and follows the archive flag only when it flips. A Claude or Codex opening record larger than the head is read on before it is judged. The one-time cleanup of older imports writes a backup first, checks each chat again right before its delete, deletes only with two proofs (`deleteThreads()`: small groups, one save each), and never touches a chat the user continued, pinned, renamed, filed or archived.
+- Safe-Wrapper: `readAgyAnnotation()` + `readAgySummaries()` in `server/agy_metadata.mjs`

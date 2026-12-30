@@ -65,30 +65,31 @@ describe("context_meter: Claude Code presets, model-aware Auto, imported archive
     assert.deepEqual(again.getContextSettings(), { autoCompactAt: 300_000 });
   });
 
-  test("modelContextLimit: Gemini 4 -> 1M, Claude / Fable / Antigravity Claude / Codex -> 400K, live local length wins", () => {
-    assert.equal(modelContextLimit({ providerId: "gemini" }), 1_000_000);
-    assert.equal(modelContextLimit({ model: "gemini-4-neon" }), 1_000_000);
-    assert.equal(modelContextLimit({ providerId: "gemini", model: "gemini-4-carbon" }), 1_000_000);
-    for (const providerId of ["claude", "fable", "gclaude", "codex"]) assert.equal(modelContextLimit({ providerId }), 400_000, providerId);
-    for (const model of ["claude-opus-5-5", "gpt-6.2-astra", "gpt-5.4"]) assert.equal(modelContextLimit({ model }), 400_000, model);
+  test("modelContextLimit: Gemini 4 -> 960K, Claude / Fable / Antigravity Claude -> 400K, Codex -> 258,400 usable, live local length wins (v1.2.0)", () => {
+    assert.equal(modelContextLimit({ providerId: "gemini" }), 960_000);
+    assert.equal(modelContextLimit({ model: "gemini-4-neon" }), 960_000);
+    assert.equal(modelContextLimit({ providerId: "gemini", model: "gemini-4-carbon" }), 960_000);
+    for (const providerId of ["claude", "fable", "gclaude"]) assert.equal(modelContextLimit({ providerId }), 400_000, providerId);
+    assert.equal(modelContextLimit({ model: "claude-opus-5-5" }), 400_000);
+    for (const hint of [{ providerId: "codex" }, { model: "gpt-6.2-astra" }, { model: "gpt-5.4" }]) assert.equal(modelContextLimit(hint), 258_400, "272K configured, 95% usable");
     assert.equal(modelContextLimit({ providerId: "ollama", model: "llama-demo:7b", localContextLength: 32_768 }), 32_768);
     assert.equal(modelContextLimit({ providerId: "gemini", localContextLength: 131_072 }), 131_072, "a server-reported length wins");
     for (const v of [0, -5, "abc", null]) assert.equal(modelContextLimit({ providerId: "ollama", localContextLength: v }), 400_000, String(v));
     assert.equal(modelContextLimit(), 400_000); assert.equal(modelContextLimit({ providerId: "qwen" }), 400_000);
     assert.equal(modelContextLabel({ providerId: "fable" }), "400K");
-    assert.equal(modelContextLabel({ providerId: "gemini", model: "gemini-4-neon" }), "1M · Gemini 4");
+    assert.equal(modelContextLabel({ providerId: "gemini", model: "gemini-4-neon" }), "960K · Gemini 4");
     assert.equal(modelContextLabel({ localContextLength: 32_000 }), "32K · local");
   });
 
   test("Auto resolves to the thread's model window; the snapshot carries autoResolvedTokens + modelContextLabel", () => {
     const msgs = [{ text: "hello" }, { text: "world" }];
     const g = computeThreadContext({ messages: msgs, autoCompactAt: "auto", modelHint: { providerId: "gemini", model: "gemini-4-neon" } });
-    assert.equal(g.limitTokens, 1_000_000); assert.equal(g.autoResolvedTokens, 1_000_000); assert.equal(g.modelContextLabel, "1M · Gemini 4");
-    assert.deepEqual(g.presets.map((p) => p.label), ["Auto (1M)", "1M", "500K", "400K", "300K"]);
+    assert.equal(g.limitTokens, 960_000); assert.equal(g.autoResolvedTokens, 960_000); assert.equal(g.modelContextLabel, "960K · Gemini 4");
+    assert.deepEqual(g.presets.map((p) => p.label), ["100K", "200K", "300K", "400K", "500K", "750K", "960K"]);
     const q = computeThreadContext({ messages: msgs, modelHint: { providerId: "fable" } });
-    assert.equal(q.limitTokens, 400_000); assert.equal(q.presets[0].label, "Auto (400K)");
+    assert.equal(q.limitTokens, 400_000); assert.equal(q.configuredTokens, 400_000); assert.deepEqual(q.presets.map((p) => p.label), ["100K", "200K", "300K", "400K", "500K", "750K", "1M"]);
     const fixed = computeThreadContext({ messages: msgs, autoCompactAt: 500_000, modelHint: { providerId: "gemini" } });
-    assert.equal(fixed.limitTokens, 500_000, "an explicit preset ignores the model"); assert.equal(fixed.autoResolvedTokens, 1_000_000);
+    assert.equal(fixed.limitTokens, 500_000, "an explicit preset ignores the model"); assert.equal(fixed.autoResolvedTokens, 960_000);
   });
 
   test("untouched imported archive -> importedArchive, pct null, usedTokens 0, not compactable", () => {
@@ -120,7 +121,7 @@ describe("context_meter: Claude Code presets, model-aware Auto, imported archive
   });
 
   test("live thread pct is clamped to <= 100 (never 101 %); usedTokens stays real for the compact trigger", () => {
-    const huge = computeThreadContext({ messages: Array.from({ length: 6 }, () => ({ text: "z".repeat(400_000) })), autoCompactAt: 300_000 });
+    const huge = computeThreadContext({ messages: Array.from({ length: 6 }, () => ({ text: "z".repeat(400_000) })), autoCompactAt: 300_000, modelHint: { providerId: "claude" } });
     // v1.3.31: the meter shows what is really sent (budget-packed), while the full thread still triggers auto-compact
     assert.ok(huge.usedTokens <= 300_000 && huge.threadTokens > 300_000, JSON.stringify([huge.usedTokens, huge.threadTokens]));
     assert.ok(huge.trimmedMessages > 0 && huge.needsCompact);
@@ -268,14 +269,14 @@ describe("orchestrator: piggybacked suggestion (zero extra calls)", () => {
     assert.equal(o.store.getThread(t.id).nextSuggestion ?? null, null);
   });
 
-  test("threadContext: pinned Gemini 4 -> Auto (1M), Queen default -> Auto (400K), untouched import -> archive", async () => {
+  test("threadContext: pinned Gemini 4 -> 960K, Queen default -> 400K, untouched import -> archive", async () => {
     const o = makeOrch({ respond: () => queenReply("x") });
     const q = o.store.addThread({ title: "queen" }); o.store.addMessage(q.id, { role: "user", text: "hi" });
     const g = o.store.addThread({ title: "gem" }); o.store.patchThread(g.id, { directModel: { providerId: "gemini", model: "gemini-4-neon", label: "Gemini 4 Neon", effort: null } });
     o.store.addMessage(g.id, { role: "user", text: "hi" });
     const cq = await o.orch.threadContext(q.id); const cg = await o.orch.threadContext(g.id);
-    assert.equal(cq.limitTokens, 400_000); assert.equal(cq.presets[0].label, "Auto (400K)");
-    assert.equal(cg.limitTokens, 1_000_000); assert.equal(cg.presets[0].label, "Auto (1M)"); assert.equal(cg.modelContextLabel, "1M · Gemini 4");
+    assert.equal(cq.limitTokens, 400_000); assert.equal(cq.configuredTokens, 400_000);
+    assert.equal(cg.limitTokens, 960_000); assert.equal(cg.presets.at(-1).label, "960K"); assert.equal(cg.modelContextLabel, "960K · Gemini 4");
     const im = o.store.importThread({ title: "Imported", importedFrom: "codex", importedKey: "t:codex:1", messages: [{ role: "user", text: "a", at: 1 }, { role: "assistant", text: "b", at: 2 }] }).thread;
     const ci = await o.orch.threadContext(im.id);
     assert.equal(ci.importedArchive, true); assert.equal(ci.pct, null); assert.equal(ci.compactable, false);
@@ -286,7 +287,7 @@ describe("orchestrator: piggybacked suggestion (zero extra calls)", () => {
 // ====================================================================================== web builders + wiring
 describe("web: Synced pill, popover, static wiring", () => {
   test("contextPill / popover for an archive: calm Synced, tooltip, explanation + threshold select, no %", () => {
-    const ctx = computeThreadContext({ thread: { importedFrom: "antigravity" }, messages: [imp("user", "a")] });
+    const ctx = computeThreadContext({ thread: { importedFrom: "antigravity" }, messages: [imp("user", "a")], modelHint: { providerId: "fable" } });
     assert.deepEqual(contextPill(ctx), { text: "Synced", level: "synced", ring: 0, archive: true });
     assert.equal(syncedTip(ctx), "Synced archive from Antigravity — context starts fresh if you reply or copy into a project");
     assert.equal(archiveSourceName("codex"), "GPT / Codex"); assert.equal(archiveSourceName("claude"), "Claude Code");
@@ -294,8 +295,8 @@ describe("web: Synced pill, popover, static wiring", () => {
     assert.match(html, /Synced archive/); assert.match(html, /data-ctx-archive/); assert.match(html, /data-ctx-select/);
     assert.doesNotMatch(html, /% used|Compact now|101/);
     const live = contextPopoverHtml(computeThreadContext({ messages: [{ text: "x" }], modelHint: { providerId: "fable" } }));
-    for (const l of [">Auto (400K)<", ">1M<", ">500K<", ">400K<", ">300K<"]) assert.ok(live.includes(l), l);
-    assert.ok(!live.includes(">200K<"));
+    for (const l of ["100K", "200K", "300K", "400K", "500K", "750K", "1M"]) assert.ok(live.includes(`>${l}</option>`), l);
+    assert.doesNotMatch(live, />Auto/, "v1.2.0: numbers only");
   });
 
   test("static wiring: ghost markup, CSS, Tab / Esc handling, Settings toggle, sidebar rule, test registered, no private strings", () => {
@@ -358,7 +359,7 @@ describe("v1.2.19 real headless Chrome: sidebar highlight, Synced pill, presets,
     await page.waitFor(`!document.querySelector("#contextPop").hidden && !!document.querySelector("#contextPop [data-ctx-archive]")`);
     const pop = await page.evaluate(`(() => { const p = document.querySelector("#contextPop"); return { text: p.textContent, opts: [...p.querySelectorAll("[data-ctx-select] option")].map((o) => o.textContent) }; })()`);
     assert.match(pop.text, /Synced archive/); assert.doesNotMatch(pop.text, /101|% used/);
-    assert.deepEqual(pop.opts, ["Auto (400K)", "1M", "500K", "400K", "300K"], "threshold selector still reachable");
+    assert.deepEqual(pop.opts, ["100K", "200K", "300K", "400K", "500K", "750K", "1M"], "threshold selector still reachable");
     await key("Escape", "Escape", 27);
     await page.waitFor(`document.querySelector("#contextPop").hidden`);
     // the codex import too
@@ -373,15 +374,14 @@ describe("v1.2.19 real headless Chrome: sidebar highlight, Synced pill, presets,
     assert.deepEqual((await onRows()).sort(), [`P:${ids.proj}`, `T:${ids.own}`].sort());
   });
 
-  test("the live Context popover lists Auto (400K), 1M, 500K, 400K, 300K and zero 200K", async () => {
+  test("the live Context popover lists the model's own sizes as plain numbers", async () => {
     await page.waitFor(`document.querySelector("#btnContext").dataset.level !== "synced" && /%/.test(document.querySelector("#btnContext").textContent)`);
     const pct = await page.evaluate(`parseFloat(document.querySelector("#btnContext").textContent)`);
     assert.ok(pct >= 0 && pct <= 100, String(pct));
     await clickSel("#btnContext");
     await page.waitFor(`!document.querySelector("#contextPop").hidden && !!document.querySelector("#contextPop [data-ctx-select] option")`);
-    const opts = await page.evaluate(`[...document.querySelectorAll("#contextPop [data-ctx-select] option")].map((o) => o.textContent.split(" · ")[0])`);
-    assert.deepEqual(opts, ["Auto (400K)", "1M", "500K", "400K", "300K"]);
-    assert.ok(!opts.includes("200K"));
+    const opts = await page.evaluate(`[...document.querySelectorAll("#contextPop [data-ctx-select] option")].map((o) => o.textContent)`);
+    assert.deepEqual(opts, ["100K", "200K", "300K", "400K", "500K", "750K", "1M"]);
     await key("Escape", "Escape", 27);
     await page.waitFor(`document.querySelector("#contextPop").hidden`);
   });

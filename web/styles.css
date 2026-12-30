@@ -1966,6 +1966,52 @@ body[data-palette="amber"] #threadList .pg-unread, body[data-palette="obsidian"]
 .context-pop .ctx-compact:hover:not(:disabled) { background: #2c3340; border-color: #4a5262; }
 .context-pop .ctx-compact:disabled { opacity: .5; cursor: default; }
 .context-pop .ctx-empty { color: #8e96a3; }
+/* v1.2.0 (CTX-11, CTX-13): measured badge, what the number means, project memory */
+.context-pop .ctx-badge { float: right; padding: 1px 7px; font-size: 10px; font-weight: 600; color: #34d399; border: 1px solid rgba(16,185,129,.45); border-radius: 99px; }
+.context-pop .ctx-note { margin-bottom: 5px; font-size: 11px; line-height: 1.4; color: #8e96a3; }
+.context-pop .ctx-row b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.context-pop .ctx-default { margin: 0 0 5px; padding: 0; font: inherit; font-size: 11px; color: var(--accent); background: none; border: 0; text-decoration: underline; cursor: pointer; }
+.context-pop .ctx-memory { margin-bottom: 6px; color: var(--accent); background: var(--accent-soft); border-color: var(--accent-border); }
+.modal.small.mem-modal { display: flex; flex-direction: column; gap: 10px; width: min(780px, 92vw); max-height: min(82vh, calc(100% - 24px)); overflow: hidden; border-top: 2px solid var(--accent); }
+.mem-head { display: flex; align-items: center; gap: 10px; }
+.modal.small .mem-head h3 { margin: 0; }
+.mem-project { min-width: 0; padding: 2px 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--text-2); background: var(--surface); border: 1px solid var(--line); border-radius: 99px; }
+.mem-budget { flex: none; display: grid; gap: 3px; margin-left: auto; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.mem-meter { display: block; height: 3px; overflow: hidden; background: var(--surface-2); border-radius: 2px; }
+.mem-meter b { display: block; width: 0; height: 100%; background: var(--accent); }
+.mem-x { flex: none; width: 26px; height: 26px; font-size: 17px; line-height: 1; color: var(--muted); background: none; border: 0; border-radius: 6px; cursor: pointer; }
+.mem-x:hover { color: var(--text); background: var(--surface-2); }
+.mem-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mem-tools input { flex: 1 1 180px; min-width: 0; padding: 6px 10px; font: inherit; font-size: 12px; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: 7px; }
+.mem-tabs { display: flex; gap: 2px; }
+.mem-tabs button { padding: 5px 10px; font: inherit; font-size: 12px; color: var(--muted); background: none; border: 0; border-radius: 6px; cursor: pointer; }
+.mem-tabs button.on { color: var(--accent); background: var(--accent-soft); }
+.mem-body { flex: 1 1 auto; min-height: 90px; overflow-y: auto; }
+.mem-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.mem-row { display: flex; align-items: flex-start; gap: 10px; padding: 9px 10px; background: var(--surface); border: 1px solid var(--line-soft); border-left: 3px solid var(--line); border-radius: 8px; }
+.mem-row.locked { border-left-color: var(--accent); }
+.mem-lock { flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; color: var(--muted); background: none; border: 0; border-radius: 6px; }
+button.mem-lock { cursor: pointer; }
+button.mem-lock:hover { background: var(--surface-2); }
+.mem-row.locked .mem-lock { color: var(--accent); }
+.mem-main { flex: 1; min-width: 0; }
+.mem-main p { margin: 4px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
+.mem-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; font-size: 11px; color: var(--muted); }
+.mem-meta code { font-family: var(--mono); font-size: 11.5px; color: var(--text-2); overflow-wrap: anywhere; }
+.mem-kind { padding: 0 7px; border: 1px solid var(--line); border-radius: 99px; }
+.mem-acts { flex: none; display: flex; align-items: center; gap: 6px; }
+.mem-old, .mem-none, .mem-foot, .mem-size { font-size: 11.5px; color: var(--muted); }
+.mem-size.over { color: #ef4444; }
+.mem-earlier { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; padding: 8px 10px; font-size: 12px; color: var(--text-2); border: 1px solid var(--accent-border); border-radius: 8px; }
+.mem-earlier button { margin-left: auto; }
+.mem-form { padding: 10px 12px; background: var(--surface); border: 1px solid var(--accent-border); border-radius: 8px; }
+.mem-form-row { display: flex; gap: 10px; }
+.mem-form-row .field:first-child { flex: 1; min-width: 0; }
+.mem-form textarea { width: 100%; box-sizing: border-box; padding: 7px 9px; resize: vertical; font: inherit; font-size: 12.5px; color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 7px; }
+.mem-form-end { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; }
+.mem-form-end .mem-size { margin-left: auto; }
+.mem-check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-2); }
+.mem-foot { padding-top: 8px; border-top: 1px solid var(--line-soft); }
 /* v2.12.0 Fresh Start (CTX-05): second action of the Context popover, the quiet line above the chat box and the preview */
 .context-pop .ctx-fresh { margin-top: 6px; color: var(--accent); border-color: var(--accent-border); }
 .fresh-nudge { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; padding: 4px 6px 4px 10px; min-width: 0; font-size: 12px; color: var(--text-2); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
@@ -4098,9 +4144,11 @@ body[data-palette="light"] .context-pop .ctx-used { color: #1f2937; }
 body[data-palette="light"] .context-pop .ctx-used.synced,
 body[data-palette="light"] .context-pop .ctx-num,
 body[data-palette="light"] .context-pop .ctx-empty,
+body[data-palette="light"] .context-pop .ctx-note,
 body[data-palette="light"] .context-pop .ctx-archive,
 body[data-palette="light"] .context-pop .ctx-legend li { color: #4b5563; }
 body[data-palette="light"] .context-pop .ctx-bar { background: #e5e7eb; }
+body[data-palette="light"] .context-pop .ctx-badge { color: #047857; }
 body[data-palette="light"] .context-pop .ctx-row { color: #374151; }
 body[data-palette="light"] .context-pop select { background: #f8fafc; color: #1c2330; border-color: #cbd5e1; }
 body[data-palette="light"] .hive-seg,

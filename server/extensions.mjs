@@ -14,6 +14,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { writeFileAtomic } from "./atomic_file.mjs";
 import { execHiddenAsync } from "./subprocess.mjs";
 import { backupFile, backupLabel, backupsDir } from "./data_layout.mjs"; // v2.12.1 (DAT-12)
 import { RESERVED_SLASH_COMMANDS } from "./router.mjs"; // v2.13.0 (WRK-34)
@@ -554,7 +555,7 @@ export function writeGlobalRules(dataDir, text) {
   if (Buffer.byteLength(clean, "utf8") > GLOBAL_RULES_MAX)
     throw Object.assign(new Error(`rules.md is limited to ${GLOBAL_RULES_MAX / 1024} KB`), { status: 413 });
   fs.mkdirSync(dataDir, { recursive: true });
-  writeAtomic(path.join(dataDir, HMD_RULES_FILE), clean.endsWith("\n") || !clean ? clean : `${clean}\n`);
+  writeFileAtomic(path.join(dataDir, HMD_RULES_FILE), clean.endsWith("\n") || !clean ? clean : `${clean}\n`);
   return { path: path.join(dataDir, HMD_RULES_FILE), bytes: Buffer.byteLength(clean, "utf8") };
 }
 
@@ -840,7 +841,7 @@ export function writeClaudeMcpConfig({ homeDir = os.homedir(), dataDir = null, e
     try { fs.rmSync(file, { force: true }); } catch { /* best effort */ }
     return { mcpConfig: null, disallow: plan.disallow, enabled: 0 };
   }
-  writeAtomic(file, `${JSON.stringify(plan.config, null, 2)}\n`);
+  writeFileAtomic(file, `${JSON.stringify(plan.config, null, 2)}\n`);
   return { mcpConfig: file, disallow: plan.disallow, enabled: plan.enabled };
 }
 
@@ -1045,7 +1046,7 @@ export function upsertCustomMcp(dataDir, body = {}) {
     servers[name] = def;
   } else throw new Error("action must be upsert or delete");
   fs.mkdirSync(dataDir, { recursive: true });
-  writeAtomic(file, JSON.stringify({ ...cur, mcpServers: servers }, null, 2));
+  writeFileAtomic(file, JSON.stringify({ ...cur, mcpServers: servers }, null, 2));
   return { ok: true, action, name };
 }
 
@@ -1280,28 +1281,6 @@ export function loadPluginCss(dataDir, id) {
 
 // ==== Bridges — plan first, then create what is missing, never replace ====
 
-const RENAME_RETRIES = 15;
-const RENAME_DELAY_MS = 40; // <= 600 ms: antivirus / indexer / another CLI holds the target
-/** Temp file + rename, retrying brief Windows sharing violations. (state_store.mjs has the same loop but imports this file.) */
-function writeAtomic(file, text) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
-  try {
-    fs.writeFileSync(tmp, text);
-    for (let attempt = 0; ; attempt++) {
-      try {
-        fs.renameSync(tmp, file);
-        return;
-      } catch (e) {
-        if (!["EPERM", "EBUSY", "EACCES"].includes(e?.code) || attempt >= RENAME_RETRIES) throw e;
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RENAME_DELAY_MS);
-      }
-    }
-  } catch (e) {
-    try { fs.rmSync(tmp, { force: true }); } catch { /* best effort */ }
-    throw e;
-  }
-}
 const stamp = (now) => new Date(now).toISOString().replace(/[:.]/g, "-");
 function backup(file, now) {
   const b = `${file}.${stamp(now)}.bak`;
@@ -1510,7 +1489,7 @@ export function applyBridge(opts = {}) {
           return;
         }
         if (op.type === "skill" && !safeBridgeDest(op.root, op.dest)) { actions[i] = { ...actions[i], action: "skip", reason: "destination became a symlink / junction (left untouched)" }; return; }
-        writeAtomic(op.dest, op.text);
+        writeFileAtomic(op.dest, op.text);
         actions[i] = { ...actions[i], done: true };
       } else if (op.type === "mcp") {
         const k = op.info.mcpFile;
@@ -1531,7 +1510,7 @@ export function applyBridge(opts = {}) {
         const fresh = adds.filter((a) => !names.has(a.name));
         if (!fresh.length) continue;
         if (exists) backups.push(backup(file, now));
-        writeAtomic(file, `${cur.replace(/\s*$/, "")}${cur.trim() ? "\n" : ""}${fresh.map((a) => tomlSection(a.name, a.def)).join("\n")}\n`.replace(/^\n+/, ""));
+        writeFileAtomic(file, `${cur.replace(/\s*$/, "")}${cur.trim() ? "\n" : ""}${fresh.map((a) => tomlSection(a.name, a.def)).join("\n")}\n`.replace(/^\n+/, ""));
       } else {
         const j = readMcpConfigForWrite(file); // damaged: backed up, left untouched, skipped with a position-only reason
         const servers = { ...j.mcpServers };
@@ -1542,7 +1521,7 @@ export function applyBridge(opts = {}) {
         }
         if (!added) continue;
         if (exists) backups.push(backup(file, now));
-        writeAtomic(file, `${JSON.stringify({ ...j, mcpServers: servers }, null, 2)}\n`);
+        writeFileAtomic(file, `${JSON.stringify({ ...j, mcpServers: servers }, null, 2)}\n`);
       }
       for (const a of adds) actions[a.index] = { ...actions[a.index], done: true };
     } catch (e) {

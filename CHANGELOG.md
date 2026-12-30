@@ -2,6 +2,15 @@
 
 All notable changes to Royal-Swarm Desktop Studio (RSDS). Build files are on the GitHub releases page.
 
+## v1.2.0
+
+**Real model-synced context controls, Smart Compact & Project Memory Notepad, Antigravity import accuracy, and atomic storage reliability**
+
+- **Real model-synced context controls:** replaces generic size names with exact numeric context limits per model (`32K`, `64K`, `128K`, `200K`, `400K`, `872K`, `1M`, and power-of-two limits clamped to loaded local Ollama / LM Studio windows), remembers each model's limit, forwards real limits to Claude (`--autocompact`), Codex (`-c model_context_window` with rollout telemetry on fresh and resumed runs), and Ollama (`options.num_ctx`), caps prompts cleanly for Gemini without double-counting thinking or reasoning tokens, and lets Queen Bee pick right-sized context caps when dispatching sub-agents.
+- **Smart Compact & Project Memory Notepad:** adds a per-project SQLite notepad (up to 40 facts / 8 KB) reachable from the Context popover and project menu with `All`, `Locked`, and `History` views, inline add/edit/delete, secret scrubbing, and SQL-enforced locks so no AI model can alter or resurrect locked user facts; before compacting a chat, Smart Compact saves lasting facts first (skipping redundant syncs when already up to date, archiving before replacing, and never blocking compaction if the sync times out).
+- **Antigravity, Claude & Codex import accuracy:** requires positive UI-chat proof (`annotations/*.pbtxt` + WAL-safe read-only temp-copy `conversation_summaries.db` veto) across the Import modal, installer import, and Live Sync so workflow workers and headless runs never flood imported chats; mirrors Antigravity archive flips without overriding manual unarchives; streams past oversized Claude (`>128 KiB`) and Codex (`>64 KiB`) opening records; and runs a one-time backup-backed cleanup at startup (`V2M-09`) that archives archived UI chats and removes double-proven untouched worker copies while protecting any chat you pinned, renamed, or filed in a project.
+- **Design-rule delivery & atomic file reliability:** fixes rule-resolution starvation so matched design rules reach Queen Bee, Honey Climb, and Ever-Buzz workers reliably, consolidates 9 file writers onto shared `server/atomic_file.mjs`, hardens locked workflow and handoff recovery, and adds permanent guards (`V2M-09`, `CTX-11`, `CTX-12`, `CTX-13`, `WRK-43`).
+
 ## v1.1.11
 
 **Cycle 2 4-model QA sweep: 34 fixes across browser store transactions, Undo/Discard Windows link & CRLF safety, SAVE lock, Preview command policy, Silent-TTS guard, scheduler, secret masking & media validation**

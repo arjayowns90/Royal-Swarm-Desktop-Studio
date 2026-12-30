@@ -24,43 +24,66 @@ export function discoverGuards(dir = GUARDS_DIR) {
   return fs.readdirSync(dir).filter((f) => f.endsWith(".guard.mjs")).sort().map((f) => ({ stem: f.slice(0, -".guard.mjs".length), file: path.join(dir, f) }));
 }
 
+/** Import every guard file and check its contract. Returns { loaded: [{ stem, file, meta, run }], problems: [result] }. */
+async function readGuards(dir) {
+  const found = discoverGuards(dir);
+  const loaded = [];
+  const problems = [];
+  if (!found.length) problems.push({ guard: "runner", rule: "runner:non-empty", ok: false, detail: `no *.guard.mjs files found in ${dir}` });
+  for (const g of found) {
+    let mod;
+    try { mod = await import(pathToFileURL(g.file).href); } catch (e) {
+      problems.push({ guard: g.stem, rule: `${g.stem}:load`, ok: false, detail: `guard failed to load: ${e?.message || e}` });
+      continue;
+    }
+    const meta = mod.guardMeta;
+    const bad = [];
+    if (!meta || typeof meta !== "object") bad.push("missing export guardMeta");
+    else {
+      if (meta.id !== g.stem) bad.push(`guardMeta.id '${meta?.id}' must equal the file stem '${g.stem}'`);
+      if (!meta.mechanism) bad.push("guardMeta.mechanism is empty");
+      if (!Array.isArray(meta.rules) || !meta.rules.length) bad.push("guardMeta.rules is empty");
+      for (const r of meta.rules || []) if (!String(r).startsWith(`${g.stem}:`)) bad.push(`rule '${r}' must start with '${g.stem}:'`);
+    }
+    if (typeof mod.run !== "function") bad.push("missing export async function run(ctx)");
+    if (bad.length) { problems.push({ guard: g.stem, rule: `${g.stem}:contract`, ok: false, detail: bad.join("; ") }); continue; }
+    loaded.push({ ...g, meta, run: mod.run });
+  }
+  if (found.length && !loaded.some((g) => g.stem === "doc_sync")) {
+    problems.push({ guard: "runner", rule: "runner:doc-sync-present", ok: false, detail: "doc_sync.guard.mjs is missing or failed to load" });
+  }
+  return { loaded, problems };
+}
+
+const guardCache = new Map();
+/** The guard files of a folder, read once per process. For the mutation tests: hand the result to runAllGuards({ guards }). */
+export function loadGuards(dir = GUARDS_DIR) {
+  if (!guardCache.has(dir)) guardCache.set(dir, readGuards(dir));
+  return guardCache.get(dir);
+}
+
+/** The one guard whose stem is exactly `stem`; every guard when none or several match, so a check is never skipped by mistake. */
+export function guardsForStem(loaded, stem) {
+  const own = loaded.filter((g) => g.stem === stem);
+  return own.length === 1 ? own : loaded;
+}
+
 /**
  * Run the suite. Returns { ok, results: [{ guard, rule, ok, detail, files? }], failures, guards, files, ms, scanMs }.
  * `only` = stem substrings to run (doc_sync is always included so documentation drift is never skipped).
  * `files` = optional Map<rel, text> replacing the disk scan (tests inject violations into a copy of the index).
+ * `guards` = the result of loadGuards(), so many runs in one process read the guard files once.
+ * `exact` = mutation tests only: run the one guard with exactly this stem (guardsForStem()), without doc_sync. ctx.guardMetas still
+ * lists every guard. Gates and the command line never use it.
  */
-export async function runAllGuards({ root = REPO_ROOT, dir = GUARDS_DIR, only = [], files = null } = {}) {
+export async function runAllGuards({ root = REPO_ROOT, dir = GUARDS_DIR, only = [], files = null, guards = null, exact = null } = {}) {
   const t0 = performance.now();
   const ctx = createScanContext(root, files ? { files } : {}); // files: an in-memory index override (mutation tests)
-  const found = discoverGuards(dir);
-  const loaded = [];
-  const results = [];
-  if (!found.length) results.push({ guard: "runner", rule: "runner:non-empty", ok: false, detail: `no *.guard.mjs files found in ${dir}` });
-  for (const g of found) {
-    let mod;
-    try { mod = await import(pathToFileURL(g.file).href); } catch (e) {
-      results.push({ guard: g.stem, rule: `${g.stem}:load`, ok: false, detail: `guard failed to load: ${e?.message || e}` });
-      continue;
-    }
-    const meta = mod.guardMeta;
-    const problems = [];
-    if (!meta || typeof meta !== "object") problems.push("missing export guardMeta");
-    else {
-      if (meta.id !== g.stem) problems.push(`guardMeta.id '${meta?.id}' must equal the file stem '${g.stem}'`);
-      if (!meta.mechanism) problems.push("guardMeta.mechanism is empty");
-      if (!Array.isArray(meta.rules) || !meta.rules.length) problems.push("guardMeta.rules is empty");
-      for (const r of meta.rules || []) if (!String(r).startsWith(`${g.stem}:`)) problems.push(`rule '${r}' must start with '${g.stem}:'`);
-    }
-    if (typeof mod.run !== "function") problems.push("missing export async function run(ctx)");
-    if (problems.length) { results.push({ guard: g.stem, rule: `${g.stem}:contract`, ok: false, detail: problems.join("; ") }); continue; }
-    loaded.push({ ...g, meta, run: mod.run });
-  }
-  if (found.length && !loaded.some((g) => g.stem === "doc_sync")) {
-    results.push({ guard: "runner", rule: "runner:doc-sync-present", ok: false, detail: "doc_sync.guard.mjs is missing or failed to load" });
-  }
+  const { loaded, problems } = guards || await readGuards(dir);
+  const results = [...problems];
   ctx.guardMetas = loaded.map((g) => ({ stem: g.stem, file: path.relative(root, g.file).replace(/\\/g, "/"), meta: g.meta }));
 
-  const wanted = only.length ? loaded.filter((g) => g.stem === "doc_sync" || only.some((w) => g.stem.includes(w))) : loaded;
+  const wanted = exact ? guardsForStem(loaded, exact) : only.length ? loaded.filter((g) => g.stem === "doc_sync" || only.some((w) => g.stem.includes(w))) : loaded;
   for (const g of wanted) {
     let out;
     try { out = await g.run(ctx); } catch (e) {

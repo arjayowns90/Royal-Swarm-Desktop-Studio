@@ -563,3 +563,29 @@ test("CLI auto-update routes + UI: status / config toggle, Check Now, Update Now
   assert.match(html, /data-v2o-cli-auto[^>]*checked/);
   assert.ok(V2_OPTIONS_ROUTES.cliConfig, "the options panel knows the config route");
 });
+
+// v1.2.0: a run that failed while the disk refused its result
+for (const [name, stepsSent, fail] of [["a step that was not submitted", 1, 2], ["a chat that could not be noted", 0, 0]]) {
+  test(`workflow run: ${name} never ends as done, and the open run is settled as failed once the disk works again`, async () => {
+    const dataDir = tmp("wf-unsaved"); const store = fakeStore(); const o = fakeOrchestrator(store); const { v2, call } = router({ dataDir, store, orchestrator: o });
+    const realRename = fs.renameSync; const realInterval = globalThis.setInterval; let full = false; let broken = true; let trackers = 0;
+    fs.renameSync = (a, b) => { if (full && String(b).endsWith("workflow_runs.json")) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" }); return realRename(a, b); };
+    globalThis.setInterval = (fn, ms, ...rest) => { if (ms === 5000) trackers++; return realInterval(fn, ms, ...rest); };
+    const submit = o.submitMessage;
+    o.submitMessage = (tid, payload) => { if (payload.meta.workflowStep === fail && broken) { full = true; return { error: "queue is full" }; } return submit(tid, payload); };
+    if (!fail) { const add = store.addThread; store.addThread = (t) => { full = broken; return add(t); }; }
+    try {
+      const id = (await call("POST", "/api/v2/workflows", { name: "W", steps: [{ prompt: "one" }, { prompt: "two" }] })).json.workflow.id;
+      const r = await v2.runWorkflow(id, { trigger: "schedule" });
+      assert.equal(r.ok, false); assert.equal(o.submitted.length, stepsSent); assert.equal(trackers, 1, "the open run is looked after");
+      const runs = async () => (await call("GET", `/api/v2/workflows/${id}/runs`)).json.runs;
+      await v2.settleRuns(Date.now() + 2000);
+      assert.equal((await runs())[0].status, "running", "still not saved");
+      full = false;
+      assert.equal(await v2.settleRuns(Date.now() + 4000), 1);
+      const [run] = await runs(); assert.equal(run.status, "failed"); assert.match(run.summary, fail ? /step 2\/2 not submitted: queue is full/ : /could not be saved|ENOSPC|workflow runs/i);
+      assert.equal(o.submitted.length, stepsSent, "nothing is sent twice");
+      broken = false; const next = await v2.runWorkflow(id, { trigger: "schedule" }); assert.deepEqual([next.ok, next.skipped], [true, undefined], "the schedule is free again");
+    } finally { fs.renameSync = realRename; globalThis.setInterval = realInterval; v2.close(); }
+  });
+}

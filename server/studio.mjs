@@ -28,6 +28,8 @@ import { LEAD_NO_POPUP_RULE, NO_POPUP_RULES } from "./headless_rules.mjs";
 import { jsonEnd } from "./json_scan.mjs";
 import { OBLIGATION_ID_RE } from "./methods.mjs";
 import { LIMIT_KEY, MAX_DRAWN_FILES, TEXT_DETECTORS, decodeText, describeHits, isAssetFile } from "./method_checks.mjs";
+import { writeFileAtomic } from "./atomic_file.mjs";
+import { resolveDesignRulesForTask } from "./design_rules.mjs";
 import { scanOwnedFiles } from "./scoped_snapshots.mjs";
 import { execHiddenAsync } from "./subprocess.mjs";
 import { productionGateOf } from "./production_gate.mjs";
@@ -48,7 +50,7 @@ import { STUCK_ACTIONS, STUCK_ALLOW, STUCK_ALLOW_LABEL, STUCK_CARDS_PER_JOB, dec
 import { scrubWorkerText } from "./keystore.mjs";
 import { fixBrief } from "./parallel_qa.mjs";
 import { RETURN_INSTRUCTION, neutralizeReturnLabels, parseWorkerReturn, returnLines, returnSummary } from "./worker_return.mjs";
-import { cleanOwns, hideQuotedMarks, normalizeOwnedPath, pathsOverlap } from "./wave_planner.mjs";
+import { cleanContextTokens, cleanOwns, hideQuotedMarks, normalizeOwnedPath, pathsOverlap } from "./wave_planner.mjs";
 import { isObj } from "./shared_utils.mjs";
 import { REVIEW_REPORT_CHARS, REVIEW_REPORT_CHARS_INLINE, clipReport, createReportFiles, fitNotes, fitReports, reportLines, reportRules, reviewList, shareBudget, withoutPaths } from "./studio_reports.mjs";
 import { studioChecklist } from "./step_checklist.mjs";
@@ -189,6 +191,7 @@ export function parseQueenDispatch(reply) {
       dept: String(e.dept ?? e.deptId ?? e.department).trim(), brief: String(e.brief ?? e.task).trim(), needs: strings(e.needs),
       // v2.9.0 (MTH-04): only a wish. The server decides what a closed production gate lets through, and it enforces the limits.
       ...(typeof e.proof === "string" && OBLIGATION_ID_RE.test(e.proof) ? { proof: e.proof } : {}), ...(typeof e.method === "string" && OBLIGATION_ID_RE.test(e.method) ? { method: e.method } : {}), ...(e.readOnly === true ? { readOnly: true } : {}), ...(e.repair === true ? { repair: true } : {}),
+      ...(cleanContextTokens(e.contextTokens) ? { contextTokens: e.contextTokens } : {}), // v1.2.0 (CTX-12)
     }));
   return { text: r.text, entries: entries.length ? entries : null, error: entries.length ? r.error : r.error || "DEPT_DISPATCH: no department with a brief" };
 }
@@ -230,7 +233,7 @@ export function parseLeadReply(reply) {
       task: String(t.task ?? t.brief).trim(), name: oneLine(t.name, 60) || null, taskType: leadTaskType(t.taskType),
       owns: strings(t.owns), needs: strings(t.needs, 20), files: strings(t.files), leaveAlone: strings(t.leaveAlone), readOnly: t.readOnly === true, effort: ["low", "medium", "high"].includes(t.effort) ? t.effort : null,
       ...(t.needsShell === true ? { needsShell: true } : {}), ...(strings(t.replaces, 10).length ? { replaces: strings(t.replaces, 10) } : {}), // v1.1.4 (WRK-41, HST-26)
-      ...namedSeat(t),
+      ...namedSeat(t), ...(cleanContextTokens(t.contextTokens) ? { contextTokens: t.contextTokens } : {}), // v1.2.0 (CTX-12)
       ...(typeof t.produces === "string" && OBLIGATION_ID_RE.test(t.produces.trim()) ? { produces: t.produces.trim() } : {}), // v2.9.0: the contract obligation this task delivers
     }));
   const asked = s.values.flat();
@@ -328,8 +331,9 @@ export function studioQueenBlock(departments, sharedPaths = []) {
     "Append this section to dispatch (use `needs` only when a department must wait for another one):",
     "DEPT_DISPATCH:",
     "```json",
-    '{"departments": [{"dept": "<department id>", "brief": "<outcome, constraints, how to check it>", "needs": ["<department id>"], "readOnly": false}]}',
+    '{"departments": [{"dept": "<department id>", "brief": "<outcome, constraints, how to check it>", "needs": ["<department id>"], "readOnly": false, "contextTokens": 200000}]}',
     "```",
+    '"contextTokens" is optional: a whole number, only when the Lead needs a smaller or bigger context than its model\'s default.',
     'Set "readOnly": true when a department only reads, checks or audits. When every department is read-only, the job changes no file and makes no commit, no branch and no copy, and there is nothing to Merge or Keep. Never use it for work that has to change a file.',
   ].filter(Boolean).join("\n");
 }
@@ -1297,6 +1301,7 @@ export function createStudio({
               task: workerPrompt(ctx, dept, brief, { attempt: n, feedback }), name: brief.name || `${oneLine(dept.name, 24)} bee`, taskType: brief.taskType || "code",
               ...(image ? { provider: null } : { provider: brief.provider || null, ...(brief.provider || brief.model ? { seatChoice: "lead" } : {}), ...(brief.model ? { model: brief.model } : {}) }), effort: effortForAttempt(brief.effort, n), readOnly, deptId: dept.id, specialty: effectiveSpecialty(dept), ...(grants.length ? { sharedGrants: grants } : {}),
               ...(readOnly && brief.needsShell ? { needsShell: true } : {}), // WRK-41
+              ...(cleanContextTokens(brief.contextTokens) ? { contextTokens: brief.contextTokens } : {}), // CTX-12
               ...(ctx.isolated && !ctx.readOnlyJob ? (readOnly ? { reviewCwd: ctx.integration.cwd } : { worktree: true }) : {}),
               studio: { workerId, jobId: ctx.id, taskId: task.id, deptId: dept.id, attempt: n, title: oneLine(brief.task, 400), files: brief.files || [], refusedSeats: [...denials].filter(([, c]) => c >= 2).map(([id]) => id), directive: ctx.directive, snapshotId, ...(ctx.proof ? { proof: ctx.proof } : {}), ...(ctx.repair ? { repair: ctx.repair } : {}), paths: grants.length ? grants : dept.owns, onHandle: (h) => {
                 if (!launched) countWriter(1);
@@ -1550,9 +1555,10 @@ export function createStudio({
     'A task that builds on another one lists that task in "needs" by name: it starts only after it is done and then sees its result. In "files" list the files or folders a task will change: tasks that share one run one after the other. Split the work so that most tasks need neither. A read-only task without "needs" waits for the writing tasks listed before it.',
     'Use "leaveAlone" only for files inside your own folders that a task might touch by mistake. Never list a path there that the task has to change.',
     'Only a task that really gains from Fable 5.2 (story or creative writing, game design systems, dense documents) may add "provider": "fable". Never use it for routine code, builds or bulk reads.',
+    '"contextTokens" is optional: a whole number, only for a task that needs a smaller or bigger context than its model\'s default.',
     seats,
     LEAD_NO_POPUP_RULE,
-    "DEPT_DISPATCH:", "```json", '{"tasks": [{"name": "<short, unique>", "task": "<complete instructions and how to check them>", "taskType": "code|test|docs|audit|image_gen", "effort": "low|medium|high", "readOnly": false, "needsShell": false, "provider": "<optional seat id>", "model": "<optional model id of that seat>", "needs": ["<task name>"], "files": ["<file or folder>"], "leaveAlone": ["<file or folder this task must not touch>"], "produces": "<optional: the obligation id of the production contract this task delivers>"}]}', "```",
+    "DEPT_DISPATCH:", "```json", '{"tasks": [{"name": "<short, unique>", "task": "<complete instructions and how to check them>", "taskType": "code|test|docs|audit|image_gen", "effort": "low|medium|high", "readOnly": false, "needsShell": false, "provider": "<optional seat id>", "model": "<optional model id of that seat>", "needs": ["<task name>"], "files": ["<file or folder>"], "leaveAlone": ["<file or folder this task must not touch>"], "contextTokens": 200000, "produces": "<optional: the obligation id of the production contract this task delivers>"}]}', "```",
     'Final pictures and textures are "image_gen" tasks: they go to a real picture generator, never to code that draws shapes. When no generator is free, only that task and the tasks that need it wait.',
     "When a file outside your folders must change (a shared path, an unowned file or a file of another department), ask for it separately. The department that owns it makes the edit; nobody can grant your workers write access there. So write the exact change, complete enough for somebody who sees nothing else, and never ask for permission:",
     "SHARED_FILE_REQUEST:", "```json", '{"paths": ["<file>"], "task": "<exact change, ready to carry out>", "reason": "<why>"}', "```",
@@ -1607,7 +1613,7 @@ export function createStudio({
       for (const id of ids) ctx.queued.add(id); // so Stop also reaches a Lead that still waits for a free slot
       try {
         const r = await orch().runLead({
-          threadId: dept.threadId, project: ctx.project, pick, cwd: workRoot(ctx), turn: ctx.turn, memoryOn: memoryOn(ctx.project, dept), sessionKey: ctx.id, workerId,
+          threadId: dept.threadId, project: ctx.project, pick, cwd: workRoot(ctx), turn: ctx.turn, memoryOn: memoryOn(ctx.project, dept), sessionKey: ctx.id, workerId, contextTokens: cleanContextTokens(readBrief(leadTask).contextTokens),
           directive: ctx.directive, onHandle: launchHook(ctx, dept.id, room.reservation), readOnlyDirs: [...(orch().projectExtraFolders?.(ctx.project) || []), ...(typeof tail.message === "function" && reportRules(pick.provider?.runner).files ? [reportFiles.folder(ctx.id)].filter(Boolean) : [])], // HST-26: this job's reports, nothing else of the app's data
           record: { name: `${oneLine(dept.name, 30)} Lead`, deptId: dept.id, studioJobId: ctx.id, studioTaskId: leadTask.id, taskType: "lead", routingReason: oneLine(pick.reason, 300) }, task: tail.title,
           buildPrompt: ({ resuming, session = null }) => [resuming ? `You are still the Lead of "${dept.name}" (read-only).` : leadFrame(ctx, dept, brief), directiveBlock(ctx.directive), missingNote(ctx), typeof tail.message === "function" ? tail.message({ resuming, runner: pick.provider?.runner, seat: leadSeat(dept, pick.providerId, session) }) : tail.message, denied, tail.format].filter(Boolean).join("\n\n"),
@@ -2386,6 +2392,7 @@ export function createStudio({
       cur.readOnly = cur.readOnly && e.readOnly === true;
       cur.repair = cur.repair !== false && e.repair === true;
       cur.brief = cur.brief ? `${cur.brief}\n\n${e.brief}` : e.brief;
+      if (e.contextTokens) cur.contextTokens = Math.max(cur.contextTokens || 0, e.contextTokens);
       cur.needs = [...new Set([...cur.needs, ...e.needs.map((n) => find(n)?.id).filter((n) => n && n !== d.id)])];
       byDept.set(d.id, cur);
     }
@@ -2423,7 +2430,7 @@ export function createStudio({
   }
   const sayUnknown = (ctx, unknown) => { if (unknown.length) sayDropped(ctx, `Queen Bee named ${unknown.length === 1 ? "a department that does not exist" : "departments that do not exist"} (${oneLine(unknown.join(", "), 120)}), so that part was not started. Ask her again with the right department, or add it in Studio Setup.`); };
   const addLeadTasks = (ctx, entries) => queueLeadTasks(ctx, allowEntries(ctx, entries));
-  const queueLeadTasks = (ctx, entries) => entries.map((e) => { ensureThread(ctx.project, e.deptId); return { ...e, leadTask: enqueueTask({ jobId: ctx.id, deptId: e.deptId, brief: { task: e.brief, needs: e.needs } }) }; });
+  const queueLeadTasks = (ctx, entries) => entries.map((e) => { ensureThread(ctx.project, e.deptId); return { ...e, leadTask: enqueueTask({ jobId: ctx.id, deptId: e.deptId, brief: { task: e.brief, needs: e.needs, ...(e.contextTokens ? { contextTokens: e.contextTokens } : {}) } }) }; });
 
   /**
    * A second job, and the next Start Work wave, wait for this one. dispatch (v2.9.0, MTH-04): the caller wants to start automatic
@@ -3705,9 +3712,7 @@ export function createHoneyClimbService({ store, orchestrator, registry, worktre
   function saveCapture(runId, e) {
     const png = Buffer.isBuffer(e.picture) ? e.picture : Array.isArray(e.frames) ? e.frames.find(Buffer.isBuffer) : null;
     if (!png || !RUN_DIR_RE.test(runId)) return;
-    const dir = path.join(captureBase(), runId);
-    const tmp = path.join(dir, `${CAPTURE_FILE}.tmp`);
-    try { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(tmp, png); fs.renameSync(tmp, path.join(dir, CAPTURE_FILE)); patchSpent(runId, { capture: { attempt: e.attempt || null, at: now() } }); }
+    try { writeFileAtomic(path.join(captureBase(), runId, CAPTURE_FILE), png); patchSpent(runId, { capture: { attempt: e.attempt || null, at: now() } }); }
     catch { patchSpent(runId, { capture: null }); } // no preview: the card says so and "Looks right" stays off
   }
   /** Path of the saved picture, or null. Built only from the stored run id; a link or a missing file counts as none. */
@@ -3829,9 +3834,10 @@ export function createHoneyClimbService({ store, orchestrator, registry, worktre
     const usage = (seat, r) => store.recordDetachedUsage({ projectId: run.projectId, workerId: r.workerId, provider: seat.id, model: seat.model, taskType: "climb", durationMs: r.durationMs, usage: r.usage });
     const worker = async ({ attempt, feedback, trackRun }) => { // the engine itself has already counted this launch
       await needFreeSeat(store, orch, seats.worker);
+      const rulesBlock = resolveDesignRulesForTask({ projectPath: wt.cwd, item: { taskType: "code", task: `${spec.title || ""}\n${spec.goal}`, owns: spec.owns } }).block; // WRK-02
       const r = await orch().runJobSeat({
         provider: seats.worker, readOnly: false, cwd: wt.cwd, projectId: run.projectId, threadId: run.threadId, role: "climb", task: `🍯 ${oneLine(spec.title || spec.goal, 120)}`, record: { name: "Climb bee", deptId: run.deptId, climbRunId: run.id, attempt },
-        prompt: [`Improve one measured result. Goal: ${spec.goal}`, `Edit only: ${spec.owns.join(", ")}. Never touch the check, the reference or anything else. Do not use git and do not start other agents.`, spec.verifier ? `Royal-Swarm measures it with: ${[spec.verifier.cmd, ...(spec.verifier.args || [])].join(" ")} (${spec.verifier.direction || "higher"} is better${spec.verifier.target != null ? `, target ${spec.verifier.target}` : ""}).` : "", NO_POPUP_RULES, missingFilesNote(wt.missingFiles), `Attempt ${attempt}. Make one focused change.`, feedback ? `Last attempt: ${JSON.stringify(feedback).slice(0, 3000)}` : ""].filter(Boolean).join("\n"),
+        prompt: [`Improve one measured result. Goal: ${spec.goal}`, `Edit only: ${spec.owns.join(", ")}. Never touch the check, the reference or anything else. Do not use git and do not start other agents.`, spec.verifier ? `Royal-Swarm measures it with: ${[spec.verifier.cmd, ...(spec.verifier.args || [])].join(" ")} (${spec.verifier.direction || "higher"} is better${spec.verifier.target != null ? `, target ${spec.verifier.target}` : ""}).` : "", NO_POPUP_RULES, missingFilesNote(wt.missingFiles), rulesBlock, `Attempt ${attempt}. Make one focused change.`, feedback ? `Last attempt: ${JSON.stringify(feedback).slice(0, 3000)}` : ""].filter(Boolean).join("\n"),
         onHandle: (h) => trackRun(jobRun(orch(), h)),
       });
       orHeld(r);
@@ -4234,9 +4240,10 @@ export function createEverBuzzService({ store, orchestrator, registry, worktrees
         if (!snap.ok) return { ok: false, summary: `Not started: ${snap.message}` };
         lastSnapshot = snap.snapshotId;
       }
+      const rulesBlock = resolveDesignRulesForTask({ projectPath: cwd, item: { taskType: "code", task: run.spec.goal, owns: dept?.owns || [] } }).block; // WRK-02
       const r = await orch().runJobSeat({
         provider: seats.worker, readOnly: false, cwd, projectId: run.projectId, threadId: run.threadId, role: "buzz", writeLock: workspace ? null : project, task: `🐝 ${oneLine(run.spec.goal, 120)}`, record: { name: "Ever-Buzz bee", deptId: run.deptId, everBuzzRunId: run.id },
-        prompt: [`You work in cycles toward this goal: ${run.spec.goal}`, `Cycle ${cycle} of ${run.spec.limits.maxCycles}. Do the next useful step, check it, then stop. Do not start other agents and do not use git.`, dept ? `Change files only in: ${dept.owns.join(", ") || "nothing (this department owns no folders)"}` : "", `Royal-Swarm checks by itself whether the goal is reached. Never edit that check: ${JSON.stringify(run.spec.stopCondition).slice(0, 1000)}`, NO_POPUP_RULES, missingFilesNote(wt?.missingFiles), orch().localImageHint?.({ runner: seats.worker.runner }) || "", feedback ? `Last cycle: ${JSON.stringify(feedback).slice(0, 3000)}` : ""].filter(Boolean).join("\n"),
+        prompt: [`You work in cycles toward this goal: ${run.spec.goal}`, `Cycle ${cycle} of ${run.spec.limits.maxCycles}. Do the next useful step, check it, then stop. Do not start other agents and do not use git.`, dept ? `Change files only in: ${dept.owns.join(", ") || "nothing (this department owns no folders)"}` : "", `Royal-Swarm checks by itself whether the goal is reached. Never edit that check: ${JSON.stringify(run.spec.stopCondition).slice(0, 1000)}`, NO_POPUP_RULES, missingFilesNote(wt?.missingFiles), orch().localImageHint?.({ runner: seats.worker.runner }) || "", rulesBlock, feedback ? `Last cycle: ${JSON.stringify(feedback).slice(0, 3000)}` : ""].filter(Boolean).join("\n"),
         onHandle: (h) => {
           charge();
           trackRun(jobRun(orch(), h));

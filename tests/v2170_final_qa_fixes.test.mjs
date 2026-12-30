@@ -81,7 +81,7 @@ describe("item 9: the live test harness", () => {
       const at = parent.location.pathname;
       for (const [u, o] of [[at, {}], [at.replace("/page/", "/report/"), { method: "POST", body: '{"title":"FORGED"}' }], [at.replace("/page/", "/report/"), { method: "POST", headers: { "X-Live-Report": "0".repeat(48) }, body: '{"title":"FORGED"}' }]]) { const x = new XMLHttpRequest(); x.open(o.method || "GET", u, false); for (const [k, v] of Object.entries(o.headers || {})) x.setRequestHeader(k, v); x.send(o.body || null); tries.push(x.status); }
       navigator.serviceWorker?.register("/sw.js");
-      setTimeout(() => { document.getElementById("out").textContent = JSON.stringify([tries, document.head.dataset.x, document.documentElement.lang, document.compatMode, document.scripts.length]); });
+      addEventListener("DOMContentLoaded", () => { document.getElementById("out").textContent = JSON.stringify([tries, document.head.dataset.x, document.documentElement.lang, document.compatMode, document.scripts.length]); });
       throw new Error("broken at the start");
     </script></head><body><button id="out">wait</button></body></html>`); fs.writeFileSync(path.join(dir, "sw.js"), "");
     const h = await createLiveHarness({ source: { dir }, shoot });

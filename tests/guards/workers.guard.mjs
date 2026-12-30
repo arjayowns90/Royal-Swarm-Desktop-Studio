@@ -62,12 +62,28 @@ export async function run(ctx) {
   if (!/import \{[^}]*\bresolveDesignRulesForTask\b[^}]*\} from "\.\/design_rules\.mjs"/.test(orch)) inj.push(`${ORCH}: must import resolveDesignRulesForTask from ./design_rules.mjs`);
   for (const m of ["launchWorker", "runSteered"]) if (!/resolveDesignRulesForTask\(/.test(methodBody(orch, m))) inj.push(`${ORCH}: ${m}() must add resolveDesignRulesForTask() to the bee brief`);
   try {
-    const D = await mod(ctx, "server/design_rules.mjs");
+    const D = await modText(ctx, "server/design_rules.mjs");
     const parsed = D.parseDesignRules(ctx.text("docs/DESIGN_RULES.md") || "");
     const r = D.resolveDesignRulesForTask({ parsed, item: { taskType: "fix", task: "Fix flicker in src-tauri/src/lib.rs", owns: ["src-tauri/src/lib.rs"] } });
     if (!r.ruleIds.includes("GPU-01") || !r.block.includes(D.NO_NEW_GUARD_MARK)) inj.push("server/design_rules.mjs: a src-tauri fix bee must receive the GPU rules and the fix gate line");
     if (D.resolveDesignRulesForTask({ parsed, item: { taskType: "scout", readOnly: true, task: "read src-tauri/src/lib.rs" } }).block) inj.push("server/design_rules.mjs: read-only scouts must get no rules block");
+    // v1.2.0: broad rules never push out the rule of the exact file, and what does not fit is never listed as delivered
+    const cards = D.parseBuilderCards(ctx.text("docs/BUILDER_CARDS.md") || "");
+    const need = { "server/checkpoints.mjs": ["HST-35"], "server/scheduler.mjs": ["WRK-42", "DAT-21"], "server/browser_store.mjs": ["DAT-07", "DAT-21"], "server/workflows.mjs": ["DAT-21"], "server/orchestrator.mjs": [], "server/checkpoints.mjs server/subprocess.mjs server/media_store.mjs": [] };
+    for (const [file, ids] of Object.entries(need)) {
+      const b = D.resolveDesignRulesForTask({ parsed, cards, item: { taskType: "code", task: "x", owns: file.split(" ") } });
+      const lines = b.block.split("\n"); const has = (id) => lines.some((l) => l.startsWith(`- ${id} `));
+      for (const id of ids) if (!has(id)) inj.push(`server/design_rules.mjs: a bee that owns ${file} must receive ${id}`);
+      const gone = b.ruleIds.filter((id) => !has(id));
+      if (gone.length) inj.push(`server/design_rules.mjs: ${file}: ruleIds names rules that are not in the block (${gone.join(", ")})`);
+      if (b.block.length > 4000) inj.push(`server/design_rules.mjs: ${file}: the block has ${b.block.length} characters (at most 4000)`);
+      if (b.cardIds.length > 2) inj.push(`server/design_rules.mjs: ${file}: ${b.cardIds.length} builder cards (at most 2)`);
+      if (file === "server/orchestrator.mjs" && !(lines.includes("Card RUNS:") && lines.some((l) => /^- .*\bSAVE\b.*before the launch/.test(l)))) inj.push(`docs/BUILDER_CARDS.md: a bee that owns ${file} must get the card RUNS with its SAVE check`);
+    }
   } catch (e) { inj.push(`server/design_rules.mjs: resolver self-test failed: ${e?.message || e}`); }
+  const studioSrc = stripJsComments(ctx.text("server/studio.mjs") || "");
+  if ((studioSrc.match(/const rulesBlock = resolveDesignRulesForTask\(\{ projectPath: [^\n]*\bowns: /g) || []).length !== 2 || (studioSrc.match(/\n\s*prompt: \[[^\n]*\brulesBlock, /g) || []).length !== 2) inj.push("server/studio.mjs: Honey Climb and Ever-Buzz must both add resolveDesignRulesForTask() to the prompt of their worker");
+  if (!/write\(`\$\{resolveDesignRulesForTask\(\{ projectPath: ROOT, /.test(stripJsComments(ctx.text("scripts/builder_brief.mjs") || ""))) inj.push("scripts/builder_brief.mjs: must print the block of resolveDesignRulesForTask()");
   out.push(verdict("workers:design-rules-injected", inj));
 
   const gate = [];
@@ -549,7 +565,7 @@ export async function run(ctx) {
     const C = await mod(ctx, CP);
     stops(["stop everything", "Stop all bees!", "no wait, stop everything now", "please stop everything"].every((t) => C.detectStopOrder(t)), `${CP}: the plain order must be understood`);
     stops(["stop everything from flickering", "should I stop everything?", "did you stop everything?", "`stop everything`", '"stop everything" is what it said', "stop everything but the docs bee", "stop everything if the build fails", "stop everything, just keep the docs bee", "stop everything, leave the docs bee running", "stop everything other than the docs bee", "kill all tasks", "stop all animations", "do not stop everything"].every((t) => C.detectStopOrder(t) === null), `${CP}: questions, quotes, code, conditions, spared bees and ordinary requests are no order`);
-    const { hideQuotedMarks, showQuotedMarks } = await mod(ctx, "server/wave_planner.mjs"); const names = ["DISPATCH_PLAN", "PLANNED_OPS", "PERMISSION_REQUESTS", "USER_QUESTIONS", "QUICK_LAUNCH", "WORKER_ACTIONS", "APP_LOOKUP", "APP_ACTIONS", "DEPT_DISPATCH"];
+    const { hideQuotedMarks, showQuotedMarks } = await mod(ctx, "server/wave_planner.mjs"); const names = ["DISPATCH_PLAN", "PLANNED_OPS", "PERMISSION_REQUESTS", "USER_QUESTIONS", "QUICK_LAUNCH", "WORKER_ACTIONS", "APP_LOOKUP", "APP_ACTIONS", "PROJECT_MEMORY", "DEPT_DISPATCH"];
     const marks = /^const ACTION_MARK_RE = (.*)$/m.exec(ctx.text("server/wave_planner.mjs") || "")?.[1] || "";
     stops(names.every((m) => new RegExp(`\\b${m}\\b`).test(marks.replace(/\\b/g, " "))), "server/wave_planner.mjs: every section that does something is in ACTION_MARK_RE");
     stops(names.every((m) => [`> ${m}: []`, `    ${m}: []`, `\`\`\`\n${m}: []\n\`\`\``].every((t) => { const h = hideQuotedMarks(t); return !h.includes(m) && h.length === t.length && showQuotedMarks(h) === t; }) && hideQuotedMarks(`${m}:\n\`\`\`json\n[]\n\`\`\``).startsWith(m)), "server/wave_planner.mjs: a quoted marker is only text, a real section still counts");

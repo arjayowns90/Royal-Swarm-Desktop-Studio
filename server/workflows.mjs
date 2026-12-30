@@ -6,12 +6,12 @@
 // This module never dispatches anything itself — it only stores definitions, computes schedules, and keeps a durable,
 // idempotent run ledger so a restart / sleep / crash can never launch the same scheduled run twice.
 //
-// Self-contained: Node built-ins only.
+// Both files go through createSafeJson() (DAT-21). A change is built next to the memory, saved, and only then shown.
 
-import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { backupFile } from "./data_layout.mjs"; // v2.12.1 (DAT-12)
+import { writeFileAtomic } from "./atomic_file.mjs";
+import { createSafeJson, isPlainObject, wrongShape } from "./safe_json_store.mjs";
 
 export const MAX_STEPS = 20;
 export const MAX_INPUTS = 20;
@@ -32,6 +32,7 @@ const ID_RE = /^[\w-]{1,128}$/;
 const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const LIMITS = Object.freeze({ name: 120, description: 2000, title: 200, prompt: 20000, label: 200, value: 20000, short: 64, summary: 4000 });
 const MISSED_SCAN_CAP = 100_000;
+const NOT_STARTED = "Not started: the workflow could not be saved. Run it again.";
 
 function fail(message, code = "WORKFLOW_INVALID") {
   const err = new Error(message);
@@ -283,48 +284,6 @@ export function findMissedRuns(workflow, { sinceMs, nowMs = Date.now(), maxCatch
 // Persistence
 // ---------------------------------------------------------------------------------------------------------------------
 
-function sleepSync(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
-/** tmp file + fsync + rename, retrying transient Windows locks (AV scanners, indexers). */
-export function writeJsonFileAtomic(file, data) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-  const fd = fs.openSync(tmp, "w");
-  try {
-    fs.writeFileSync(fd, JSON.stringify(data, null, 2) + "\n", "utf8");
-    fs.fsyncSync(fd);
-  } finally {
-    fs.closeSync(fd);
-  }
-  for (let attempt = 0; ; attempt++) {
-    try {
-      fs.renameSync(tmp, file);
-      return;
-    } catch (e) {
-      if (attempt < 8 && ["EPERM", "EBUSY", "EACCES"].includes(e.code)) { sleepSync(25 * (attempt + 1)); continue; }
-      try { fs.unlinkSync(tmp); } catch { /* ignore */ }
-      throw e;
-    }
-  }
-}
-
-function readJsonFile(file, fallback) {
-  let text;
-  try { text = fs.readFileSync(file, "utf8"); } catch (e) {
-    if (e.code === "ENOENT") return fallback;
-    throw e;
-  }
-  try {
-    return JSON.parse(text);
-  } catch {
-    // Keep the unreadable file for inspection instead of silently overwriting it on the next save.
-    try { fs.renameSync(file, backupFile(path.dirname(file), `${path.basename(file)}.corrupt-${Date.now()}`)); } catch { /* ignore */ }
-    return fallback;
-  }
-}
-
 const clone = (v) => (v === null || v === undefined ? v : structuredClone(v));
 
 function sanitizeValues(values) {
@@ -358,35 +317,55 @@ export class WorkflowStore {
     this.clock = typeof o.clock === "function" ? o.clock : Date.now;
     this.workflowsFile = path.join(this.dataDir, WORKFLOWS_FILE);
     this.runsFile = path.join(this.dataDir, RUNS_FILE);
-    this.reload();
+    this.workflows = [];
+    this.runs = [];
+    const write = (file, key) => (rows) => writeFileAtomic(file, `${JSON.stringify({ version: 1, [key]: rows }, null, 2)}\n`);
+    this.#wfDisk = createSafeJson({
+      file: this.workflowsFile, dataDir: this.dataDir, what: "Your workflows", write: write(this.workflowsFile, "workflows"),
+      decode: (raw, lost) => this.#readWorkflows(raw, lost),
+      adopt: (rows) => { this.workflows = rows || []; },
+    });
+    this.#runDisk = createSafeJson({
+      file: this.runsFile, dataDir: this.dataDir, what: "The history of your workflows", write: write(this.runsFile, "runs"),
+      decode: (raw, lost) => (isPlainObject(raw) && Array.isArray(raw.runs) ? raw.runs : wrongShape()).filter((r) => (isObj(r) && typeof r.id === "string" && ID_RE.test(r.id)) || lost()).slice(-MAX_RUNS),
+      adopt: (rows) => { this.runs = rows || []; },
+    });
   }
 
-  reload() {
-    const wf = readJsonFile(this.workflowsFile, { version: 1, workflows: [] });
-    this.workflows = [];
-    for (const raw of Array.isArray(wf?.workflows) ? wf.workflows : []) {
-      try {
-        const n = normalizeWorkflow(raw, { now: finiteOrNull(raw?.updatedAt) ?? this.clock() });
-        if (!this.workflows.some((w) => w.id === n.id)) this.workflows.push(n);
-      } catch { /* drop invalid persisted entries */ }
+  #wfDisk;
+  #runDisk;
+  /** run id -> how it ended, while that could not be saved. The first result stays, whatever a later look at the chat says. */
+  #unsaved = new Map();
+
+  #readWorkflows(raw, lost) {
+    const out = [];
+    for (const w of isPlainObject(raw) && Array.isArray(raw.workflows) ? raw.workflows : wrongShape()) {
+      let n = null;
+      try { n = normalizeWorkflow(w, { now: finiteOrNull(w?.updatedAt) ?? this.clock() }); } catch { /* counted below */ }
+      if (n && !out.some((x) => x.id === n.id)) out.push(n);
+      else lost();
     }
-    const runs = readJsonFile(this.runsFile, { version: 1, runs: [] });
-    this.runs = (Array.isArray(runs?.runs) ? runs.runs : []).filter((r) => isObj(r) && typeof r.id === "string" && ID_RE.test(r.id));
-    if (this.runs.length > MAX_RUNS) this.runs = this.runs.slice(-MAX_RUNS);
+    return out;
   }
 
   #now(now) { return Number.isFinite(now) ? now : this.clock(); }
-  #saveWorkflows() { writeJsonFileAtomic(this.workflowsFile, { version: 1, workflows: this.workflows }); }
-  #saveRuns() { writeJsonFileAtomic(this.runsFile, { version: 1, runs: this.runs }); }
+  #saveWorkflows(rows) { this.#wfDisk.save(rows); this.workflows = rows; }
+  #saveRuns(rows) { this.#runDisk.save(rows); this.runs = rows; }
+  #patchWorkflow(id, patch) { this.#saveWorkflows(this.workflows.map((w) => (w.id === id ? { ...w, ...patch } : w))); }
+  #patchRun(id, patch) { this.#saveRuns(this.runs.map((r) => (r.id === id ? { ...r, ...patch } : r))); }
+  /** Before a read: one more try at a file that was locked. */
+  #fresh() { this.#wfDisk.fresh(); this.#runDisk.fresh(); }
   #find(id) { return this.workflows.find((w) => w.id === id) || null; }
 
   list({ projectId = null } = {}) {
+    this.#fresh();
     return clone(projectId ? this.workflows.filter((w) => w.projectId === projectId) : this.workflows);
   }
 
-  get(id) { return clone(this.#find(id)); }
+  get(id) { this.#fresh(); return clone(this.#find(id)); }
 
   create(raw) {
+    this.#wfDisk.ready();
     const now = this.clock();
     const input = isObj(raw) ? { ...raw } : raw;
     if (isObj(input)) {
@@ -396,12 +375,12 @@ export class WorkflowStore {
     const wf = normalizeWorkflow(input, { now });
     refuseStepModels(wf.steps);
     wf.createdAt = now;
-    this.workflows.push(wf);
-    this.#saveWorkflows();
+    this.#saveWorkflows([...this.workflows, wf]);
     return clone(wf);
   }
 
   update(id, patch) {
+    this.#wfDisk.ready();
     const cur = this.#find(id);
     if (!cur) throw fail(`workflow "${id}" not found`, "WORKFLOW_NOT_FOUND");
     if (!isObj(patch)) throw fail("patch must be an object");
@@ -410,16 +389,14 @@ export class WorkflowStore {
     Object.assign(merged, { id: cur.id, createdAt: cur.createdAt, lastRunAt: cur.lastRunAt, lastRunId: cur.lastRunId, lastStatus: cur.lastStatus });
     const next = normalizeWorkflow(merged, { now: this.clock() });
     if (patch.steps !== undefined) refuseStepModels(next.steps); // an old workflow can still be renamed or rescheduled
-    this.workflows[this.workflows.indexOf(cur)] = next;
-    this.#saveWorkflows();
+    this.#saveWorkflows(this.workflows.map((w) => (w === cur ? next : w)));
     return clone(next);
   }
 
   delete(id) {
-    const idx = this.workflows.findIndex((w) => w.id === id);
-    if (idx < 0) return false;
-    this.workflows.splice(idx, 1);
-    this.#saveWorkflows();
+    this.#wfDisk.ready();
+    if (!this.#find(id)) return false;
+    this.#saveWorkflows(this.workflows.filter((w) => w.id !== id));
     return true;
   }
 
@@ -427,11 +404,16 @@ export class WorkflowStore {
    * Record the start of a run. Idempotent by runId: a second call with the same runId returns
    * { duplicate: true, run } and launches nothing. On success returns { duplicate: false, run, steps } where `steps`
    * are the expanded prompts for the caller to queue via planWave / the orchestrator.
+   * The run is on the disk before this returns. When it cannot be saved this throws, nothing was recorded and the same runId may be tried
+   * again. When only the workflow cannot be saved, the run is recorded as failed (notStarted) and its runId is used up: a missed run is
+   * better than one that is paid twice.
    */
   beginRun(workflowId, { runId, trigger = "manual", values = {}, now, threadId = null } = {}) {
     if (runId !== undefined && runId !== null && (typeof runId !== "string" || !ID_RE.test(runId))) throw fail("runId is not a valid id");
+    this.#wfDisk.ready();
+    this.#runDisk.ready();
     const existing = runId ? this.runs.find((r) => r.id === runId) : null;
-    if (existing) return { duplicate: true, run: clone(existing) };
+    if (existing) return { duplicate: true, run: { ...clone(existing), ...this.#unsaved.get(existing.id) } };
     const wf = this.#find(workflowId);
     if (!wf) throw fail(`workflow "${workflowId}" not found`, "WORKFLOW_NOT_FOUND");
     if (!RUN_TRIGGERS.includes(trigger)) throw fail(`trigger must be one of ${RUN_TRIGGERS.join(", ")}`);
@@ -451,32 +433,41 @@ export class WorkflowStore {
       finishedAt: null,
       threadId: typeof threadId === "string" && ID_RE.test(threadId) ? threadId : null,
     };
-    this.runs.push(run);
-    if (this.runs.length > MAX_RUNS) this.runs.splice(0, this.runs.length - MAX_RUNS);
-    Object.assign(wf, { lastRunAt: t, lastRunId: run.id, lastStatus: "running" });
-    this.#saveRuns();
-    this.#saveWorkflows();
+    this.#saveRuns([...this.runs, run].slice(-MAX_RUNS));
+    try { this.#patchWorkflow(wf.id, { lastRunAt: t, lastRunId: run.id, lastStatus: "running" }); } catch (e) {
+      const result = { status: "failed", summary: NOT_STARTED, finishedAt: t, notStarted: true };
+      try { this.#patchRun(run.id, result); } catch { this.#unsaved.set(run.id, result); } // finishRun() saves it later; the first error counts
+      throw e;
+    }
     return { duplicate: false, run: clone(run), steps };
   }
 
-  /** Finish a run (idempotent: an already-finished run is returned unchanged with alreadyFinished: true). */
+  /**
+   * Finish a run (idempotent: an already-finished run is returned unchanged with alreadyFinished: true). The workflow is saved first: when
+   * one of the two saves fails, the run is still open and the next try sets both, with the result of the first try.
+   */
   finishRun(runId, { status = "done", summary = "", now } = {}) {
+    if (FINAL_STATUSES.includes(status) && !this.#unsaved.has(runId) && this.runs.some((r) => r.id === runId && r.status === "running")) {
+      this.#unsaved.set(runId, { status, summary: typeof summary === "string" ? summary.slice(0, LIMITS.summary) : "", finishedAt: this.#now(now) });
+    }
+    this.#wfDisk.ready();
+    this.#runDisk.ready();
     const run = this.runs.find((r) => r.id === runId);
     if (!run) throw fail(`run "${runId}" not found`, "WORKFLOW_RUN_NOT_FOUND");
     if (!FINAL_STATUSES.includes(status)) throw fail(`status must be one of ${FINAL_STATUSES.join(", ")}`);
-    if (run.status !== "running") return { alreadyFinished: true, run: clone(run) };
-    const t = this.#now(now);
-    run.status = status;
-    run.summary = typeof summary === "string" ? summary.slice(0, LIMITS.summary) : "";
-    run.finishedAt = t;
-    this.#saveRuns();
+    if (run.status !== "running") { this.#unsaved.delete(run.id); return { alreadyFinished: true, run: clone(run) }; }
+    // the run file may have been locked until just now, so the look above did not know this run yet
+    if (!this.#unsaved.has(run.id)) this.#unsaved.set(run.id, { status, summary: typeof summary === "string" ? summary.slice(0, LIMITS.summary) : "", finishedAt: this.#now(now) });
+    const result = this.#unsaved.get(run.id);
     const wf = this.#find(run.workflowId);
-    if (wf && this.#isNewest(wf, run)) {
-      Object.assign(wf, { lastRunAt: t, lastRunId: run.id, lastStatus: status });
-      this.#saveWorkflows();
-    }
-    return { alreadyFinished: false, run: clone(run) };
+    if (wf && this.#isNewest(wf, run)) this.#patchWorkflow(wf.id, { lastRunAt: result.finishedAt, lastRunId: run.id, lastStatus: result.status });
+    this.#patchRun(run.id, result);
+    this.#unsaved.delete(run.id);
+    return { alreadyFinished: false, run: this.getRun(run.id) };
   }
+
+  /** How a run ended that is still open only because this could not be saved, or null. */
+  unsavedResult(runId) { return clone(this.#unsaved.get(runId) || null); }
 
   /** v1.1.10: does the workflow show this run? An older run that ends late never speaks for a newer one. Same start time: the higher id is the newer. */
   #isNewest(wf, run) {
@@ -485,23 +476,24 @@ export class WorkflowStore {
     return run.startedAt > at || (run.startedAt === at && run.id > wf.lastRunId);
   }
 
-  getRun(runId) { return clone(this.runs.find((r) => r.id === runId) || null); }
+  getRun(runId) { this.#fresh(); return clone(this.runs.find((r) => r.id === runId) || null); }
 
   /** v2.4: remember which chat thread a run's steps were submitted to (shown in run history, used for completion). */
   setRunThread(runId, threadId) {
+    this.#runDisk.ready();
     const run = this.runs.find((r) => r.id === runId);
     if (!run) throw fail(`run "${runId}" not found`, "WORKFLOW_RUN_NOT_FOUND");
     if (typeof threadId !== "string" || !ID_RE.test(threadId)) throw fail("threadId is not a valid id");
-    run.threadId = threadId;
-    this.#saveRuns();
-    return clone(run);
+    this.#patchRun(run.id, { threadId });
+    return this.getRun(run.id);
   }
 
   /** v2.4: runs still marked running (oldest first) — the completion tracker settles them. */
-  runningRuns() { return clone(this.runs.filter((r) => r.status === "running")); }
+  runningRuns() { this.#fresh(); return clone(this.runs.filter((r) => r.status === "running")); }
 
   /** Newest first. */
   listRuns({ workflowId = null, limit = 50 } = {}) {
+    this.#fresh();
     const n = Number.isInteger(limit) && limit > 0 ? Math.min(limit, MAX_RUNS) : 50;
     const out = [];
     for (let i = this.runs.length - 1; i >= 0 && out.length < n; i--) {
@@ -516,6 +508,7 @@ export class WorkflowStore {
    * tick, a restart, or two racing timers collapse into a single run.
    */
   dueWorkflows(nowMs = Date.now()) {
+    this.#fresh();
     const due = [];
     for (const wf of this.workflows) {
       if (!wf.schedule.enabled || wf.schedule.kind === "manual") continue;
@@ -586,18 +579,21 @@ export function workflowStepMessage(workflow, step, index, total) {
  * Run a saved workflow for real: record the run (idempotent by runId), make sure a target thread exists, then submit
  * every expanded step IN ORDER through the orchestrator's normal submitMessage path (the first starts at once, the rest
  * wait in that thread's FIFO queue — protocol, SAVE locks, permission cards and guards all apply as for typed chat).
- * Returns { ok, run, threadId } or { ok: false, error, run }.
+ * Returns { ok, run, threadId } or { ok: false, error, run }. Throws when the start of the run cannot be saved; then nothing was started.
  */
 export async function executeWorkflowRun({ store, workflowId, threadId = null, values = {}, trigger = "manual", runId, createThread, submitMessage, note = null, now } = {}) {
   if (!(store instanceof WorkflowStore)) throw fail("executeWorkflowRun needs a WorkflowStore");
   if (typeof submitMessage !== "function" || typeof createThread !== "function") throw fail("workflow runs need the desktop orchestrator", "WORKFLOW_NO_ORCHESTRATOR");
   const begun = store.beginRun(workflowId, { runId, trigger, values, now });
+  if (begun.duplicate && begun.run.notStarted) return { ok: false, duplicate: true, error: begun.run.summary, run: begun.run, threadId: null };
   if (begun.duplicate) return { ok: true, duplicate: true, run: begun.run, threadId: begun.run.threadId ?? null };
   const wf = store.get(workflowId);
   const finishFailed = (error) => {
     const msg = String(error?.message || error || "run failed").split("\n")[0].slice(0, 300);
-    const r = store.finishRun(begun.run.id, { status: "failed", summary: msg });
-    return { ok: false, error: msg, run: r.run, threadId: r.run.threadId ?? null };
+    let run;
+    // a result that cannot be saved right now leaves the run open; the store remembers it and the run tracker saves it later
+    try { run = store.finishRun(begun.run.id, { status: "failed", summary: msg }).run; } catch { run = store.getRun(begun.run.id) || begun.run; }
+    return { ok: false, error: msg, run, threadId: run.threadId ?? null };
   };
   let tid = typeof threadId === "string" && ID_RE.test(threadId) ? threadId : null;
   try {

@@ -13,7 +13,8 @@
 //      target release is missing either canonical asset.
 //   0. (v1.3.35) Before touching GitHub, a git preflight refuses to publish from a dirty tree, with unpushed
 //      commits, unmerged hmd/* bee branches, extra worktrees, or a tag that does not match the app version; the
-//      release is then pinned to the exact local HEAD commit via target_commitish.
+//      release is then pinned to the exact local HEAD commit via target_commitish. The files of HEAD must have a full test
+//      pass on record (scripts/release_check.mjs, WRK-43).
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -24,6 +25,7 @@ import { CLIENT_ID } from "../server/mcp_oauth.mjs";
 import { DEFAULT_REPO } from "../server/updater.mjs";
 import { PLAIN_TEXT_DOCS, plainTextProblems } from "./plain_text_check.mjs";
 import { hasSeriesShowcase, screenshotRefs } from "./readme_gallery.mjs";
+import { testReceiptPreflight } from "./release_check.mjs";
 import { runGuardsGate } from "./run_guards.mjs";
 import { higgsfieldConnectEnabled } from "../server/provider_higgsfield.mjs";
 
@@ -390,6 +392,13 @@ async function main() {
       }
     } else console.log("Higgsfield connection is switched off: its public sign-in file is not checked");
     console.log(`Git preflight OK: clean tree at ${pre.headSha.slice(0, 12)}, versions match ${cfg.tag}`);
+  }
+
+  // WRK-43: outside the branch above, so --skip-git-check does not switch it off. It looks at the tree itself.
+  const receipt = testReceiptPreflight();
+  if (!receipt.ok) {
+    console.error(`TEST RECEIPT PREFLIGHT FAILED (commit, then run npm run release:check and npm run release:build):\n- ${receipt.errors.join("\n- ")}`);
+    process.exit(1);
   }
 
   // 1. Clean any leftover empty or duplicate drafts first.

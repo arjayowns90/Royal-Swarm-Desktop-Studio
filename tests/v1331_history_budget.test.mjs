@@ -131,7 +131,8 @@ describe("v1.3.31 budget-aware history packing", () => {
   test("history limit = configured Context limit, capped by the model that really runs", () => {
     const o = fakeOrch({ messages: [], autoCompactAt: 1_000_000 });
     assert.equal(o.historyLimit("t1"), 1_000_000);
-    assert.equal(o.historyLimit("t1", { providerId: "claude", model: "claude-sonnet-5-5" }), 400_000);
+    assert.equal(o.historyLimit("t1", { providerId: "claude", model: "claude-sonnet-5-5" }), 1_000_000, "v1.2.0: measured, this model holds 1M");
+    assert.equal(o.historyLimit("t1", { providerId: "claude", model: "claude-haiku-4-5" }), 200_000);
     assert.equal(o.historyLimit("t1", { providerId: "lmstudio", localContextLength: 32_768 }), 32_768);
     assert.equal(fakeOrch({ messages: [], autoCompactAt: 300_000 }).historyLimit("t1", { providerId: "gemini" }), 300_000);
   });

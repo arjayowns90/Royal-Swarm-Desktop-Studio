@@ -40,6 +40,25 @@ describe("speed grows with the length of the text, not with its square", () => {
     // linear is 4 times, quadratic 16. Below 40 ms the clock and the garbage collector are louder than the scan.
     assert.ok(big < 40 || big / small < 9, `${Math.round(small)} ms -> ${Math.round(big)} ms`);
   });
+  // v1.2.0: the scanners of v1.1.11. Each gets the long texts above and the shapes its own patterns start on.
+  const OWN = {
+    keys: "(n) => \"-----BEGIN PRIVATE KEY-----\\n\".repeat(n / 28)", pairs: "(n) => \"password: \".repeat(n / 10)", assigned: "(n) => \"api_key = \\\"\".repeat(n / 11)", tokens: "(n) => \"sk-\" + \"a1\".repeat(n / 2)", jwt: "(n) => \"eyJ\" + \"a.\".repeat(n / 2)",
+    braces: "(n) => \"{\".repeat(n)", findings: "(n) => \"{\\\"findings\\\":[\".repeat(n / 13)", fences: "(n) => \"```\\n\".repeat(n / 4)", quotes: "(n) => \"\\\"\".repeat(n)", diff: "(n) => \"diff --git a/x b/x\\n@@\\n+a\\n\".repeat(n / 25)", diffHead: "(n) => \"diff --git a/\" + \"\\\" b/\".repeat(n / 4)",
+    orders: "(n) => \"stop all the bees and \".repeat(n / 22)", start: "(n) => \"please start \".repeat(n / 13)", commas: "(n) => \"wind down, \".repeat(n / 11)", folders: "(n) => \"C:/a b/\".repeat(n / 7)", failed: "(n) => \"error exited with \".repeat(n / 18)",
+  };
+  const NEWER = [
+    ["secret_patterns.mjs", "(M, x) => { M.secretText(x); M.secretText(x, { code: true }); M.maskKeyBlocks(x); }", "secretText and maskKeyBlocks"],
+    ["stuck_loop.mjs", "(M, x) => { M.normalizeFailure(x); M.failureSignature({ check: \"c\", text: x }); M.failureTail({ stdout: x, stderr: x, output: x }); }", "failure signatures"],
+    ["chat_protocol.mjs", "(M, x) => { M.detectChatStartIntent(x); M.detectProtocolChange(x); M.detectStopOrder(x); }", "orders in the chat"],
+    ["blind_review.mjs", "(M, x) => { M.readDiff(x); M.withoutSecrets(x); M.parseBlindReply(x, { shown: x, directive: x }); }", "blind review"],
+    ["visual_critic.mjs", "(M, x) => M.parseFindings(x, [{ id: \"o\", level: \"must\" }], [\"a.png\"])", "parseFindings"],
+    ["design_rules.mjs", "(M, x) => { M.parseBuilderCards(x); M.parseDesignRules(x); M.noNewGuardReason(x); }", "rules and cards"],
+  ];
+  for (const [module, body, name] of NEWER) test(`v1.1.11 ${name}: every shape of long text`, { concurrency: false }, () => {
+    const make = `(n) => [${[...Object.values(SHAPES), ...Object.values(OWN)].join(", ")}].map((f) => f(n))`;
+    const [small, big] = growth(module, `(M, list) => { const f = ${body}; for (const x of list) f(M, x); }`, make, 15_000);
+    assert.ok(big < 40 || big / small < 9, `${Math.round(small)} ms -> ${Math.round(big)} ms`);
+  });
   test("B-18: a script in one long line: assignments, nested calls, calls that never close", () => {
     const dir = tempDir("rsds-w2scan-");
     const make = `(n) => { const fs = process.getBuiltinModule("fs"); const lines = ["a.textContent=b,".repeat(n / 16), "fillText(".repeat(n / 9), "x.text=(a.innerText=[".repeat(n / 21), "drawText(a.text='q',b);".repeat(n / 23), "fillText(\\n".repeat(n / 10)]; lines.forEach((l, i) => fs.writeFileSync(${JSON.stringify(dir)} + "/v" + n + "_" + i + ".js", l)); return lines.map((_, i) => "v" + n + "_" + i + ".js"); }`;

@@ -21,6 +21,7 @@ import fsp from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { writeJsonAtomic } from "./atomic_file.mjs";
 import { DB_FILENAME, LEGACY_DB_FILENAME, quickCheck } from "./db_store.mjs";
 import { pruneClosedSnapshots } from "./scoped_snapshots.mjs"; // v2.6.0 Studio file copies
 import { createSafeJson, wrongShape } from "./safe_json_store.mjs";
@@ -151,14 +152,6 @@ export async function folderBytes(abs, tick = makeTicker()) {
   return { bytes, files };
 }
 
-function writeJsonAtomicSync(fp, obj) {
-  fs.mkdirSync(path.dirname(fp), { recursive: true });
-  const tmp = `${fp}.tmp-${process.pid}-${rand(4)}`;
-  const fd = fs.openSync(tmp, "w");
-  try { fs.writeFileSync(fd, JSON.stringify(obj, null, 2), "utf8"); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-  try { fs.renameSync(tmp, fp); } catch (e) { try { fs.unlinkSync(tmp); } catch { /* ignore */ } throw e; }
-}
-
 // ------------------------------------------------------------------------------------------------ hygiene state
 export const DEFAULT_HYGIENE_STATE = Object.freeze({
   version: 1,
@@ -185,7 +178,7 @@ function hygieneLedger(dataDir, log = () => {}) {
     file: readableCacheFile(dataDir, HYGIENE_STATE_FILE), dataDir, live: true, what: "The storage settings", log,
     decode: (j) => (isObj(j) ? j : wrongShape()),
     adopt: (j) => { raw = j; },
-    write: (next) => writeJsonAtomicSync(cacheFile(dataDir, HYGIENE_STATE_FILE), next), // always in cache/, also when it was read from its old place
+    write: (next) => writeJsonAtomic(cacheFile(dataDir, HYGIENE_STATE_FILE), next), // always in cache/, also when it was read from its old place
   });
   return { state: () => cleanHygieneState(raw), status: disk.status, ready: disk.ready, save: disk.save };
 }

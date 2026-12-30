@@ -42,7 +42,7 @@ function assertFullRule(prompt, who) {
 
 const fakeOrch = () => ({
   projectExtraFolders: () => [], grantedFolders: () => [], standaloneCwd: () => root, followups: new Map(), handoffNotesBlock: () => "", steerNotes: new Map(),
-  heavyWorkers: new Set(), runProvider: (o) => o, safeUpsertWorker: () => {}, reportsTooBig: Orchestrator.prototype.reportsTooBig,
+  heavyWorkers: new Set(), runProvider: (o) => o, safeUpsertWorker: () => {}, reportsTooBig: Orchestrator.prototype.reportsTooBig, windowTooSmall: () => null, promptCap: (hint) => cliPromptMaxBytes(hint),
 });
 const pickOf = (id, runner = id) => ({ provider: { id, runner }, providerId: id });
 const launch = (item, { pick = pickOf("claude"), fake = fakeOrch() } = {}) => Orchestrator.prototype.launchWorker.call(fake, item, pick, { workerId: "w1", threadId: "t1", project: null, manual: false, heavy: false }).prompt;

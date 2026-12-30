@@ -535,7 +535,7 @@ describe("work timers UI (real headless Chrome)", { skip: findBrowser() ? false 
       await page.waitFor(`!document.getElementById("wtCountdown").hidden && /^stop in /.test(document.getElementById("wtCountdown").textContent)`, 4000);
       // the countdown really ticks every second
       const c1 = await page.evaluate(`document.getElementById("wtCountdown").textContent`);
-      await sleep(1300);
+      await page.waitFor(`document.getElementById("wtCountdown").textContent !== ${JSON.stringify(c1)}`, 5000);
       const c2 = await page.evaluate(`document.getElementById("wtCountdown").textContent`);
       assert.notEqual(c1, c2, `countdown ticks (${c1} -> ${c2})`);
       // zero horizontal overflow at 1440 and at a narrow window

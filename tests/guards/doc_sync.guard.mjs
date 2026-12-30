@@ -40,6 +40,9 @@ export async function run(ctx) {
 
   const cap = manualCount > D.MANUAL_CAP ? [`${DOC}: ${manualCount} MANUAL rules (cap ${D.MANUAL_CAP}): ${parsed.rules.filter((r) => r.manual).map((r) => r.id).join(", ")}`] : [];
   const format = errors.filter((e) => !/MANUAL rules \(cap/.test(e)).map((e) => `${DOC}: ${e}`);
+  const cards = ctx.text(D.BUILDER_CARDS_DOC);
+  if (cards == null) format.push(`${D.BUILDER_CARDS_DOC}: missing`);
+  else for (const p of D.builderCardProblems(D.parseBuilderCards(cards), [...ctx.files.keys()])) format.push(`${D.BUILDER_CARDS_DOC}: ${p}`);
   if (!parsed.mechanisms.length) format.push(`${DOC}: no '## Mechanism: <Name>' sections`);
 
   return [

@@ -2,20 +2,25 @@
 // injecting each banned pattern into an in-memory copy of the repo index makes exactly the matching check fail.
 import { describe, test, before } from "node:test";
 import assert from "node:assert/strict";
-import { runAllGuards } from "../scripts/run_guards.mjs";
+import { loadGuards, runAllGuards } from "../scripts/run_guards.mjs";
+import { MUTATION_CASE_FLOOR } from "../scripts/release_check.mjs";
 import os from "node:os";
 import path from "node:path";
 import { indexRepo, readSourceText, REPO_ROOT } from "./guards/_scan.mjs";
 import { SAFE_USER_NAMES } from "./guards/data_safety.guard.mjs";
 
 let base;
-before(() => { base = indexRepo(REPO_ROOT); });
+let guards;
+before(async () => { base = indexRepo(REPO_ROOT); guards = await loadGuards(); });
 
-/** Run the suite on a mutated copy of the index; returns the failing rule ids. */
-async function failingAfter(mutate) {
+/**
+ * Run the one guard that owns `rule` on a mutated copy of the index; returns the failing rule ids. A rule id starts with the file stem of
+ * its guard, so a wrong or unknown stem can only make a case fail, never pass.
+ */
+async function failingAfter(rule, mutate) {
   const files = new Map(base);
   mutate(files);
-  const rep = await runAllGuards({ files });
+  const rep = await runAllGuards({ files, guards, exact: rule.split(":")[0] });
   return rep.failures.map((f) => f.rule).sort();
 }
 const append = (files, rel, text) => files.set(rel, `${files.get(rel) ?? ""}\n${text}\n`);
@@ -31,6 +36,14 @@ const PLAIN_CALL = "const plain = plainTextPreflight({ title, notes: body });";
 const PLAIN_STOP = (() => {
   const src = readSourceText(path.join(REPO_ROOT, PUB));
   const at = src.indexOf(`  ${PLAIN_CALL}`);
+  return src.slice(at, src.indexOf("\n  }\n", at) + 5);
+})();
+
+// WRK-43 fixture: the receipt stop inside main(), exactly as it is in the real file
+const RCHECK = "scripts/release_check.mjs";
+const RECEIPT_STOP = (() => {
+  const src = readSourceText(path.join(REPO_ROOT, PUB));
+  const at = src.indexOf("  const receipt = testReceiptPreflight();");
   return src.slice(at, src.indexOf("\n  }\n", at) + 5);
 })();
 
@@ -83,7 +96,7 @@ describe("permanent guard suite", () => {
     ["bees:queen-read-limits", (f) => edit(f, "server/orchestrator.mjs", ", `- ${QUEEN_READ_RULE}`", "")],
     ["bees:queen-read-limits", (f) => edit(f, "server/orchestrator.mjs", "            reads?.note(ev);\n", "")],
     ["bees:queen-read-limits", (f) => edit(f, "server/runners.mjs", "{ ...CLAUDE_READONLY_SETTINGS, permissions:", "{ permissions:")],
-    ["bees:queen-read-limits", (f) => edit(f, "server/runners.mjs", "configDir, maxTurns, noTools, queenReads }); // v2.6.0", "configDir, maxTurns, noTools }); // v2.6.0")],
+    ["bees:queen-read-limits", (f) => edit(f, "server/runners.mjs", "configDir, autocompact, maxTurns, noTools, queenReads }); // v2.6.0", "configDir, autocompact, maxTurns, noTools }); // v2.6.0")],
     ["bees:queen-read-limits", (f) => edit(f, "server/runners.mjs", "baseEnv.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS = String(QUEEN_READ_MAX_TOKENS);", "void 0;")],
     // WRK-40 (v1.1.1): an edit runs the checks of what it changed
     ["workers:scoped-verification", (f) => edit(f, "server/orchestrator.mjs", "at most 4 full-window screenshots in total", "as many screenshots as you like")],
@@ -129,7 +142,7 @@ describe("permanent guard suite", () => {
     ["bees:queen-picture-limit", (f) => edit(f, "server/orchestrator.mjs", ", `- ${QUEEN_PICTURE_RULE}`", "")],
     ["bees:codex-web-switch", (f) => edit(f, "server/runners.mjs", "web === true ? \"live\" : \"disabled\"", "web === false ? \"disabled\" : \"live\"")],
     ["bees:codex-web-switch", (f) => edit(f, "server/runners.mjs", "const common = [...codexWebArgs(web), ", "const common = [")],
-    ["bees:codex-web-switch", (f) => edit(f, "server/runners.mjs", "effortFlag: provider.codexEffortFlag, web: web === true });", "effortFlag: provider.codexEffortFlag });")],
+    ["bees:codex-web-switch", (f) => edit(f, "server/runners.mjs", "effortFlag: provider.codexEffortFlag, contextTokens, web: web === true });", "effortFlag: provider.codexEffortFlag, contextTokens });")],
     ["bees:codex-web-switch", (f) => edit(f, "server/orchestrator.mjs", "if (provider?.runner === \"codex\" && web === true) prompt =", "if (false) prompt =")],
     ["bees:reader-reports", (f) => edit(f, "server/wave_planner.mjs", "if (circle.has(p)) {", "if (false) {")],
     ["bees:reader-reports", (f) => edit(f, "server/wave_planner.mjs", "neutralizeControlMarkers(String(r.text || \"\").trim())", "String(r.text || \"\").trim().slice(0, 12000)")],
@@ -311,7 +324,7 @@ describe("permanent guard suite", () => {
     ["data_safety:fresh-start", (f) => edit(f, "server/state_store.mjs", "      if (requireArchive && archived() !== before + 1) throw", "      if (false) throw")],
     ["data_safety:fresh-start", (f) => edit(f, "server/fresh_start.mjs", "freshMessages(messages, note), { requireArchive: true });", "freshMessages(messages, note));")],
     ["data_safety:fresh-start", (f) => edit(f, "server/fresh_start.mjs", "    if (!sameRevision(revision, revisionOf(messages))) throw", "    if (false) throw")],
-    ["data_safety:fresh-start", (f) => edit(f, "server/fresh_start.mjs", "    if (endNow()) return", "    if (false) return")],
+    ["data_safety:fresh-start", (f) => edit(f, "server/fresh_start.mjs", "    if (!compacting && endNow()) return", "    if (false) return")],
     ["data_safety:fresh-start", (f) => edit(f, "server/fresh_start.mjs", "    const studio = busyReason(threadId);", "    const studio = null;")],
     ["data_safety:fresh-start", (f) => edit(f, "server/fresh_start.mjs", "orch.hasPendingQuestions(threadId) || ", "")],
     ["data_safety:fresh-start", (f) => edit(f, "server/fresh_start.mjs", "readOnly: true, cwd: dir, threadId: null", "readOnly: false, cwd: dir, threadId: null")],
@@ -384,7 +397,7 @@ describe("permanent guard suite", () => {
     ["workers:stop-order", (f) => edit(f, "server/orchestrator.mjs", "    const ids = new Set(this.queenRunsOf(threadId));", "    await null;\n    const ids = new Set(this.queenRunsOf(threadId));")],
     ["workers:stop-order", (f) => edit(f, "server/orchestrator.mjs", "reason: fromUser ? \"chat\" : \"queen\"", "reason: \"chat\"")],
     ["workers:stop-order", (f) => edit(f, "server/studio.mjs", "\"DEPT_DISPATCH\", { find: hideQuotedMarks }", "\"DEPT_DISPATCH\"")],
-    ["workers:stop-order", (f) => edit(f, "server/wave_planner.mjs", "QUICK_LAUNCH|WORKER_ACTIONS|APP_LOOKUP|APP_ACTIONS|DEPT_DISPATCH)\\b/g;", "QUICK_LAUNCH|APP_LOOKUP|APP_ACTIONS|DEPT_DISPATCH)\\b/g;")],
+    ["workers:stop-order", (f) => edit(f, "server/wave_planner.mjs", "QUICK_LAUNCH|WORKER_ACTIONS|APP_LOOKUP|APP_ACTIONS|PROJECT_MEMORY|DEPT_DISPATCH)\\b/g;", "QUICK_LAUNCH|APP_LOOKUP|APP_ACTIONS|PROJECT_MEMORY|DEPT_DISPATCH)\\b/g;")],
     ["studio:no-silent-retry-drop", (f) => edit(f, "server/studio.mjs", "if (rv.ok && rv.error) sayDropped(", "if (rv.error) sayDropped(")],
     ["workers:protocol-card-label", (f) => edit(f, "server/orchestrator.mjs", "!perm.protocol ? { protocol: this.store.getProtocol() }", "!perm.protocol ? { }")],
     ["workers:protocol-card-label", (f) => append(f, "web/remote_companion.js", "const label = \"Switch to Normal\";")],
@@ -688,7 +701,7 @@ describe("permanent guard suite", () => {
     ["data_safety:rules-priority-cap", (f) => edit(f, "server/orchestrator.mjs", "${workerRulesText(rules, WORKER_RULES_CHARS)}", "${clipText(rules.text, WORKER_RULES_CHARS)}")],
     ["data_safety:rules-priority-cap", (f) => edit(f, "web/settings_modal.js", " + rulesTruncatedBadgeHtml(r.active, esc);", ";")],
     // CTX-03 (v2.4.2): the Context meter honours each CLI's byte cap and flags byte-cap trims
-    ["data_safety:context-meter-byte-cap", (f) => edit(f, "server/orchestrator.mjs", ", maxPromptBytes: cliPromptMaxBytes(this.contextRunHint(thread)) });", " });")],
+    ["data_safety:context-meter-byte-cap", (f) => edit(f, "server/orchestrator.mjs", ", maxPromptBytes: cliPromptMaxBytes(this.contextRunHint(thread)) }) };", " }) };")],
     ["data_safety:context-meter-byte-cap", (f) => edit(f, "server/context_meter.mjs", "packHistory(all, { budgetTokens: historyBudgetTokens(lim, frameTokens), maxBytes, rendered, costsOnly: true })", "packHistory(all, { budgetTokens: historyBudgetTokens(lim, frameTokens), rendered, costsOnly: true })")],
     ["data_safety:context-meter-byte-cap", (f) => edit(f, "web/context_widget.js", "level: byteCap && level === \"ok\" ? \"warn\" : level,", "level,")],
     // DAT-06 (v2.4.2): routine SQLite saves write only the changed rows; writeFullState() only through save()
@@ -749,12 +762,19 @@ describe("permanent guard suite", () => {
     ["workers:save-lock-every-picker", (f) => edit(f, "server/orchestrator.mjs", "o?.scheduled !== true || o?.overrideSave === true;", "true;")],
     ["workers:save-lock-every-picker", (f) => edit(f, "server/scheduler.mjs", "parseSlash(text).provider", "parseSlash(t.target).provider")],
     // DAT-21 (v1.1.10): the one careful reader of small JSON files
-    ...["account_pool", "keystore", "peer_collab", "plugins", "remote_gateway", "royal_sky", "scheduler", "storage_hygiene", "ui_memory", "v2_routes", "voice_models"].map((m) => ["data_safety:safe-json-stores", (f) => edit(f, `server/${m}.mjs`, "createSafeJson({", "readJsonOrEmpty({")]),
+    ...["account_pool", "keystore", "peer_collab", "plugins", "remote_gateway", "royal_sky", "scheduler", "storage_hygiene", "ui_memory", "v2_routes", "voice_models", "workflows"].map((m) => ["data_safety:safe-json-stores", (f) => edit(f, `server/${m}.mjs`, "createSafeJson({", "readJsonOrEmpty({")]),
     ["data_safety:safe-json-stores", (f) => append(f, "server/adblock_rules.mjs", "const disk = createSafeJson({ file });")],
     ["data_safety:safe-json-stores", (f) => edit(f, "server/safe_json_store.mjs", "if (e?.code === \"ENOENT\") break;", "break;")],
     ["data_safety:safe-json-stores", (f) => edit(f, "server/safe_json_store.mjs", "${damageOf(e)}", "${String(e?.message || e).slice(0, 80)}")],
     ["data_safety:safe-json-stores", (f) => edit(f, "server/safe_json_store.mjs", "if (status === \"busy\" || (original && !copied)) throw", "if (false) throw")],
     ["data_safety:safe-json-stores", (f) => edit(f, "server/safe_json_store.mjs", ".replace(/^\\uFEFF/, \"\")", "")],
+    // v1.2.0: one writer for whole files; private ones only shrink
+    ["data_safety:safe-json-stores", (f) => append(f, "server/atomic_file.mjs", "import { nowIso } from \"./state_store.mjs\";")],
+    ["data_safety:safe-json-stores", (f) => append(f, "server/atomic_file.mjs", "const late = () => import(\"./state_store.mjs\");")],
+    ["data_safety:safe-json-stores", (f) => edit(f, "server/atomic_file.mjs", "export function writeJsonAtomic(", "function writeJsonAtomic(")],
+    ["data_safety:safe-json-stores", (f) => append(f, "server/handoff.mjs", "function save(tmp, p) { fs.renameSync(tmp, p); }")],
+    ["data_safety:safe-json-stores", (f) => append(f, "server/telemetry.mjs", "function save(tmpPath, p) { fs.renameSync(tmpPath, p); }")],
+    ["data_safety:safe-json-stores", (f) => edit(f, "server/backgrounds.mjs", "fs.renameSync(tmp, target);", "writeFileAtomic(target, buf);")],
     // HST-35 (v1.1.10): Undo never costs the user a file
     ["data_safety:undo-keeps-user-files", (f) => edit(f, "server/checkpoints.mjs", "ignored = await ignoredBefore(root, from, entries, [...added]);", "ignored = new Set();")],
     ["data_safety:undo-keeps-user-files", (f) => edit(f, "server/checkpoints.mjs", "    if (unsure) {", "    if (false) {")],
@@ -777,6 +797,18 @@ describe("permanent guard suite", () => {
     ["data_safety:undo-keeps-user-files", (f) => edit(f, "server/proof_capture.mjs", "if (aside && inside())", "if (true)")],
     ["data_safety:undo-keeps-user-files", (f) => edit(f, "server/proof_capture.mjs", "      if (holdsKept(slot.dir)) return;\n", "")],
     ["data_safety:undo-keeps-user-files", (f) => edit(f, "server/scoped_snapshots.mjs", "const blocker = firstInside(target, relPath);", "const blocker = null;")],
+    // CTX-11 to CTX-13 (v1.2.0)
+    ["bees:real-context-limits", (f) => edit(f, "server/context_meter.mjs", "if (!other) { usable = rep;", "if (!other) { usable = Math.floor(rep * CODEX_USABLE_SHARE);")],
+    ["bees:real-context-limits", (f) => edit(f, "server/context_meter.mjs", "old ? (caps.proven ? Math.min(caps.max, old) : old)", "old ? old")],
+    ["bees:context-reaches-cli", (f) => edit(f, "server/orchestrator.mjs", "...(sendSize ? { contextTokens: size.used } : {}),", "")],
+    ["bees:context-reaches-cli", (f) => edit(f, "server/runners.mjs", "...(numCtx ? { options: { num_ctx: numCtx } } : {})", "")],
+    ["data_safety:project-memory", (f) => edit(f, "server/project_memory.mjs", "${byModel ? \"AND locked = 0 \" : \"\"}", "")],
+    ["data_safety:project-memory", (f) => edit(f, "server/project_memory.mjs", "MEMORY_BLOCK_BYTES = 8192;", "MEMORY_BLOCK_BYTES = 81920;")],
+    ["data_safety:project-memory", (f) => edit(f, "server/context_meter.mjs", "...[note, pad].filter(", "...[note].filter(")],
+    ["data_safety:project-memory", (f) => edit(f, "server/orchestrator.mjs", "else if (!turn?.memoryFrom) out = no(", "else if (false) out = no(")],
+    ["data_safety:project-memory", (f) => edit(f, "server/orchestrator.mjs", "text: known === hash ? \"\" : text ||", "text: known ? \"\" : text ||")],
+    ["data_safety:project-memory", (f) => edit(f, "server/smart_compact.mjs", "next, { requireArchive: true });", "next);")],
+    ["data_safety:project-memory", (f) => edit(f, "server/smart_compact.mjs", ", limit]);", "]);")],
     // DAT-08 (v2.4.2): compact /api/state for the open threads + stale-response sequence guard
     ["data_safety:compact-state-sequence-guard", (f) => edit(f, "web/app.js", "  if (!stateRefreshSeq.accept(reqSeq)) return; // an older, slower snapshot never overwrites a newer one already applied\n", "")],
     ["data_safety:compact-state-sequence-guard", (f) => edit(f, "web/app.js", "await api(compactStateUrl(openThreadIds()))", "await api(\"/api/state\")")],
@@ -843,6 +875,18 @@ describe("permanent guard suite", () => {
     ["workers:plan-run-gated", (f) => edit(f, "server/state_store.mjs", "threads: this.state.threads, boot: true });", "threads: this.state.threads });")],
     ["workers:plan-run-gated", (f) => edit(f, "server/index.mjs", "const run = proj ? startPlanRun({", "orchestrator.submitMessage(savedThread?.id, { text: \"Start the next open wave\" });\n    const run = proj ? startPlanRun({")],
     ["workers:design-rules-injected", (f) => edit(f, "server/orchestrator.mjs", "import { resolveDesignRulesForTask, checkFixGuardGate } from \"./design_rules.mjs\";", "import { checkFixGuardGate } from \"./design_rules.mjs\";")],
+    // v1.2.0: no matched rule is pushed out, and every writing run gets the block
+    ["workers:design-rules-injected", (f) => edit(f, "server/design_rules.mjs", "const chosen = ranked.filter((r) => rules.includes(r));", "const chosen = ranked.filter((r) => rules.includes(r)).slice(0, 3);")],
+    ["workers:design-rules-injected", (f) => edit(f, "server/design_rules.mjs", "ruleIds: rules.filter((r) => shown.has(r)).map((r) => r.id) };", "ruleIds: ranked.map((r) => r.id) };")],
+    ["workers:design-rules-injected", (f) => edit(f, "server/design_rules.mjs", "const MAX_BLOCK_CHARS = 4000;", "const MAX_BLOCK_CHARS = 9000;")],
+    ["workers:design-rules-injected", (f) => edit(f, "server/design_rules.mjs", "chars: 700, perBee: 2 }", "chars: 700, perBee: 3 }")],
+    ["workers:design-rules-injected", (f) => edit(f, "docs/BUILDER_CARDS.md", "- Check the live seat and SAVE again after the last wait, right before the launch.\n", "")],
+    ["workers:design-rules-injected", (f) => edit(f, "docs/BUILDER_CARDS.md", "- Files: server/orchestrator.mjs, ", "- Files: ")],
+    ["workers:design-rules-injected", (f) => edit(f, "docs/DESIGN_RULES.md", "server/workflows.mjs, server/atomic_file.mjs, server/browser_store.mjs", "server/atomic_file.mjs, server/browser_store.mjs")],
+    ["workers:design-rules-injected", (f) => edit(f, "server/studio.mjs", "rulesBlock, `Attempt ${attempt}.", "`Attempt ${attempt}.")],
+    ["workers:design-rules-injected", (f) => edit(f, "server/studio.mjs", "rulesBlock, feedback ? `Last cycle", "feedback ? `Last cycle")],
+    ["workers:design-rules-injected", (f) => edit(f, "server/studio.mjs", ", owns: dept?.owns || [] } }).block;", " } }).block;")],
+    ["workers:design-rules-injected", (f) => edit(f, "scripts/builder_brief.mjs", "write(`${resolveDesignRulesForTask({ projectPath: ROOT, ", "write(`${myOwnBrief({ projectPath: ROOT, ")],
     // BRW-02..04 (v2.3): fail-closed private tabs, ONE native browser engine, token-scoped + approval-gated agent browsing
     ["browser_privacy:private-tabs-fail-closed", (f) => edit(f, "web/browser_panel.js", "if (req?.private === true) throw new Error(\"agent browsing never uses private tabs\");", "")],
     ["browser_privacy:private-tabs-fail-closed", (f) => edit(f, "web/browser_panel.js", "if (usesNative()) return nativeLoad(url);", "if (usesNative() && await nativeLoad(url)) return true;\n    return pictureLoad(url);")],
@@ -1073,7 +1117,7 @@ describe("permanent guard suite", () => {
     ["workers:headless-no-popups", (f) => edit(f, "server/studio.mjs", "      `\\n## Task\\n${brief.task}`,\n      `\\n${NO_POPUP_RULES}`,\n", "      `\\n## Task\\n${brief.task}`,\n")],
     ["workers:headless-no-popups", (f) => edit(f, "server/studio.mjs", "      `\\n${NO_POPUP_RULES}`,\n      ctx.readOnlyJob ?", "      ctx.readOnlyJob ?")],
     ["workers:headless-no-popups", (f) => edit(f, "server/studio.mjs", "    LEAD_NO_POPUP_RULE,\n", "")],
-    ["workers:headless-no-popups", (f) => edit(f, "server/studio.mjs", "NO_POPUP_RULES, missingFilesNote(wt.missingFiles), `Attempt ", "`Attempt ")],
+    ["workers:headless-no-popups", (f) => edit(f, "server/studio.mjs", "NO_POPUP_RULES, missingFilesNote(wt.missingFiles), rulesBlock, `Attempt ", "rulesBlock, `Attempt ")],
     ["workers:headless-no-popups", (f) => edit(f, "server/studio.mjs", ".slice(0, 1000)}`, NO_POPUP_RULES, ", ".slice(0, 1000)}`, ")],
     ["workers:headless-no-popups", (f) => edit(f, "server/headless_rules.mjs", "Unity: `-batchmode -nographics -quit`".replaceAll("`", "\\`"), "Unity: batch mode")],
     ["workers:headless-no-popups", (f) => edit(f, "server/headless_rules.mjs", "[\"head\", \"less\"]", "[\"head\", \"full\"]")],
@@ -1104,6 +1148,24 @@ describe("permanent guard suite", () => {
     ["gates:release-paths-stripped", (f) => edit(f, "scripts/build_release.mjs", "  if (bad) throw new Error", "  if (bad) console.error")],
     ["gates:release-paths-stripped", (f) => edit(f, "scripts/build_release.mjs", "@tauri-apps/cli@2.13.0", "@tauri-apps/cli@2.13.1")],
     ["gates:release-paths-stripped", (f) => edit(f, "package.json", "\"release:build\": \"node scripts/build_release.mjs\"", "\"release:build\": \"cargo build --release\"")],
+    // WRK-43: no release without a full test pass on exactly its files
+    ["gates:release-test-receipt", (f) => edit(f, PUB, "  const receipt = testReceiptPreflight();", "  const receipt = { ok: true, errors: [] };")],
+    ["gates:release-test-receipt", (f) => edit(f, PUB, "  const receipt = testReceiptPreflight();", "  const receipt = cfg.skipGitCheck ? { ok: true } : testReceiptPreflight();")],
+    ["gates:release-test-receipt", (f) => edit(f, PUB, RECEIPT_STOP, "  if (!cfg.skipGitCheck) {\n$&  }\n")],
+    ["gates:release-test-receipt", (f) => { const s = f.get(PUB).replace(RECEIPT_STOP, ""); f.set(PUB, s.replace("  // 0. v1.3.35 git preflight", () => `${RECEIPT_STOP}  // 0. v1.3.35 git preflight`)); }],
+    ["gates:release-test-receipt", (f) => { const s = f.get(PUB).replace(RECEIPT_STOP, ""); f.set(PUB, s.replace("  // 2. Reuse existing release for tag", () => `${RECEIPT_STOP}  // 2. Reuse existing release for tag`)); }],
+    ["gates:release-test-receipt", (f) => f.set(PUB, f.get(PUB).replace(RECEIPT_STOP, () => RECEIPT_STOP.replace("process.exit(1)", "process.exit(0)")))],
+    ["gates:release-test-receipt", (f) => edit(f, "package.json", "node scripts/release_check.mjs", "node scripts/test_tiers.mjs fast")],
+    ["gates:release-test-receipt", (f) => edit(f, RCHECK, "\"scripts/test_tiers.mjs\", \"all\"", "\"scripts/test_tiers.mjs\", \"fast\"")],
+    ["gates:release-test-receipt", (f) => edit(f, RCHECK, "HEAD^{tree}\"]", "HEAD\"]")],
+    ["gates:release-test-receipt", (f) => edit(f, RCHECK, " || receipt.tree !== tree) out.push", ") out.push")],
+    ["gates:release-test-receipt", (f) => edit(f, RCHECK, "if (receipt.ok !== true) out.push", "if (false) out.push")],
+    ["gates:release-test-receipt", (f) => edit(f, RCHECK, "if (clean !== true) out.push", "if (false) out.push")],
+    ["gates:release-test-receipt", (f) => edit(f, RCHECK, "for (const t of RELEASE_TIERS) if", "for (const t of [\"fast\"]) if")],
+    ["gates:release-test-receipt", (f) => edit(f, RCHECK, " || receipt.mutationCases < MUTATION_CASE_FLOOR)", ")")],
+    ["gates:release-test-receipt", (f) => edit(f, RCHECK, "  fs.rmSync(file, { force: true });", "")],
+    ["gates:release-test-receipt", (f) => f.set(RCHECK, f.get(RCHECK).replace(/MUTATION_CASE_FLOOR = \d+;/, "MUTATION_CASE_FLOOR = 1;"))],
+    ["gates:release-test-receipt", (f) => edit(f, "tests/guards_mutation.test.mjs", "\n    assert.ok(cases.length >= MUTATION_CASE_FLOOR,", "\n    assert.ok(true,")],
     ["gates:github-page-plain-text", (f) => append(f, "README.md", "- **\u{1F36F} Wax Seal**")],
     ["gates:github-page-plain-text", (f) => append(f, "CHANGELOG.md", "- **\u2728 New button**")],
     ["gates:github-page-plain-text", (f) => append(f, "CHANGELOG.md", "- **\u2713 Done**")],
@@ -1244,6 +1306,18 @@ describe("permanent guard suite", () => {
     ["v2_modules:chat-rescan-exact", (f) => edit(f, "server/chat_import.mjs", "if (nameHoldsId(c)) continue;", "")],
     ["v2_modules:chat-rescan-exact", (f) => edit(f, "server/chat_import.mjs", "if (own === id) cands.push(c);", "if (own.includes(id)) cands.push(c);")],
     ["v2_modules:chat-rescan-exact", (f) => edit(f, "server/chat_import.mjs", "if (cands.length !== 1) cands = [];", "")],
+    // V2M-09: an Antigravity log is a chat only with proof; old workers leave behind a backup and with two proofs
+    ["v2_modules:chat-import-proven-origin", (f) => edit(f, "server/chat_import.mjs", "if (c.source === \"antigravity\") return classifyAntigravity(c, { throwTransient });", "if (c.source === \"antigravity\") return { kind: \"chat\", cwd: null };")],
+    ["v2_modules:chat-import-proven-origin", (f) => edit(f, "server/agy_metadata.mjs", "row.agentName || row.parentId", "row.parentId")],
+    ["v2_modules:chat-import-proven-origin", (f) => edit(f, "server/chat_import.mjs", "return { kind: \"unconfirmed\", cwd };", "return { kind: \"chat\", cwd };")],
+    ["v2_modules:chat-import-proven-origin", (f) => edit(f, "server/live_sync.mjs", "if (kind === \"unconfirmed\" || kind === \"archived\") return {};", "")],
+    ["v2_modules:chat-import-proven-origin", (f) => edit(f, "server/agy_metadata.mjs", "new DatabaseSync(dst, { readOnly: true })", "new DatabaseSync(`file:${db}?immutable=1`, { readOnly: true })")],
+    ["v2_modules:chat-import-proven-origin", (f) => edit(f, "server/chat_import.mjs", "o = await readClaudeOpening(c.file);", "o = { turns: 0 };")],
+    ["v2_modules:chat-import-proven-origin", (f) => edit(f, "server/agy_import_cleanup.mjs", "      store.writeCleanupBackup(dest);\n", "")],
+    ["v2_modules:chat-import-proven-origin", (f) => edit(f, "server/agy_import_cleanup.mjs", "REMOVE_GROUP).filter(still);", "REMOVE_GROUP);")],
+    ["v2_modules:chat-import-proven-origin", (f) => edit(f, "server/agy_import_cleanup.mjs", "if (note.state === \"present\") return worker ? \"keep\" : \"archive\";", "")],
+    ["v2_modules:chat-import-proven-origin", (f) => edit(f, "server/agy_import_cleanup.mjs", " && o.turnOrigin === \"sdk\"", "")],
+    ["v2_modules:chat-import-proven-origin", (f) => edit(f, "server/agy_import_cleanup.mjs", " && !t.projectId", "")],
     ["gates:run-guards-wired", (f) => edit(f, "scripts/test_tiers.mjs", "  const speed = guardSpeedGate();", "  const speed = { ok: true };")],
     // V2M-01..V2M-07 (v2.4.2 Wave 4): v2 module hardening — peer sync, plugins, sandbox, CLI updates, remote approvals, accounts, chat import
     ["v2_modules:peer-sync-transfer-safe", (f) => edit(f, "server/peer_collab.mjs", "export const PEER_TRANSFER_MAX_BYTES = 2 * 1024 * 1024;", "export const PEER_TRANSFER_MAX_BYTES = 512 * 1024;")],
@@ -1310,6 +1384,11 @@ describe("permanent guard suite", () => {
     ["doc_sync:rules-have-guards", (f) => append(f, "docs/DESIGN_RULES.md", "### GPU-99: Probe\n- Applies-To: src-tauri/**\n- Guard: gpu_surface:not-registered\n- Rule: probe")],
     ["doc_sync:checks-documented", (f) => edit(f, "docs/DESIGN_RULES.md", "- Guard: gpu_surface:no-synthetic-pinch", "- Guard: MANUAL")],
     ["doc_sync:manual-cap", (f) => append(f, "docs/DESIGN_RULES.md", [1, 2, 3].map((n) => `### WRK-9${n}: Probe ${n}\n- Applies-To: web/**\n- Guard: MANUAL\n- Rule: probe`).join("\n"))],
+    ["doc_sync:contract-format", (f) => f.delete("docs/BUILDER_CARDS.md")],
+    ["doc_sync:contract-format", (f) => append(f, "docs/BUILDER_CARDS.md", "## Card: WEB\n- Files: web/app.js\n- One check.")],
+    ["doc_sync:contract-format", (f) => append(f, "docs/BUILDER_CARDS.md", "- Fifth.\n- Sixth.\n- Seventh.")],
+    ["doc_sync:contract-format", (f) => append(f, "docs/BUILDER_CARDS.md", `- ${"Long ".repeat(150)}`)],
+    ["doc_sync:contract-format", (f) => edit(f, "docs/BUILDER_CARDS.md", "- Files: server/checkpoints.mjs, ", "- Files: server/no_such_file.mjs, ")],
     ["doc_sync:contract-format", (f) => append(f, "docs/DESIGN_RULES.md", "### WRK-90: No rule line\n- Applies-To: web/**\n- Guard: MANUAL")],
     // v2.5.0 MOD-04: "Retry with <model>" is non-destructive (never edit-resend / truncation)
     ["model_retry:non-destructive-retry", (f) => edit(f, "web/app.js", "if (retryUm) { retryUm.disabled = true; retryUnsupportedModel(", "if (retryUm) { retryUm.disabled = true; regenerateReply(")],
@@ -1694,9 +1773,14 @@ describe("permanent guard suite", () => {
   // The builder's own account folder is caught too (only when the account name is specific enough to be personal).
   const me = (() => { try { return String(os.userInfo().username || "").toLowerCase(); } catch { return ""; } })();
   if (me.length >= 4 && !SAFE_USER_NAMES.includes(me)) cases.push(["data_safety:no-personal-literals", (f) => f.set("web/zz_probe.js", `export const P = "${["E:", "Users", me].join("/")}";\n`)]);
+  // Every case runs, every time. The floor may only go up; npm run release:check writes the number into the release receipt.
+  test("no mutation case got lost", (t) => {
+    t.diagnostic(`mutation cases: ${cases.length}`);
+    assert.ok(cases.length >= MUTATION_CASE_FLOOR, `expected >= ${MUTATION_CASE_FLOOR} mutation cases, got ${cases.length}`);
+  });
   for (const [rule, mutate] of cases) {
     test(`catches a ${rule} violation`, async () => {
-      const failing = await failingAfter(mutate);
+      const failing = await failingAfter(rule, mutate);
       assert.ok(failing.includes(rule), `${rule} must fail; failing: ${failing.join(", ") || "none"}`);
     });
   }

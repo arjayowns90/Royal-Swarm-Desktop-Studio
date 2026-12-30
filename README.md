@@ -4,7 +4,7 @@
 
 A Windows desktop app that runs the AI coding CLIs you already use as one coordinated team, from your own computer.
 
-**Version 1.1.11 (RSDS)** · GPL-3.0-only
+**Version 1.2.0 (RSDS)** · GPL-3.0-only
 
 [Download](../../releases/latest) · [Tutorial](docs/TUTORIAL.md) · [FAQ](docs/FAQ.md) · [Changelog](CHANGELOG.md)
 
@@ -82,6 +82,12 @@ Password fields and password managers are painted black before the picture of th
 ## Screenshots — Complete Visual Tour
 
 Click any image to view full size. Every picture uses 100 % synthetic demo data.
+
+### New in v1.2 — Real Model Context Controls & Project Memory Notepad
+<table><tr>
+    <td width="50%"><img src="docs/screenshots/54-v120-context-popover.png" alt="Context Window popover showing live token usage, a numeric per-model context limit selector set to 400K, Project Memory count, and Compact now button"><br><sub><b>Real model-synced context limits:</b> Pick exact numeric limits (such as 32K, 64K, 200K, 400K, 872K or 1M) synced to each model's real window, with live token usage and no double-counted thinking or reasoning tokens.</sub></td>
+    <td width="50%"><img src="docs/screenshots/55-v120-project-memory.png" alt="Project Memory modal listing locked and unlocked project facts with search, All, Locked and History filters, and Add fact, Edit and Delete controls"><br><sub><b>Smart Compact & Project Memory Notepad:</b> Keep up to 40 lasting facts per project in SQLite across every compact and Fresh Start. Locked facts stay verbatim and cannot be changed by any AI model.</sub></td>
+</tr></table>
 
 ### New in v1.1 — Royal-Sky
 <table><tr>
@@ -282,20 +288,13 @@ Add `/low`, `/med`, `/high` or `/extra` to set the effort, `[context: path]` to 
 
 ## Privacy and account safety
 
-- **Official CLIs only.** Royal-Swarm starts the unmodified vendor CLIs you installed and signed in to. It does not spoof
-  tokens, patch binaries or send traffic through third-party relays.
-- **Account safety guards.** A Claude concurrency cap and cooldown, a parallel-worker limit, staggered starts, and an
-  optional official API-key mode.
-- **Local only.** The server listens on `127.0.0.1`, refuses requests whose `Host` header is not a loopback address,
-  and requires an access token that changes on every launch. Worker and terminal processes never receive that token.
-- **Royal-Sky.** The picture of your screen stays in memory and is never saved or sent. For a free sentence, your AI gets
-  the sentence, the title of the window and the names of its controls. Direct commands send nothing.
+- **Official CLIs only.** Royal-Swarm starts the unmodified vendor CLIs you installed and signed in to. It does not spoof tokens, patch binaries or send traffic through third-party relays.
+- **Account safety guards.** A Claude concurrency cap and cooldown, a parallel-worker limit, staggered starts, and an optional official API-key mode.
+- **Local only.** The server listens on `127.0.0.1`, refuses requests whose `Host` header is not a loopback address, and requires an access token that changes on every launch. Worker and terminal processes never receive that token.
+- **Royal-Sky.** The picture of your screen stays in memory and is never saved or sent. For a free sentence, your AI gets the sentence, the title of the window and the names of its controls. Direct commands send nothing.
 - **Encrypted secrets.** API keys are encrypted with Windows DPAPI, and MCP secrets are shown as `••••`.
-- **No telemetry.** There are no analytics or crash reports. Besides your CLIs, the app only contacts Anthropic's and
-  OpenAI's usage endpoints for live usage readings (with your existing sign-in), GitHub Releases for update checks (on
-  by default, with a switch to turn them off), and the services behind features you choose to use.
-- **Hardware guards.** Heavy jobs wait when free RAM, CPU, GPU or VRAM use passes the limits you set, so the PC stays
-  responsive.
+- **No telemetry.** There are no analytics or crash reports. Besides your CLIs, the app only contacts Anthropic's and OpenAI's usage endpoints for live usage readings (with your existing sign-in), GitHub Releases for update checks (on by default, with a switch to turn them off), and the services behind features you choose to use.
+- **Hardware guards.** Heavy jobs wait when free RAM, CPU, GPU or VRAM use passes the limits you set, so the PC stays responsive.
 
 The [FAQ](docs/FAQ.md#account-safety--the-consumer-plan-ban-reports) covers account safety, including reported plan bans
 around third-party wrappers. You are responsible for following each AI vendor's terms of service.

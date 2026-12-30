@@ -15,7 +15,7 @@ export function emptyListText(source, hasSourceChats) {
   return source === "all" ? "No local sessions found from Claude Code, Codex, Antigravity, Qwen Code, Copilot CLI, Aider or OpenCode." : `No local ${FILTER_LABEL[source] || source} sessions found on this PC.`;
 }
 export const CLOUD_ONLY_NOTE = "claude.ai Chat-tab and ChatGPT web conversations are cloud-only (not stored on this PC), so they can't be imported.";
-const HIDDEN_LABEL = { headless: "worker run", subagent: "sub-agent", scheduled: "scheduled run", released: "deleted" };
+const HIDDEN_LABEL = { headless: "worker run", subagent: "sub-agent", scheduled: "scheduled run", released: "deleted", archived: "archived", unconfirmed: "not confirmed yet", royalswarm: "Royal-Swarm run" };
 
 /** Filter chats by CLI source and a case-insensitive query over title / project path / id. */
 export function filterChats(chats, { source = "all", q = "" } = {}) {

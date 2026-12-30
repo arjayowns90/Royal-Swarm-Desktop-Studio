@@ -18,7 +18,7 @@
 // Does NOT own: watching the folders (live_sync.mjs), storing threads (state_store.mjs), the Import dialog (chat_import_modal.js).
 // Data flow: folders -> candidate files -> kind from the head -> streamed lines -> Turns -> messages -> one thread in the store.
 // Partners: index.mjs (import routes, first-run import), live_sync.mjs (same parsers, new turns only), state_store.mjs (keeps the thread).
-// Rules: V2M-07, DAT-10 (reused pictures count as fresh), DAT-04. A CLI's own files are only ever read.
+// Rules: V2M-07, V2M-09 (an Antigravity log needs proof of a person), DAT-10 (reused pictures count as fresh), DAT-04. A CLI's own files are only ever read.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -26,6 +26,7 @@ import zlib from "node:zlib";
 import { StringDecoder } from "node:string_decoder";
 import crypto from "node:crypto";
 import { cleanUserTurn, cleanUserText, attachmentFromPath, extractVisualizations, vizTitleFromPath } from "../web/import_text.js";
+import { agyRowOf, hasAgyMetadata, isAgyCliRow, isAgyWorkerRow, readAgyAnnotation, readAgySummaries } from "./agy_metadata.mjs";
 
 export { cleanUserText, cleanUserTurn, extractVisualizations };
 
@@ -45,7 +46,7 @@ export const ZSTD_NOTE = "Requires Node 22.15+ to read compressed Codex logs";
 export const MAX_MESSAGES = 500;
 export const OMITTED_NOTICE = (n) => `Earlier turns omitted (showing newest ${n})`;
 /** Hidden-run kinds (never auto-imported; listed only with ?all=1). */
-export const HIDDEN_KINDS = Object.freeze(["headless", "subagent", "scheduled", "released", "royalswarm"]);
+export const HIDDEN_KINDS = Object.freeze(["headless", "subagent", "scheduled", "released", "royalswarm", "archived", "unconfirmed"]);
 const MSG_MAX = 200_000;
 const STEP_MAX = 40;
 const STEP_TEXT = 240;
@@ -137,8 +138,9 @@ export const LINE_MAX_CHARS = 128 * 1024 * 1024;
  * "Invalid string length" from inside readline's 'data' handler: an UNCAUGHT exception that killed the server. Any line
  * over `maxLine` chars is now dropped while it streams by (the lines around it survive). A UTF-8 BOM on the first line
  * is stripped (it made JSON.parse reject the whole first record) and so is a CRLF's "\r".
+ * `maxBytes` stops after that many (decompressed) bytes; the line it cuts through is yielded as far as it goes.
  */
-export async function* streamLines(file, { zstd = ZSTD_SUPPORTED, maxLine = LINE_MAX_CHARS } = {}) {
+export async function* streamLines(file, { zstd = ZSTD_SUPPORTED, maxLine = LINE_MAX_CHARS, maxBytes = Infinity } = {}) {
   if (isZst(file) && (!zstd || !ZSTD_SUPPORTED)) throw Object.assign(new Error(ZSTD_NOTE), { status: 422, code: "ZSTD_UNSUPPORTED" });
   const cap = Math.max(1, Number(maxLine) || LINE_MAX_CHARS);
   const input = fs.createReadStream(file);
@@ -184,7 +186,12 @@ export async function* streamLines(file, { zstd = ZSTD_SUPPORTED, maxLine = LINE
     return out;
   };
   try {
-    for await (const chunk of src) for (const line of split(dec.write(chunk))) yield line;
+    let left = maxBytes;
+    for await (const chunk of src) {
+      for (const line of split(dec.write(chunk.length > left ? chunk.subarray(0, left) : chunk))) yield line;
+      left -= chunk.length;
+      if (left <= 0) break;
+    }
     for (const line of split(dec.end())) yield line;
     if (!skipping && buf) yield done(buf);
   } finally {
@@ -1724,9 +1731,81 @@ export function isRoyalSwarmInternalHead(source, head) {
   return first != null && isRoyalSwarmInternalPrompt(first);
 }
 
+const HEAD_BYTES = 64 * 1024;
+const CLAUDE_HEAD_BYTES = 128 * 1024;
+/** An opening record can be larger than the head: how far it is followed (bytes, then lines). */
+const OPENING_MAX_BYTES = 16 * 1024 * 1024;
+const OPENING_MAX_LINES = 400;
+
+/** Start of the first prompt in an Antigravity record, also when the record is cut off by the head size. */
+function agyFirstPrompt(first) {
+  const j = parseJsonLine(first);
+  // whole escapes only, so a cut in the middle of one still decodes
+  const m = j ? null : /"content"\s*:\s*"((?:[^"\\]|\\(?:u[0-9a-fA-F]{4}|[^u])){0,8000})/.exec(first);
+  const text = j ? contentText(j.content) : m ? jsonStr(m[1]) : "";
+  return text.replace(/^\s*<USER_REQUEST>\s*/, "");
+}
+
 /**
- * Classify a candidate from the head of its log only. Returns { kind, cwd } where kind is "chat" | "headless" |
- * "subagent" | "scheduled" | "released" | "empty" | "unreadable".
+ * V2M-09: an Antigravity log is a chat only with proof that a person opened it in Antigravity's window (its annotation).
+ * Workers start with a user turn too, so the first record can only rule a log out. The summaries database can only veto:
+ * a missing row or an unreadable database proves nothing. First match wins.
+ */
+async function classifyAntigravity(c, { throwTransient = false } = {}) {
+  const head = await readHead(c.file, HEAD_BYTES, { throwTransient });
+  const first = head.split("\n")[0] || "";
+  if (!first.trim()) return { kind: "empty", cwd: null };
+  const type = /"type":"([A-Z_]+)"/.exec(first.slice(0, 600))?.[1];
+  const cwd = type ? null : firstField(first, "cwd");
+  if (type ? type !== "USER_INPUT" : !/"role":"(?:user|human)"/i.test(first)) return { kind: "subagent", cwd };
+  if (isRoyalSwarmInternalPrompt(agyFirstPrompt(first))) return { kind: "royalswarm", cwd };
+  const dataRoot = path.dirname(c.root);
+  const note = await readAgyAnnotation(dataRoot, c.stem);
+  const row = agyRowOf(await readAgySummaries(dataRoot), c.stem);
+  if (isAgyCliRow(row) && note.state === "absent") return { kind: "headless", cwd };
+  if (isAgyWorkerRow(row)) return { kind: "subagent", cwd };
+  if (note.state === "present") return { kind: note.archived ? "archived" : "chat", cwd };
+  // a hand-picked folder without any Antigravity metadata: there is nothing to ask, so a user turn is enough
+  if (!(await hasAgyMetadata(dataRoot))) return { kind: "chat", cwd };
+  return { kind: "unconfirmed", cwd };
+}
+
+/**
+ * V2M-09: the first record of a Claude log that says how the session was started, wherever it sits (one pasted prompt can
+ * push it past any fixed head). Without one, the origin and sidechain flag come from the first turn. Returns { entrypoint,
+ * turnOrigin, isSidechain, cwd, turns, complete }: turns = user / assistant records before it, complete = the whole log
+ * was read. Read errors are thrown.
+ */
+export async function readClaudeOpening(file) {
+  const out = { entrypoint: null, turnOrigin: null, isSidechain: false, cwd: null, turns: 0, complete: false };
+  let lines = 0;
+  for await (const line of streamLines(file, { maxBytes: OPENING_MAX_BYTES })) {
+    if (++lines > OPENING_MAX_LINES) return out;
+    const j = parseJsonLine(line);
+    if (!j) continue;
+    const turn = j.type === "user" || j.type === "assistant";
+    if (typeof j.cwd === "string" && !out.cwd) out.cwd = j.cwd;
+    const entry = typeof j.entrypoint === "string" && j.entrypoint ? j.entrypoint : null;
+    if (entry || (turn && !out.turns)) {
+      out.turnOrigin = typeof j.turnOrigin === "string" ? j.turnOrigin : null;
+      out.isSidechain = j.isSidechain === true;
+    }
+    if (entry) return { ...out, entrypoint: entry };
+    if (turn) out.turns++;
+  }
+  out.complete = (await fs.promises.stat(file)).size <= OPENING_MAX_BYTES;
+  return out;
+}
+
+/** The whole first record of a log whose head was cut inside it ("" when the log is empty). Read errors are thrown. */
+async function readFirstLine(file, { zstd = ZSTD_SUPPORTED } = {}) {
+  for await (const line of streamLines(file, { zstd, maxLine: OPENING_MAX_BYTES, maxBytes: OPENING_MAX_BYTES })) return line;
+  return "";
+}
+
+/**
+ * Classify a candidate from the opening of its log. Returns { kind, cwd } where kind is "chat" | "empty" | "unreadable" or
+ * one of HIDDEN_KINDS. "archived" and "unconfirmed" (Antigravity) can change without the log changing.
  */
 export async function classifyChat(c, { zstd = ZSTD_SUPPORTED, throwTransient = false } = {}) {
   if (DOC_SOURCES.has(c.source)) { // v2.4 Wave C3: Royal-Swarm's own runs drop out when parsed (their turns are skipped)
@@ -1735,32 +1814,55 @@ export async function classifyChat(c, { zstd = ZSTD_SUPPORTED, throwTransient = 
     if (c.source === "opencode" && /"parentID"\s*:\s*"/.test(head)) return { kind: "subagent", cwd: null };
     return { kind: "chat", cwd: null };
   }
-  if (c.source === "antigravity") {
-    const head = await readHead(c.file, 8 * 1024, { throwTransient });
-    const first = head.split("\n")[0] || "";
-    const type = /"type":"([A-Z_]+)"/.exec(first.slice(0, 600))?.[1];
-    if (type) return { kind: type === "USER_INPUT" ? "chat" : "subagent", cwd: null };
-    if (!first.trim()) return { kind: "empty", cwd: null };
-    return { kind: /"role":"(?:user|human)"/i.test(first) ? "chat" : "subagent", cwd: firstField(first, "cwd") };
-  }
+  if (c.source === "antigravity") return classifyAntigravity(c, { throwTransient });
   if (c.source === "claude") {
     if (safeStat(path.join(path.dirname(c.file), `${c.stem}.desktop-released.json`))?.isFile())
       return { kind: "released", cwd: null };
-    const head = await readHead(c.file, 128 * 1024, { throwTransient });
-    const userAt = head.search(/"type":"(?:user|assistant)"/);
-    if (userAt < 0) return { kind: head.length < 128 * 1024 ? "empty" : "chat", cwd: firstField(head, "cwd") };
-    const entry = firstField(head, "entrypoint") || "";
-    const cwd = firstField(head, "cwd");
-    if (/^sdk/i.test(entry)) return { kind: "headless", cwd };
-    if (/"isSidechain":(true|false)/.exec(head)?.[1] === "true") return { kind: "subagent", cwd };
-    if (firstField(head, "turnOrigin") === "scheduled") return { kind: "scheduled", cwd };
+    const head = await readHead(c.file, CLAUDE_HEAD_BYTES, { throwTransient });
+    let entry = firstField(head, "entrypoint");
+    let origin = firstField(head, "turnOrigin");
+    let side = /"isSidechain":(true|false)/.exec(head)?.[1];
+    let cwd = firstField(head, "cwd");
+    let turns = /"type":"(?:user|assistant)"/.test(head);
+    if (!entry && (Number.isFinite(c.size) ? c.size : safeStat(c.file)?.size) > CLAUDE_HEAD_BYTES) { // bytes, never characters
+      let o;
+      try { o = await readClaudeOpening(c.file); } catch (e) {
+        if (throwTransient && isTransientFsError(e)) throw e;
+        return { kind: "unreadable", cwd };
+      }
+      entry = o.entrypoint;
+      origin = origin || o.turnOrigin;
+      side = side || String(o.isSidechain);
+      cwd = cwd || o.cwd;
+      turns = turns || Boolean(entry) || o.turns > 0 || !o.complete;
+    }
+    if (!turns) return { kind: "empty", cwd };
+    // a desktop chat may carry a turn sent by the SDK, so the origin only counts when nothing says where it was started
+    if (entry ? /^sdk/i.test(entry) : origin === "sdk") return { kind: "headless", cwd };
+    if (side === "true") return { kind: "subagent", cwd };
+    if (origin === "scheduled") return { kind: "scheduled", cwd };
     if (isRoyalSwarmInternalHead("claude", head)) return { kind: "royalswarm", cwd }; // v1.2.15: Royal-Swarm's own run
     return { kind: "chat", cwd };
   }
   // codex
   if (isZst(c.file) && (!zstd || !ZSTD_SUPPORTED)) return { kind: "unreadable", cwd: null };
-  const head = await readHead(c.file, 64 * 1024, { zstd, throwTransient });
-  const first = head.split("\n")[0] || "";
+  const head = await readHead(c.file, HEAD_BYTES, { zstd, throwTransient });
+  let first = head.split("\n")[0] || "";
+  let meta = null;
+  if (first && !head.includes("\n")) { // the head was cut inside the first record: read all of it before judging it
+    try { first = await readFirstLine(c.file, { zstd }); } catch (e) {
+      if (throwTransient && isTransientFsError(e)) throw e;
+      return { kind: "unreadable", cwd: null };
+    }
+    const j = parseJsonLine(first);
+    meta = j?.type === "session_meta" && j.payload && typeof j.payload === "object" ? j.payload : null;
+  }
+  if (meta) { // its long part (instructions, tool lists) may repeat these names, so only its own fields count
+    const own = typeof meta.cwd === "string" ? meta.cwd : null;
+    if (meta.originator === "codex_exec" || meta.source === "exec") return { kind: "headless", cwd: own };
+    if ((meta.source && typeof meta.source === "object") || meta.thread_source === "subagent" || meta.parent_thread_id) return { kind: "subagent", cwd: own };
+    return { kind: "chat", cwd: own };
+  }
   if (!first.includes('"session_meta"')) return { kind: first.trim() ? "chat" : "empty", cwd: null };
   const originator = firstField(first, "originator") || "";
   const srcStr = firstField(first, "source");
@@ -1979,18 +2081,19 @@ function summaryOf(c, { title, parsed = null, cached = null, cwd = null, kind = 
 
 /**
  * Read-only scan of every importable chat. Classification happens BEFORE ranking and the cap applies PER SOURCE, so
- * one source's sub-agents can never starve another. Returns { chats, hidden: { headless, subagent, scheduled,
- * released }, zstdSupported }. includeHidden adds the hidden runs (flagged hidden: true).
+ * one source's sub-agents can never starve another. Returns { chats, hidden: { <kind>: count for each of HIDDEN_KINDS },
+ * zstdSupported }. includeHidden adds the hidden runs (flagged hidden: true).
  */
 export async function scanImportableChats({ homeDir = os.homedir(), limit = 200, sources = ALL_IMPORT_SOURCES, extraDirs = {}, projectDirs = [], roots = null, withMessages = false, includeHidden = false, zstd = ZSTD_SUPPORTED, chunk = 16, attachmentsDir = null } = {}) {
   const rootLists = roots || importRootLists(homeDir, extraDirs, { projectDirs });
   const lim = Math.max(1, Math.min(1000, Number(limit) || 200));
   const cands = discover(rootLists, sources);
-  const hidden = { headless: 0, subagent: 0, scheduled: 0, released: 0, royalswarm: 0 };
+  const hidden = { headless: 0, subagent: 0, scheduled: 0, released: 0, royalswarm: 0, archived: 0, unconfirmed: 0 };
   const kept = [];
   for (let i = 0; i < cands.length; i++) {
     const c = cands[i];
-    const cls = await classifyChat(c, { zstd });
+    let cls;
+    try { cls = await classifyChat(c, { zstd }); } catch { cls = { kind: "unreadable", cwd: null }; } // one bad log never ends the list
     c.kind = cls.kind;
     c.cwd = cls.cwd;
     if (cls.kind in hidden) hidden[cls.kind]++;

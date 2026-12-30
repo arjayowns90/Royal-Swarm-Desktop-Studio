@@ -4,11 +4,11 @@
 // Remote PR text is always treated as untrusted, read-only review context. Node built-ins only.
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { writeFileAtomic } from "./atomic_file.mjs";
 import { neutralizeHandoffMarkers } from "./handoff_notes.mjs";
 import { createSafeJson, isPlainObject, wrongShape } from "./safe_json_store.mjs";
 
@@ -44,17 +44,7 @@ function hashEquals(aHex, bHex) {
   return timingSafeEqual(a, b);
 }
 
-function atomicWriteJson(file, data) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-  try { // v1.1.11: a write that fails half-way leaves no temporary file either
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
-    fs.renameSync(tmp, file);
-  } catch (e) {
-    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
-    throw e;
-  }
-}
+const atomicWriteJson = (file, data) => writeFileAtomic(file, JSON.stringify(data, null, 2), { mode: 0o600 });
 
 function publicPeer(rec) {
   return {
@@ -340,7 +330,7 @@ function capUtf8(text, maxBytes) {
 function neutralize(text) {
   // Line-anchored neutralization from handoff_notes, plus inline occurrences anywhere in the text.
   return neutralizeHandoffMarkers(String(text ?? ""))
-    .replace(/(?<!\[note-text\] )\b(REPLY_TO_USER|DISPATCH_PLAN|PLANNED_OPS|REVIEW_SCORES|PERMISSION_REQUESTS|USER_QUESTIONS|QUICK_LAUNCH|WORKER_ACTIONS|APP_LOOKUP|APP_ACTIONS|BLOCKED)(\s*):/g, "[note-text] $1$2:")
+    .replace(/(?<!\[note-text\] )\b(REPLY_TO_USER|DISPATCH_PLAN|PLANNED_OPS|REVIEW_SCORES|PERMISSION_REQUESTS|USER_QUESTIONS|QUICK_LAUNCH|WORKER_ACTIONS|APP_LOOKUP|APP_ACTIONS|PROJECT_MEMORY|BLOCKED)(\s*):/g, "[note-text] $1$2:")
     .replace(/\[(?:END )?UNTRUSTED PULL REQUEST[^\]]*\]/gi, "[pr-text]");
 }
 

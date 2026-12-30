@@ -76,7 +76,7 @@ test("context_meter: estimateTokens, breakdown, presets & wouldCompactNow", () =
     skills: [{ slug: "deploy", description: "Ship it", enabled: true }, { slug: "off", description: "disabled", enabled: false }],
     rules: [{ bytes: 400, enabled: true }, { bytes: 4000, enabled: false }],
     mcpServers: [{ enabled: true }, { enabled: true }, { enabled: false }],
-    autoCompactAt: "auto",
+    autoCompactAt: "auto", modelHint: { providerId: "claude" },
   });
   // v1.3.31: the messages bucket counts the history lines really sent ("[role] text"), not bare text
   assert.equal(ctx.breakdown.messages, estimateTokens(queenHistoryLine({ text: "x".repeat(400) })) + estimateTokens(queenHistoryLine({ text: "y".repeat(40) })) + 2 * MESSAGE_OVERHEAD_TOKENS);
@@ -88,16 +88,16 @@ test("context_meter: estimateTokens, breakdown, presets & wouldCompactNow", () =
   assert.equal(ctx.limitTokens, 400_000, "auto = 400K");
   assert.equal(ctx.autoCompactAt, "auto");
   assert.equal(ctx.pct, Math.round((ctx.usedTokens / 400_000) * 1000) / 10);
-  assert.deepEqual(ctx.presets.map((p) => p.label), ["Auto (400K)", "1M", "500K", "400K", "300K"]);
+  assert.deepEqual(ctx.presets.map((p) => p.label), ["100K", "200K", "300K", "400K", "500K", "750K", "1M"], "v1.2.0: numbers only");
   assert.ok(ctx.presets.every((p) => p.wouldCompactNow === false), "a small thread never compacts");
 
   // a ~325K-token thread: only presets that would trim it show "Would compact now"
-  const big = computeThreadContext({ messages: Array.from({ length: 5 }, () => ({ text: "z".repeat(260_000) })), autoCompactAt: 300_000 });
+  const big = computeThreadContext({ messages: Array.from({ length: 5 }, () => ({ text: "z".repeat(260_000) })), autoCompactAt: 300_000, modelHint: { providerId: "claude" } });
   // v1.3.31: the meter shows what the budget-packed prompt really sends (4 of 5 fit), never more than the limit
   assert.ok(big.threadTokens > 300_000 && big.threadTokens < 400_000, String(big.threadTokens));
   assert.equal(big.limitTokens, 300_000); assert.ok(big.usedTokens <= 300_000 && big.pct >= 90, String(big.pct));
   assert.equal(big.sentMessages, 4); assert.equal(big.trimmedMessages, 1);
-  assert.deepEqual(Object.fromEntries(big.presets.map((p) => [p.label, p.wouldCompactNow])), { "Auto (400K)": false, "1M": false, "500K": false, "400K": false, "300K": true });
+  assert.deepEqual(Object.fromEntries(big.presets.map((p) => [p.label, p.wouldCompactNow])), { "100K": true, "200K": true, "300K": true, "400K": false, "500K": false, "750K": false, "1M": false }, "v1.2.0: a picked number compacts at 85% of it: 336K of history stays under the 340K of a 400K pick");
   assert.equal(normalizeAutoCompact("auto"), "auto"); assert.equal(normalizeAutoCompact(200_000), 300_000, "v1.2.19: legacy 200K -> 300K"); assert.equal(normalizeAutoCompact("500000"), 500_000);
   for (const bad of [123, "1M", null, -1, 400_001]) assert.throws(() => normalizeAutoCompact(bad), /autoCompactAt/);
   assert.equal(fmtTokens(42_500), "42.5K"); assert.equal(fmtTokens(400_000), "400K"); assert.equal(fmtTokens(1_000_000), "1M"); assert.equal(fmtTokens(900), "900");
@@ -130,16 +130,16 @@ test("context widget (web): pill levels, color-coded segments and the popover la
   assert.equal(contextLevel(74.9), "ok"); assert.equal(contextLevel(75), "warn"); assert.equal(contextLevel(89.9), "warn"); assert.equal(contextLevel(90), "danger");
   assert.deepEqual(contextPill({ pct: 18.4 }), { text: "18%", level: "ok", ring: 0.184 });
   assert.deepEqual(CONTEXT_SEGMENTS.map(([, l, c]) => [l, c]), [["Messages", "#3b82f6"], ["System tools", "#f97316"], ["MCP tools", "#10b981"], ["System prompt", "#f59e0b"], ["Skills", "#9ca3af"]]);
-  const ctx = computeThreadContext({ messages: [{ text: "q".repeat(120_000) }], mcpServers: [{ enabled: true }], skills: [{ slug: "a", enabled: true }] });
+  const ctx = computeThreadContext({ messages: [{ text: "q".repeat(120_000) }], mcpServers: [{ enabled: true }], skills: [{ slug: "a", enabled: true }], modelHint: { providerId: "claude" } });
   const segs = contextSegments(ctx);
   assert.equal(segs.length, 5); assert.ok(segs.reduce((a, s) => a + s.width, 0) <= 100);
   assert.equal(segs[0].tokens, ctx.breakdown.messages);
   const html = contextPopoverHtml({ ...ctx, usedTokens: 42_500, compactable: true });
-  for (const s of ['<div class="ctx-h">Context</div>', "% used", "42.5K / 400K", "Auto-compact at", ">Auto (400K)<", ">1M<", ">500K<", ">400K<", ">300K<", "Messages", "System tools", "MCP tools", "System prompt", "Skills", "Compact now", "#3b82f6", "#f97316", "#10b981", "#f59e0b", "#9ca3af"]) assert.ok(html.includes(s), s);
-  assert.ok(!html.includes(">200K<"), "v1.2.19: no 200K option");
-  const hot = computeThreadContext({ messages: Array.from({ length: 5 }, () => ({ text: "z".repeat(260_000) })), autoCompactAt: 300_000 });
+  for (const s of ['<div class="ctx-h">Context Window</div>', "% used", "42.5K / ≈400K", "Context limit (model)", ">1M</option>", ">500K</option>", ">400K</option>", ">300K</option>", ">200K</option>", "Compacts at 400K · Queen default cap 160K", "Messages", "System tools", "MCP tools", "System prompt", "Skills", "Compact now", "#3b82f6", "#f97316", "#10b981", "#f59e0b", "#9ca3af"]) assert.ok(html.includes(s), s);
+  assert.doesNotMatch(html, />Auto|<option[^>]*>[^<]*[a-z ·][^<]*</, "v1.2.0: an option is a number and nothing else");
+  const hot = computeThreadContext({ messages: Array.from({ length: 5 }, () => ({ text: "z".repeat(260_000) })), autoCompactAt: 300_000, modelHint: { providerId: "claude" } });
   const hotHtml = contextPopoverHtml(hot);
-  assert.match(hotHtml, /300K · Would compact now/); assert.match(hotHtml, />90% used</, "v1.3.31: what is really sent (never above 100 %)"); assert.match(hotHtml, /data-ctx-history>Sending the newest 4 messages · 1 older left out/); assert.match(hotHtml, /class="ctx-hint">Would compact now/);
+  assert.match(hotHtml, /value="300000" selected>300K</); assert.match(hotHtml, />90% used</, "v1.3.31: what is really sent (never above 100 %)"); assert.match(hotHtml, /data-ctx-history>Sending the newest 4 messages · 1 older left out/); assert.match(hotHtml, /class="ctx-hint">Would compact now/);
   assert.match(hotHtml, /class="ctx-used danger"/);
   assert.match(contextPopoverHtml(null), /Start a chat/);
 });

@@ -12,7 +12,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { safeSlice } from "./context_meter.mjs";
-import { writeFileAtomic } from "./state_store.mjs";
+import { writeFileAtomic } from "./atomic_file.mjs";
 
 export const HANDOFF_DIR = "handoff";
 export const HANDOFF_INDEX_FILE = "latest.json";
@@ -195,13 +195,18 @@ export function buildHandoffMarkdown(thread, messages, { projectPath = null, dat
   return { markdown: `${head}## Turns\n\n${body}`, newTurnsCount: turns.length };
 }
 
-/** Lenient read of <dataDir>/handoff/latest.json (array of records). */
-export function readHandoffIndex(dataDir) {
+/** The records of <dataDir>/handoff/latest.json; [] when it is missing or damaged; null when it is there but cannot be read right now. */
+function indexRecords(dataDir) {
+  let text;
+  try { text = fs.readFileSync(path.join(dataDir, HANDOFF_DIR, HANDOFF_INDEX_FILE), "utf8"); } catch (e) { return e?.code === "ENOENT" ? [] : null; }
   try {
-    const j = JSON.parse(fs.readFileSync(path.join(dataDir, HANDOFF_DIR, HANDOFF_INDEX_FILE), "utf8"));
+    const j = JSON.parse(text);
     return Array.isArray(j) ? j.filter((r) => r && typeof r === "object" && typeof r.threadId === "string") : [];
   } catch { return []; }
 }
+
+/** Lenient read of <dataDir>/handoff/latest.json (array of records). */
+export const readHandoffIndex = (dataDir) => indexRecords(dataDir) || [];
 
 /**
  * Write (or refresh) a thread's handoff file + the latest.json index. Throws on unknown thread / write failure.
@@ -219,8 +224,11 @@ export function writeHandoff(store, threadId, { now = Date.now() } = {}) {
   const updatedAt = new Date(now).toISOString();
   const { sourceCli, externalId } = handoffSource(t);
   const record = { threadId: t.id, title: oneLine(t.title || "Untitled", 200), sourceCli, externalId, path: file, newTurnsCount, updatedAt };
-  const index = [record, ...readHandoffIndex(dataDir).filter((r) => r.threadId !== t.id && r.path !== file)].slice(0, HANDOFF_INDEX_MAX);
-  writeFileAtomic(path.join(path.dirname(file), HANDOFF_INDEX_FILE), JSON.stringify(index, null, 2));
+  const known = indexRecords(dataDir);
+  if (known) { // a list another program holds stays as it is: this chat's own file is written, and the next refresh adds it
+    const index = [record, ...known.filter((r) => r.threadId !== t.id && r.path !== file)].slice(0, HANDOFF_INDEX_MAX);
+    writeFileAtomic(path.join(path.dirname(file), HANDOFF_INDEX_FILE), JSON.stringify(index, null, 2));
+  }
   return { ok: true, path: file, newTurnsCount, updatedAt, record };
 }
 

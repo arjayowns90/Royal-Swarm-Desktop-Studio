@@ -31,7 +31,7 @@ export const HISTORY_WORKER_CHARS = 600;
 /** Built-in CLI tool definitions (Read / Edit / Bash / Grep ...) carried by every run. */
 export const SYSTEM_TOOLS_TOKENS = 8_000;
 /** Base Queen Bee system prompt (format contract + delegation rules + provider table). */
-export const SYSTEM_PROMPT_TOKENS = 2_650; // v2.10.0: +150 for the app index (APP_INDEX_MAX_BYTES in app_actions.mjs)
+export const SYSTEM_PROMPT_TOKENS = 2_800; // v2.10.0: +150 for the app index (APP_INDEX_MAX_BYTES in app_actions.mjs); v1.2.0: +150 for contextTokens and PROJECT_MEMORY
 /** Average tool-schema cost of one enabled MCP server. */
 export const MCP_TOKENS_PER_SERVER = 1_500;
 /** Per-message framing overhead (role markers, separators). */
@@ -40,22 +40,107 @@ export const MESSAGE_OVERHEAD_TOKENS = 4;
 /** Deterministic fast token estimate: ceil(chars / 4). */
 export function estimateTokens(text) { return Math.ceil(String(text || "").length / 4); }
 
-/** v2.12.0: Claude models with a 1M window (measured on claude.exe 2.1.358). Every other Claude model stays at 400K. */
-const CLAUDE_1M_RE = /^claude-sonnet-5-6(?:$|[-[])/i;
+// ==== v1.2.0 (CTX-11): what every model can hold — the only table, read by the server and sent to the web UI ====
+/** Claude models that reported a 1M window (claude.exe 2.1.358). */
+const CLAUDE_1M_RE = /^claude-(?:(?:opus|sonnet)-5[-.][56]|fable-5[-.]2)(?:$|[-[])/i;
+const CODEX_500K_RE = /^gpt-6[.][12]-sol|^gpt-6[.]1-terra/i;
+const CLAUDE_OPTIONS = [100_000, 200_000, 300_000, 400_000, 500_000, 750_000, 1_000_000];
+const CODEX_OPTIONS = [32_000, 64_000, 128_000, 272_000, 400_000, 500_000, 872_000];
+const GEMINI_OPTIONS = [100_000, 200_000, 300_000, 400_000, 500_000, 750_000, 960_000];
+/** Codex keeps 5% of the configured window for itself. A window it REPORTS has that taken off already. */
+export const CODEX_USABLE_SHARE = 0.95;
+/** A picked number is compacted from this share of it on. */
+export const PICK_COMPACT_SHARE = 0.85;
+/** What an Ollama model starts with while its loaded size is unknown. */
+export const OLLAMA_DEFAULT_TOKENS = 32_768;
+const whole = (v) => (Number.isSafeInteger(Number(v)) && Number(v) > 0 ? Number(v) : 0);
+const RUNNER_OF = Object.freeze({ claude: "claude", fable: "claude", codex: "codex", gemini: "agy", gclaude: "agy", ollama: "local", lmstudio: "local", local: "local" });
+
+/** Which CLI runs this seat. Without a seat, the model's own name decides. */
+function runnerOf({ providerId = null, runner = null, model = null } = {}) {
+  const pid = String(providerId || "").toLowerCase();
+  if (runner) return String(runner).toLowerCase();
+  if (RUNNER_OF[pid]) return RUNNER_OF[pid];
+  if (pid) return pid;
+  const m = String(model || "");
+  return /^gemini-/i.test(m) ? "agy" : /^claude/i.test(m) ? "claude" : /^gpt-[56]/i.test(m) ? "codex" : "";
+}
+/** The name one saved number is stored under: "<runner>:<model>". */
+export const contextModelKey = (hint = {}) => `${runnerOf(hint || {}) || "unknown"}:${String(hint?.model || hint?.providerId || "default")}`;
 
 /**
- * v1.2.19: the context window of the model a thread talks to. A live local server's reported context length wins;
- * Gemini 4 and Sonnet 5.6 -> 1M; Claude / Fable / Antigravity Claude / Codex (GPT-5 / GPT-6) -> 400K; anything else -> 400K.
+ * What the model of `hint` can hold: { configured, usable, max, min, defaultTokens, options, knob, proven }.
+ *  configured = the number a CLI is started with by default, usable = what of it a chat can fill
+ *  knob = how the number reaches the model: "autocompact" (Claude), "model_context_window" (Codex), "num_ctx" (Ollama), "rsds" (this app
+ *  alone keeps it), null = read only
+ * hint: { providerId, runner, model, localKind, localContextLength (loaded now), localMaxLength (the model's own), reported: { tokens, usable } }
  */
-export function modelContextLimit({ providerId = null, model = null, localContextLength = null } = {}) {
-  const local = Number(localContextLength);
-  if (Number.isFinite(local) && local > 0) return Math.round(local);
-  const pid = String(providerId || "").toLowerCase();
-  const m = String(model || "");
-  if (pid === "gemini" || /^gemini-4/i.test(m)) return 1_000_000;
-  if (CLAUDE_1M_RE.test(m)) return 1_000_000;
-  if (["claude", "fable", "gclaude", "codex"].includes(pid) || /^claude|^gpt-6|^gpt-5/i.test(m)) return 400_000;
-  return AUTO_COMPACT_DEFAULT;
+export function modelCaps(hint = {}) {
+  const h = hint || {}; const m = String(h.model || ""); const pid = String(h.providerId || "").toLowerCase();
+  const loaded = whole(Math.round(Number(h.localContextLength) || 0)); const localMax = whole(Math.round(Number(h.localMaxLength) || 0));
+  const caps = (options, defaultTokens, max, knob, { min = options[0] || defaultTokens, proven = true, usable = defaultTokens } = {}) =>
+    Object.freeze({ configured: defaultTokens, usable, max, min, defaultTokens, options: Object.freeze(options.filter((n) => n <= max)), knob, proven });
+  const runner = runnerOf(h);
+  if (pid === "ollama" || h.localKind === "ollama") {
+    const max = Math.max(localMax, loaded);
+    if (!max) return caps([], AUTO_COMPACT_DEFAULT, AUTO_COMPACT_DEFAULT, null, { proven: false });
+    const options = []; for (let n = 2048; n <= max; n *= 2) options.push(n);
+    return caps(options, loaded || Math.min(max, OLLAMA_DEFAULT_TOKENS), max, "num_ctx", { min: Math.min(2048, max) });
+  }
+  if (loaded) return caps([], loaded, loaded, null);
+  if (runner === "agy" && (pid === "gemini" || /^gemini-/i.test(m))) return caps(GEMINI_OPTIONS, 960_000, 960_000, "rsds");
+  if (runner === "agy" && (pid === "gclaude" || /^claude/i.test(m))) return caps(CLAUDE_OPTIONS, 400_000, 400_000, "rsds", { proven: false });
+  if (runner === "claude") {
+    const seen = h.reported && h.reported.usable !== true ? whole(h.reported.tokens) : 0; // Claude reports the model's own window, whatever was asked for
+    const max = seen || (/haiku/i.test(m) ? 200_000 : !m || CLAUDE_1M_RE.test(m) ? 1_000_000 : 400_000);
+    return caps(CLAUDE_OPTIONS, Math.min(400_000, max), max, "autocompact", { min: Math.min(100_000, max), proven: Boolean(seen) || !m || CLAUDE_1M_RE.test(m) || /haiku/i.test(m) });
+  }
+  if (runner === "codex") {
+    const six = !m || /^gpt-6/i.test(m); const def = CODEX_500K_RE.test(m) ? 500_000 : 272_000;
+    return caps(CODEX_OPTIONS, def, six ? 872_000 : 272_000, "model_context_window", { proven: six, usable: Math.floor(def * CODEX_USABLE_SHARE) });
+  }
+  return caps([], AUTO_COMPACT_DEFAULT, AUTO_COMPACT_DEFAULT, null, { proven: false });
+}
+
+/**
+ * THE resolver of a chat's numbers. picked = the user's saved number for this model (it wins), autoCompactAt = the old setting for all models.
+ * -> { caps, saved, configured, usable, compactAt, clamped, measured }; `saved` is never changed, only what is used is kept inside the model's range.
+ * A window Codex reported for another choice than the current one does not count.
+ */
+export function resolveContext({ hint = null, picked = null, autoCompactAt = "auto" } = {}) {
+  const caps = modelCaps(hint || {}); const saved = whole(picked) || null; const settable = caps.knob !== null;
+  let old = 0;
+  if (!saved && autoCompactAt !== "auto" && autoCompactAt != null) { try { old = whole(normalizeAutoCompact(autoCompactAt)); } catch { old = 0; } }
+  const configured = settable && saved ? Math.min(caps.max, Math.max(caps.min, saved)) : old ? (caps.proven ? Math.min(caps.max, old) : old) : caps.defaultTokens;
+  const codex = caps.knob === "model_context_window"; const rep = whole(hint?.reported?.tokens);
+  let usable = codex ? Math.floor(configured * CODEX_USABLE_SHARE) : configured;
+  let measured = false;
+  if (rep && codex && hint.reported.usable === true) {
+    const other = rep !== usable && caps.options.some((n) => Math.floor(n * CODEX_USABLE_SHARE) === rep);
+    if (!other) { usable = rep; measured = true; }
+  } else if (rep && caps.knob === "autocompact") { usable = Math.min(usable, rep); measured = true; }
+  const compactAt = (settable && saved) || codex ? Math.min(usable, Math.floor(configured * PICK_COMPACT_SHARE)) : usable;
+  return { caps, saved, configured, usable, compactAt, clamped: Boolean(saved && settable && saved !== configured), measured };
+}
+
+/** The window a chat with this model can fill when nobody picked a number. */
+export function modelContextLimit(hint = {}) { return resolveContext({ hint: hint || {} }).usable; }
+
+/** The text of one choice: a number and nothing else. Ollama's sizes are powers of two and use 1K = 1,024. */
+export const optionLabel = (n) => (n >= 1024 && Number.isInteger(Math.log2(n)) ? (n >= 1_048_576 ? `${n / 1_048_576}M` : `${n / 1024}K`) : fmtTokens(n));
+
+/** Most bytes one prompt may take on a small window: 60% of it at 4 bytes per token, the rest is for tools and the answer. */
+export const windowPromptBytes = (usable) => (whole(usable) ? Math.floor(usable * 0.6) * 4 : Infinity);
+
+/**
+ * The number ONE run is started with. asked = `contextTokens` of a task: never above the model's maximum or the number the user saved for it.
+ * -> { asked, used, usable, knob, sent }; sent = false when this seat has no way to be told.
+ */
+export function runContext({ hint = null, picked = null, asked = null, autoCompactAt = "auto" } = {}) {
+  const base = resolveContext({ hint, picked, autoCompactAt }); const want = whole(asked) || null; const { caps } = base;
+  const used = want && caps.knob ? Math.max(caps.min, Math.min(want, base.saved ? base.configured : caps.max)) : base.configured;
+  const same = used === base.configured;
+  return { asked: want, used, usable: same ? base.usable : resolveContext({ hint: { ...(hint || {}), reported: null }, picked: used }).usable, knob: caps.knob, sent: caps.knob !== null && caps.knob !== "rsds" && (caps.proven || Boolean(want || base.saved)) };
 }
 
 /** v1.2.19: short label of the model's window for the Context popover: "400K", "1M · Gemini 4", "32K · local". */
@@ -150,14 +235,11 @@ export function realUsage(messages, { next = null } = {}) {
   // window), so the last call's own window (usage.contextTokens) is used whenever the CLI stream carried it.
   const lastTurnTokens = lu ? (tok(lu.contextTokens) || tok(lu.inputTokens) + tok(lu.cacheReadTokens) + tok(lu.cacheWriteTokens) + tok(lu.outputTokens)) : 0;
   const after = last >= 0 ? msgs.slice(last + 1).reduce((s, m) => s + estimateTokens(queenHistoryLine(m)) + MESSAGE_OVERHEAD_TOKENS, 0) : 0;
-  return { turns, lastTurnTokens, windowTokens: last >= 0 ? lastTurnTokens + after : null, inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd: costKnown ? Math.round(costUsd * 1e6) / 1e6 : null };
+  return { turns, lastTurnTokens, windowTokens: last >= 0 ? lastTurnTokens + after : null, ...(tok(lu?.contextWindow) ? { contextWindow: tok(lu.contextWindow), windowIsUsable: lu.windowIsUsable === true } : {}), inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens, costUsd: costKnown ? Math.round(costUsd * 1e6) / 1e6 : null };
 }
 
-/** "auto" / preset + the thread's model -> the concrete Context limit in tokens (the meter's limitTokens). */
-export function contextLimitTokens({ autoCompactAt = "auto", modelHint = null } = {}) {
-  const setting = autoCompactAt === "auto" || autoCompactAt == null ? "auto" : (() => { try { return normalizeAutoCompact(autoCompactAt); } catch { return "auto"; } })();
-  return setting === "auto" ? resolveAutoCompact("auto", modelHint || {}) : resolveAutoCompact(setting);
-}
+/** The saved numbers + the thread's model -> the concrete Context limit in tokens (the meter's limitTokens). */
+export const contextLimitTokens = ({ autoCompactAt = "auto", modelHint = null, picked = null } = {}) => resolveContext({ hint: modelHint, picked, autoCompactAt }).usable;
 
 /** v1.1.1 (CTX-07): a Queen session this full is not resumed again... */
 export const QUEEN_SESSION_CEILING_TOKENS = 160_000;
@@ -165,17 +247,18 @@ export const QUEEN_SESSION_CEILING_TOKENS = 160_000;
 export const QUEEN_SESSION_CEILING_SHARE = 0.65;
 /** ...as long as a fresh session would be at least this much smaller. */
 export const QUEEN_SESSION_MIN_SHED_TOKENS = 40_000;
-/** The size in tokens at which a Queen session is given up. An unknown window counts as a big one. */
-export function queenSessionCeiling(limitTokens) {
+/** The size in tokens at which a Queen session is given up. An unknown window counts as a big one. Only a number the user picked lifts it. */
+export function queenSessionCeiling(limitTokens, pickedTokens = null) {
+  if (whole(pickedTokens)) return Math.floor(whole(pickedTokens) * PICK_COMPACT_SHARE);
   return Number(limitTokens) > 0 ? Math.min(QUEEN_SESSION_CEILING_TOKENS, Math.floor(Number(limitTokens) * QUEEN_SESSION_CEILING_SHARE)) : QUEEN_SESSION_CEILING_TOKENS;
 }
 /**
  * freshTokens = what the first prompt of a fresh session would take (0 = unknown). A chat that is big by itself is never rotated in a circle.
  * transcriptRead (CTX-08): a raw CLI transcript went into the session, so it is given up at any size.
  */
-export function queenSessionOverCeiling({ windowTokens, limitTokens, freshTokens = 0, transcriptRead = false }) {
+export function queenSessionOverCeiling({ windowTokens, limitTokens, freshTokens = 0, pickedTokens = null, transcriptRead = false }) {
   if (transcriptRead === true) return true;
-  const ceiling = queenSessionCeiling(limitTokens);
+  const ceiling = queenSessionCeiling(limitTokens, pickedTokens);
   return windowTokens >= ceiling && (freshTokens <= 0 || windowTokens - freshTokens >= Math.min(QUEEN_SESSION_MIN_SHED_TOKENS, Math.floor(ceiling / 4)));
 }
 
@@ -286,6 +369,9 @@ export function fitPromptBytes(head, tail, maxBytes, sep = "\n\n") {
 // ==== Fresh Start note — pinned in every new prompt, never part of the history (v2.12.0, CTX-05) ====
 /** Last line of the pinned section. fitPromptBytes() never cuts the head of a prompt before this line. */
 export const FRESH_NOTE_END = "(End of the Fresh Start note.)";
+/** v1.2.0 (CTX-13): first and last line of the project notepad (project_memory.mjs). It stands in front of the Fresh Start note. */
+export const MEMORY_HEAD = "## Project notepad";
+export const MEMORY_END = "(End of the project notepad.)";
 const FRESH_NOTE_HEAD = "## Fresh Start note (the user approved it; it replaces the older messages of this chat)";
 /** Most bytes the start of a prompt can claim for the pinned note: the 6 KB note plus the few lines above it (project, extra folders). */
 const PIN_MAX_BYTES = 24 * 1024;
@@ -303,12 +389,15 @@ export function freshNoteLines(messages) {
 /**
  * Bytes at the start of a prompt head that must survive every cut. The section starts at its own heading and the note cannot hold the
  * end line, so the first end line after the heading is the real one. One in the history or in a rules file counts for nothing.
+ * v1.2.0 (CTX-13): the project notepad counts the same way, but only as the first section of the prompt. When both do not fit, the notepad still does.
  */
 function pinnedBytes(head) {
+  const upTo = (at, end) => (at < 0 ? 0 : utf8Len(head.slice(0, at + end.length)));
   const from = head.indexOf(`\n${FRESH_NOTE_HEAD}\n`);
-  const at = from < 0 ? -1 : head.indexOf(FRESH_NOTE_END, from);
-  const n = at < 0 ? 0 : utf8Len(head.slice(0, at + FRESH_NOTE_END.length));
-  return n <= PIN_MAX_BYTES ? n : 0;
+  const note = upTo(from < 0 ? -1 : head.indexOf(FRESH_NOTE_END, from), FRESH_NOTE_END);
+  const mem = head.indexOf(`\n${MEMORY_HEAD}\n`);
+  const pad = upTo(mem < 0 || mem !== head.indexOf("\n## ") ? -1 : head.indexOf(`\n${MEMORY_END}`, mem), `\n${MEMORY_END}`);
+  return Math.max(0, ...[note, pad].filter((n) => n <= PIN_MAX_BYTES));
 }
 /** The note itself is pinned above the history, so its message only leaves a pointer there. */
 const historyText = (m) => (m?.meta?.freshHandoff === true && m.meta.freshNote ? "Fresh Start: older messages were replaced by the Fresh Start note above." : String(m?.text ?? ""));
@@ -436,8 +525,10 @@ export const clampPct = (used, limit) => Math.min(100, Math.round((Math.max(0, u
  * Live context-window snapshot for a thread.
  *  thread: { messages?: [{ text }], importedFrom? } (or pass `messages` directly)
  *  skills / rules / mcpServers: Extensions-manager entries (disabled ones are ignored)
- *  autoCompactAt: "auto" | preset number (a legacy 200K reads as 300K)
- *  modelHint: { providerId, model, localContextLength } of the model the thread talks to ("auto" = its window)
+ *  picked: the user's number for this model; autoCompactAt: the older setting for all models, used without one
+ *  modelHint: what modelCaps() takes, of the model the thread talks to
+ *  liveSession: the next turn resumes a CLI session, so a prompt that is only too long for one paste is no reason to compact
+ *  memoryText: the project notepad as it goes into a fresh prompt (project_memory.mjs), counted under Messages
  *  historyStyle: "queen" (Queen / Fast Coordinator lines) | "direct" (pinned Direct model handoff lines)
  * v1.3.31: the messages bucket is exactly what packHistory() puts in a fresh prompt (same budget, same lines), so the
  * meter never shows a low % while older messages are silently dropped: `sentMessages` / `trimmedMessages` say how
@@ -447,15 +538,23 @@ export const clampPct = (used, limit) => Math.min(100, Math.round((Math.max(0, u
  * `usedTokens` and `needsCompact` stay honest when a 400 KB thread runs on claude (180 KB) or qwen (64 KB);
  * `byteTrimmed` = how many older messages ONLY the byte cap drops (the widget warns; never hidden behind a green meter).
  */
-export function computeThreadContext({ thread = null, messages = null, skills = [], rules = [], mcpServers = [], autoCompactAt = "auto", systemPrompt = null, modelHint = null, historyStyle = "queen", maxPromptBytes = Infinity, frameBytes = null, recapText = "" } = {}) {
+export function computeThreadContext({ thread = null, messages = null, skills = [], rules = [], mcpServers = [], autoCompactAt = "auto", systemPrompt = null, modelHint = null, historyStyle = "queen", maxPromptBytes = Infinity, frameBytes = null, recapText = "", memoryText = "", picked = null, liveSession = false } = {}) {
   const all = Array.isArray(messages) ? messages : (Array.isArray(thread?.messages) ? thread.messages : []);
   const setting = autoCompactAt === "auto" ? "auto" : (() => { try { return normalizeAutoCompact(autoCompactAt); } catch { return "auto"; } })();
-  const autoResolvedTokens = resolveAutoCompact("auto", modelHint || {});
-  const limitTokens = contextLimitTokens({ autoCompactAt: setting, modelHint });
-  const meta = { autoResolvedTokens, modelContextLabel: modelContextLabel(modelHint || {}) };
-  const presetsFor = (wouldCompact) => AUTO_COMPACT_PRESETS.map((value) => {
-    const lim = value === "auto" ? autoResolvedTokens : value;
-    return { value, label: value === "auto" ? `Auto (${fmtTokens(autoResolvedTokens)})` : presetLabel(value), tokens: lim, wouldCompactNow: Boolean(wouldCompact?.(lim)) };
+  const next = historyStyle === "direct" ? { direct: true, providerId: modelHint?.providerId || null, model: modelHint?.model || null } : { direct: false };
+  // v1.2.5: real CLI token usage (msg.usage) wins over the estimate.
+  const real = realUsage(all, { next });
+  const hint = { ...(modelHint || {}), ...(!modelHint?.reported && real?.contextWindow ? { reported: { tokens: real.contextWindow, usable: real.windowIsUsable === true } } : {}) };
+  const set = resolveContext({ hint, picked, autoCompactAt: setting });
+  const limitTokens = set.usable;
+  const meta = {
+    autoResolvedTokens: resolveContext({ hint }).usable, modelContextLabel: modelContextLabel(modelHint || {}), modelKey: contextModelKey(hint), knob: set.caps.knob,
+    direct: historyStyle === "direct", configuredTokens: set.configured, compactAtTokens: set.compactAt, pickedTokens: set.saved, pickClamped: set.clamped, modelMaxTokens: set.caps.max, windowMeasured: set.measured,
+    queenCeilingTokens: queenSessionCeiling(limitTokens, set.saved ? set.configured : null),
+  };
+  const presetsFor = (wouldCompact) => set.caps.options.map((value) => {
+    const at = resolveContext({ hint, picked: value });
+    return { value, label: optionLabel(value), tokens: at.usable, wouldCompactNow: Boolean(wouldCompact?.(at.usable, at.compactAt)) };
   });
   // v1.2.19: an untouched imported archive is not a live Royal-Swarm session - nothing of it is in any context window yet
   if (isImportedArchive(thread, all)) {
@@ -467,8 +566,6 @@ export function computeThreadContext({ thread = null, messages = null, skills = 
       presets: presetsFor(null),
     };
   }
-  // v1.2.5: real CLI token usage (msg.usage) wins over the estimate when it reports a fuller window.
-  const real = realUsage(all, { next: historyStyle === "direct" ? { direct: true, providerId: modelHint?.providerId || null, model: modelHint?.model || null } : { direct: false } });
   const skillTokens = enabledOnly(skills).reduce((sum, s) => sum + estimateTokens(`/${s.slug || s.name || ""} ${s.description || ""}`) + 8, 0);
   const ruleTokens = enabledOnly(rules).reduce((sum, r) => sum + (Number.isFinite(r.bytes) ? Math.ceil(r.bytes / 4) : estimateTokens(r.text)), 0);
   const fixed = {
@@ -479,7 +576,7 @@ export function computeThreadContext({ thread = null, messages = null, skills = 
   };
   // v2.12.0 (CTX-05): the pinned Fresh Start note is part of every fresh prompt's frame and shows up under Messages
   // v1.1.1 (CTX-09): and so is the recap of a Queen session that was given up (rotation_recap.mjs)
-  const noteText = [freshNoteLines(all).join("\n"), recapText].filter(Boolean).join("\n");
+  const noteText = [memoryText, freshNoteLines(all).join("\n"), recapText].filter(Boolean).join("\n");
   const noteTokens = estimateTokens(noteText);
   const frameTokens = Object.values(fixed).reduce((a, b) => a + b, 0) + noteTokens;
   // one render pass, then a cheap cost-only pack per budget (the live limit + every preset)
@@ -492,13 +589,18 @@ export function computeThreadContext({ thread = null, messages = null, skills = 
   const packAt = (lim, maxBytes = historyMaxBytes) => packHistory(all, { budgetTokens: historyBudgetTokens(lim, frameTokens), maxBytes, rendered, costsOnly: true });
   const packed = packAt(limitTokens);
   const byteTrimmed = historyMaxBytes === Infinity ? 0 : Math.max(0, packed.trimmed - packAt(limitTokens, Infinity).trimmed);
-  const breakdown = { messages: packed.tokens + noteTokens, ...fixed };
+  let breakdown = { messages: packed.tokens + noteTokens, ...fixed };
   const estimated = frameTokens + packed.tokens;
   const hasRealWindow = real != null && real.windowTokens != null;
-  const usedTokens = hasRealWindow ? Math.max(estimated, real.windowTokens) : estimated;
+  const usedTokens = hasRealWindow ? real.windowTokens : estimated; // v1.2.0: a measured window is the truth, the estimate only fills in without one
+  if (estimated > usedTokens) breakdown = Object.fromEntries(Object.entries(breakdown).map(([k, v]) => [k, Math.floor((v * usedTokens) / estimated)]));
   const threadTokens = frameTokens + rendered.reduce((s, line, i) => s + (i >= start ? estimateTokens(line) + MESSAGE_OVERHEAD_TOKENS : 0), 0);
-  // due for compaction at a limit: the packed prompt already trims older messages, or real usage reached the limit
-  const wouldCompact = (lim) => (lim === limitTokens ? packed : packAt(lim)).trimmed > 0 || (hasRealWindow ? real.windowTokens : 0) >= lim;
+  // due for compaction: the packed prompt already trims older messages, or the chat reached the compact point
+  // v1.2.0 (CTX-11): while a session is resumed only the new message is sent, so the one-prompt byte cap alone is no reason
+  const wouldCompact = (lim, at) => {
+    const warm = liveSession && hasRealWindow && real.windowTokens < at;
+    return packAt(lim, warm ? Infinity : historyMaxBytes).trimmed > 0 || usedTokens >= at;
+  };
   return {
     usedTokens, limitTokens,
     pct: clampPct(usedTokens, limitTokens),
@@ -509,9 +611,10 @@ export function computeThreadContext({ thread = null, messages = null, skills = 
     byteTrimmed, maxPromptBytes: promptCap === Infinity ? null : promptCap, historyMaxBytes: historyMaxBytes === Infinity ? null : historyMaxBytes, historyBytes: packed.bytes,
     ...(promptCap === Infinity ? {} : { byteCapLabel: fmtKb(promptCap) }),
     historyBudgetTokens: historyBudgetTokens(limitTokens, frameTokens), threadTokens,
-    needsCompact: wouldCompact(limitTokens),
+    needsCompact: wouldCompact(limitTokens, set.compactAt),
     compactable: all.length > 4,
     sessionOverheadTokens: hasRealWindow ? Math.max(0, real.windowTokens - estimated) : 0, // files read, pictures and tool results inside the CLI session
+    ...(memoryText ? { memoryBytes: Buffer.byteLength(memoryText, "utf8") } : {}),
     ...(real ? { source: "real", estimatedTokens: estimated, real } : {}),
     presets: presetsFor(wouldCompact),
   };

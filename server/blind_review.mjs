@@ -101,7 +101,7 @@ export function buildPacket({ directive, diff, checks }) {
 }
 
 /** Both kinds of packet folder: this file's reviews and the transcripts of fresh_start.mjs. */
-const PACKET_DIR_RE = /^hmd-(?:fresh-start|blind-review)-[A-Za-z0-9]{6}$/;
+const PACKET_DIR_RE = /^hmd-(?:fresh-start|blind-review|notepad)-[A-Za-z0-9]{6}$/;
 /** Remove packet folders a crash or a locked file left behind. Best effort, only plain folders older than maxAgeMs. -> how many went. */
 export async function sweepStalePackets({ tmpRoot = os.tmpdir(), maxAgeMs = 60 * 60 * 1000, now = Date.now() } = {}) {
   let gone = 0;

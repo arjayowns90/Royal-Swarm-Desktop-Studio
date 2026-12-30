@@ -131,7 +131,7 @@ test("registry: install disabled, approval, update re-approval, broker, uninstal
   assert.equal(await broker.call("net.fetch"), "leak");
 
   // Update that only REMOVES a permission keeps the plugin enabled and drops the approval.
-  writePlugin(src, { ...base(), version: "1.2.0", permissions: ["ui_panel"] });
+  writePlugin(src, { ...base(), version: "1.2.5", permissions: ["ui_panel"] });
   const shrink = reg.installFromDir(src);
   assert.equal(shrink.enabled, true);
   assert.deepEqual(shrink.approvedPermissions, ["ui_panel"]);
@@ -139,7 +139,7 @@ test("registry: install disabled, approval, update re-approval, broker, uninstal
 
   // Reload from disk.
   const reg2 = createPluginRegistry({ dataDir });
-  assert.equal(reg2.get("demo-plugin").manifest.version, "1.2.0");
+  assert.equal(reg2.get("demo-plugin").manifest.version, "1.2.5");
   assert.equal(reg2.list().length, 1);
 
   reg.disable("demo-plugin");

@@ -4,6 +4,7 @@ import { buildSidebarModel, byPinThenRecent, projFoldKey, folderButtonTip, FOLDE
 import { shouldMarkUnread, threadsToMarkRead, foldedUnreadHtml } from "./unread_tracker.js"; // v1.3.29 unread chat badges
 import { whenInitialPanelsReady } from "./reveal_gate.js"; // v1.3.35 main_painted waits for every initial panel
 import { createContextWidget } from "./context_widget.js";
+import { openProjectMemory } from "./project_memory.js"; // v1.2.0 (CTX-13)
 // Royal-Swarm Desktop Studio web UI — main module (top bar, sidebar, chat, diffs, terminal, dashboard, style switch).
 //
 // Owns: the shared window state, the wiring between all panels, the chat view and chat box, and the live event stream.
@@ -4607,7 +4608,7 @@ const menuCtx = {
   stopReadAloud: () => S.voice?.stopReadAloud(),
   readingId: () => S.voice?.readingId || null,
   openThread: (t) => goToThread(t.id), splitThread, updateThread: updateThreadMeta, renameThread, forkThread: (t) => forkThread(t), deleteThread,
-  updateProject: updateProjectMeta, newChatInProject, openExplorer: (p, projectId) => openExplorer(p, projectId), projectSettings, removeProject,
+  updateProject: updateProjectMeta, newChatInProject, openExplorer: (p, projectId) => openExplorer(p, projectId), projectSettings, projectMemory: (p) => showProjectMemory(p), removeProject,
   openDefault, attachContext, copyFileContents, openSidePanel: (t) => sidePreview.showImage(t), annotateSidePanel: (t) => annotateInSidePanel(t), saveImage, openExternal, openInBrowser: (u) => openInBuiltinBrowser(u),
   quote(text) {
     const q = String(text).split("\n").map((l) => `> ${l}`).join("\n");
@@ -6013,7 +6014,11 @@ $("#handoffBar").addEventListener("click", async (e) => {
 });
 
 // ---- v1.2.2 Context Window Meter pill + popover (inside the composer controls)
+function showProjectMemory(project) {
+  if (project) openProjectMemory(project, { modal: (h, o) => modal(h, o), api, apiPatch, apiDelete, toast: (t, o) => toast(t, o), onChange: () => contextWidget.refreshSoon() });
+}
 const contextWidget = createContextWidget({
+  openMemory: (id) => showProjectMemory(S.st?.projects?.find((p) => p.id === (id || currentProjectId()))),
   pill: $("#btnContext"), pop: $("#contextPop"), nudge: $("#freshNudge"), api, getThreadId: () => S.threadId, toast: (t, o) => toast(t, o), storage: localStorage,
   modal: (h, o) => modal(h, o), isIdle: (id) => !threadIsBusy(id) && $("#choiceDock").hidden && !currentThread()?.pendingApproval,
 });

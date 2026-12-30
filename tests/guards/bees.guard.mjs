@@ -7,7 +7,7 @@ import { stripJsComments, verdict } from "./_scan.mjs";
 export const guardMeta = {
   id: "bees",
   mechanism: "Workers",
-  rules: ["bees:grouped-panel", "bees:queen-picture-limit", "bees:reader-reports", "bees:codex-web-switch", "bees:queen-session-ceiling", "bees:queen-read-limits", "bees:rotation-recap", "bees:queen-updates", "bees:busy-is-not-blocked"],
+  rules: ["bees:grouped-panel", "bees:queen-picture-limit", "bees:reader-reports", "bees:codex-web-switch", "bees:queen-session-ceiling", "bees:queen-read-limits", "bees:rotation-recap", "bees:queen-updates", "bees:busy-is-not-blocked", "bees:real-context-limits", "bees:context-reaches-cli"],
 };
 
 const ORCH = "server/orchestrator.mjs"; const PICS = "server/queen_pictures.mjs"; const WAVE = "server/wave_planner.mjs"; const RUN = "server/runners.mjs";
@@ -221,5 +221,31 @@ export async function run(ctx) {
     busy(["blocked", "failed", "paused", "done"].every((s) => !line(s).includes("Working…")) && line("working").includes("Working…") && line("blocked").includes("Blocked — needs attention."), `${PANEL}: "Working…" is only for a busy department`);
   });
   out.push(verdict("bees:busy-is-not-blocked", bc));
+
+  // CTX-11 (v1.2.0)
+  const rl = []; const real = check(rl);
+  await selfTest(rl, METER, (P) => {
+    const cx = { providerId: "codex", runner: "codex", model: "gpt-6.3-astra" }; const usable = (hint, o = {}) => P.resolveContext({ hint, ...o }).usable;
+    real(usable(cx, { picked: 64_000 }) === 60_800 && usable({ ...cx, reported: { tokens: 60_800, usable: true } }, { picked: 64_000 }) === 60_800, `${METER}: Codex holds back 5% once; a window it reported is not reduced again`);
+    real(usable({ providerId: "lmstudio", localContextLength: 32_768 }, { autoCompactAt: 1_000_000 }) === 32_768, `${METER}: the old setting for all models never goes above what a local model has loaded`);
+    real(P.queenSessionCeiling(1_000_000) === 160_000 && P.modelCaps({ runner: "claude", model: "claude-haiku-4-5" }).max === 200_000, `${METER}: no pick, no higher Queen ceiling; and each model keeps its own maximum`);
+    const labels = [cx, { runner: "claude", model: "claude-opus-5-6" }, { providerId: "gemini", runner: "agy" }, { providerId: "ollama", localMaxLength: 262_144 }].flatMap((h) => P.modelCaps(h).options.map(P.optionLabel));
+    real(labels.length > 12 && labels.every((l) => /^[\d.]+[KM]$/.test(l)), `${METER}: a choice is a number and nothing else: ${labels.join(" ")}`);
+  }, modText);
+  real(/contextWindow: num\(ev\.msg\.info\.model_context_window\), windowIsUsable: true/.test(code[RUN]), `${RUN}: a window Codex reports must be marked as usable already`);
+  real(/pickedTokens: own\.saved \? own\.configured : null/.test(orch), `${ORCH}: only a number the user picked for this model may lift the Queen's ceiling`);
+  out.push(verdict("bees:real-context-limits", rl));
+
+  // CTX-12 (v1.2.0)
+  const rc = []; const sent = check(rc);
+  sent(/const size = runContext\(\{ hint: windowHint, picked: this\.savedContext\(windowHint\), asked: contextTokens,/.test(orch) && orch.includes("...(sendSize ? { contextTokens: size.used } : {}),"), `${ORCH}: every run is sized in runProvider(), and the number on its card is the number sent`);
+  sent(/const autocompact = provider\?\.claudeAutocompact === true \? contextTokens : null;/.test(code[RUN]) && (code[RUN].match(/args = buildClaudeArgs\(\{[^\n]*\bautocompact,/g) || []).length === 2, `${RUN}: both Claude calls pass --autocompact, and only to a build that knows it`);
+  sent(/numCtx \? \{ options: \{ num_ctx: numCtx \} \} : \{\}/.test(code[RUN]), `${RUN}: Ollama must be told num_ctx`);
+  sent(/const why = [^\n]*this\.windowTooSmall\(|this\.windowTooSmall\(/.test(orch.replace("windowTooSmall(item, pick, required) {", "")), `${ORCH}: a task that does not fit a small window is refused, never cut`);
+  await selfTest(rc, RUN, (P) => {
+    sent(P.codexWindowArgs(64_000).join(" ") === "-c model_context_window=64000 -c model_auto_compact_token_limit=57600" && P.codexWindowArgs(null).length === 0, `${RUN}: Codex gets the window and a compact point under it`);
+    for (const resume of [null, "s1"]) { const a = P.buildClaudeArgs({ model: "claude-opus-5-6", resume, autocompact: 100_000 }); sent(a[a.indexOf("--autocompact") + 1] === "100000", `${RUN}: a ${resume ? "resumed" : "fresh"} Claude run gets the number`); }
+  });
+  out.push(verdict("bees:context-reaches-cli", rc));
   return out;
 }

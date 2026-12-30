@@ -879,9 +879,25 @@ async function importVault(bundle, vaultImport) {
 export async function stageEncryptedRestore(opts = {}) {
   return hygieneLock.run("restore", () => stageEncryptedRestoreUnlocked(opts)); // v2.4.3: never overlaps a cleanup
 }
-async function stageEncryptedRestoreUnlocked({ filePath, password, dataDir, vaultImport, now = Date.now } = {}) {
+/** v1.2.0 (CTX-13): project notepad facts in a backup of the database. An older backup has no such table: 0. */
+function notepadFactsIn(bundle, dir) {
+  const tmp = path.join(dir, `${DB_FILENAME}.look-${rand()}.tmp`);
+  try {
+    materializeBundleDb(bundle, tmp);
+    const db = new DatabaseSync(tmp);
+    try {
+      return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_memory'").get() ? db.prepare("SELECT COUNT(*) AS n FROM project_memory WHERE superseded_by IS NULL").get().n : 0;
+    } finally { db.close(); }
+  } finally { rmDbFiles(tmp); }
+}
+async function stageEncryptedRestoreUnlocked({ filePath, password, dataDir, vaultImport, acceptNotepadLoss = false, now = Date.now } = {}) {
   const dir = assertLocalPath(dataDir, "dataDir");
   const { header, bundle } = await decryptBackupFile({ filePath, password });
+  // v1.2.0 (CTX-13): the older file storage has no notepad. Say so and ask before anything is replaced.
+  if (acceptNotepadLoss !== true && bundle.sourceType === "sqlite" && detectTargetStorage(dir, bundle.sourceType) === "json") {
+    const facts = notepadFactsIn(bundle, dir);
+    if (facts) return { ok: false, staged: false, needsConfirm: "project_notepad", facts, message: `This backup holds ${facts} Project memory fact${facts === 1 ? "" : "s"}. This PC still uses the older file storage, which has no Project memory, so ${facts === 1 ? "it" : "they"} would be lost. Nothing was changed yet.` };
+  }
   const stageDir = path.join(dir, RESTORE_STAGE_DIR);
   fs.rmSync(stageDir, { recursive: true, force: true });
   fs.mkdirSync(stageDir, { recursive: true });
