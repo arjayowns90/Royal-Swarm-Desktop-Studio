@@ -117,7 +117,7 @@ function writeFileAtomic(filePath, buf) {
   const tmp = `${filePath}.${process.pid}.${rand()}.tmp`;
   try {
     const fd = fs.openSync(tmp, "wx", 0o600);
-    try { fs.writeSync(fd, buf); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    try { fs.writeFileSync(fd, buf); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     renameWithRetry(tmp, filePath);
   } catch (e) { rmQuiet(tmp); throw e; }
 }

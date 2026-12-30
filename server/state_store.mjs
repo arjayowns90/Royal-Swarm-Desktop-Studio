@@ -1158,19 +1158,30 @@ export function renameWithRetry(src, dst, { retries = 15, delayMs = 40, renameIm
   }
 }
 
-/** Atomic write: temp file in the same folder, then rename (with retry) over the target. */
-export function writeFileAtomic(p, data, renameOpts = {}) {
+/**
+ * Atomic write: temp file in the same folder, then rename (with retry) over the target. `mode`: the access rights of a new file (0o600 for keys).
+ * v1.1.11: whatever fails (opening, a full disk, the rename), the temp file goes away again and the first error is thrown.
+ */
+export function writeFileAtomic(p, data, { mode, ...renameOpts } = {}) {
+  const buf = ArrayBuffer.isView(data) ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : Buffer.from(data, "utf8"); // anything but a text or bytes throws here
   fs.mkdirSync(path.dirname(p), { recursive: true });
   const tmp = `${p}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
-  // Write + fsync the temp file BEFORE the rename, so a power cut can never leave a renamed-but-empty state file.
-  const fd = fs.openSync(tmp, "w");
+  let fd = null;
   try {
-    fs.writeSync(fd, data, null, "utf8");
+    // Write + fsync the temp file BEFORE the rename, so a power cut can never leave a renamed-but-empty state file.
+    fd = fs.openSync(tmp, "w", mode);
+    // v1.1.11: one call may write only a part (a disk that is nearly full), so it goes on until every byte is there.
+    for (let offset = 0; offset < buf.length;) {
+      const n = fs.writeSync(fd, buf, offset, buf.length - offset);
+      if (!(n > 0)) throw Object.assign(new Error("the file could not be written completely"), { code: "EIO" });
+      offset += n;
+    }
     fs.fsyncSync(fd);
-  } finally { fs.closeSync(fd); }
-  try {
+    const open = fd; fd = null; // a close that fails is not tried twice
+    fs.closeSync(open);
     renameWithRetry(tmp, p, renameOpts);
   } catch (e) {
+    if (fd !== null) { try { fs.closeSync(fd); } catch { /* the first error counts */ } }
     try { fs.unlinkSync(tmp); } catch { /* ignore */ }
     throw e;
   }

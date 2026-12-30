@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { selectRunAccount } from "./router.mjs"; // v2.4 Wave C2: pooled account per run (2+ accounts only)
 import { accountProviderFor } from "./account_pool.mjs";
-import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS, isScoutItem, pickScout, DEFAULT_SCOUT_MODEL, pickCoordinator, pickClaudeTier, withRoutingPrefs, workerSeatBlock, beeTaskType, DEFAULT_COORDINATOR_MODEL, DEFAULT_QUEEN_MODEL } from "./router.mjs";
+import { parseSlash, pickForTask, protocolAllowsStart, isExhausted, isConsumerClaude, workerCap, TASK_TYPES, CHEAP_TASKS, CODE_TASKS, isScoutItem, pickScout, DEFAULT_SCOUT_MODEL, pickCoordinator, pickClaudeTier, withRoutingPrefs, workerSeatBlock, beeTaskType, seatOnSave, DEFAULT_COORDINATOR_MODEL, DEFAULT_QUEEN_MODEL } from "./router.mjs";
 import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, directSessionKey, cleanBeeName, nextBeeName, legacyBeeName, PLAN_RUN_ARMED, isUserVisibleThread } from "./state_store.mjs";
 import { cleanAppActions, cleanAppLookup } from "./app_actions.mjs";
 import { buildModelCatalog, closestEffort, findCatalogModel, looksLikeAuthError, MODEL_EFFORTS, seatModelBlock, seatModelEntry, SIGNIN_CLIS } from "./discovery.mjs";
@@ -6472,8 +6472,9 @@ export class Orchestrator {
    * explicitModel: did the user choose this model? null = a passed model counts as chosen, unless Royal-Swarm matched it.
    * strictEffort (MOD-06): the user chose this level, so a model without it is refused with the reason, never run lower.
    * limits: { stallMs } of a council, instead of the app's own silence limit; { maxRunMs } only when a caller really wants a fixed end.
+   * overrideSave (v1.1.11): the user picked this seat by name for this one run although it is on SAVE. Nothing automatic may pass it.
    */
-  async runJobSeat({ provider, model = null, effort = "high", prompt, cwd, readOnly = true, threadId = null, projectId = null, role = "lead", workerId = null, task = "", record = {}, resume = null, onHandle = null, turn = null, signal = null, writeLock = null, readOnlyDirs = [], skipQuotaOut = false, tieredModel = false, explicitModel = null, strictEffort = false, limits = null }) {
+  async runJobSeat({ provider, model = null, effort = "high", prompt, cwd, readOnly = true, threadId = null, projectId = null, role = "lead", workerId = null, task = "", record = {}, resume = null, onHandle = null, turn = null, signal = null, writeLock = null, readOnlyDirs = [], skipQuotaOut = false, tieredModel = false, explicitModel = null, strictEffort = false, limits = null, overrideSave = false }) {
     const id = workerId || `${role}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const chosen = model || provider.model || "";
     const runEffort = this.effortOn(provider, chosen, effort);
@@ -6494,11 +6495,14 @@ export class Orchestrator {
     const quotaOut = () => (!skipQuotaOut ? null
       : provider.cli && this.authOut.has(provider.cli) ? { ...drop("Not started here: this seat is not signed in", true), stopped: false, blocked: true, failureKind: "auth", notStarted: true }
         : this.quotaExcluded().includes(provider.id) ? { ...drop("Not started here: this seat ran out of quota while the bee waited", true), stopped: false, blocked: true, failureKind: "quota", notStarted: true } : null);
+    // v1.1.11 (WRK-42): the seat was put on SAVE after it was picked. A pause like the two below, so it never costs an attempt.
+    const onSave = () => (!overrideSave && seatOnSave(this.store.state?.priorities, provider, chosen)
+      ? { ...drop(`Not started: ${provider.label || provider.id} is on SAVE`), held: true, holdReason: "seat_save", failureKind: "save", notStarted: true } : null);
     // `held` = a pause, not a failure: a council that already sits may finish its rounds under WIND DOWN, nothing else starts
     // Checked before the wait for a slot, after it and once more right before the start: each wait can outlive the answer before it.
     const refuse = () => (off() ? drop("stopped", true) : this.store.getProtocol() === "end_now" ? drop("protocol end_now: no new work")
       : this.updateHold ? { ...drop("held for the update restart"), held: true }
-        : this.store.getProtocol() === "wind_down" && role !== "council" ? { ...drop("protocol wind_down: running bees finish, nothing new starts"), held: true } : quotaOut());
+        : this.store.getProtocol() === "wind_down" && role !== "council" ? { ...drop("protocol wind_down: running bees finish, nothing new starts"), held: true } : onSave() || quotaOut());
     const onAbort = () => {
       if (!this.cancelWorker(id)) {
         const runId = this.runIdOf.get(id);

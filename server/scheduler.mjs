@@ -1,7 +1,7 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { safeSlice } from "./context_meter.mjs";
-import { createSafeJson, isPlainObject, wrongShape } from "./safe_json_store.mjs";
+import { createSafeJson, isPlainObject, isStoreUnavailable, publicMessageOf, wrongShape } from "./safe_json_store.mjs";
 import { writeJsonAtomic } from "./state_store.mjs";
 import { parseSlash } from "./router.mjs";
 
@@ -169,6 +169,10 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
   });
   const runningIds = new Set();
   const staggeredIds = new Set(); // due, waiting for their stagger turn (never double-fired by the next tick)
+  // v1.1.11: a due run is claimed on the disk BEFORE it starts (claim()), and a result that could not be saved waits here, outside `tasks`, until it can
+  // be. So a locked file or a full disk never starts the same paid run twice. id -> { result, next, base }: base = the saved task as the run left it.
+  const pendingCommits = new Map();
+  const told = new Set(); // task ids (null = the look at all tasks) whose problem with the file was reported already
   let timer;
   let generation = 0; // v1.2.26 audit R2: bumped by stop() so stagger-waiting runs of an older tick never fire
   function commit(id, next) {
@@ -181,8 +185,54 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
     if (!task) throw Object.assign(new Error("Unknown scheduled task"), { status: 404 });
     return task;
   }
+  /** Every other list of tasks after this one contains the results that still wait. A task that was edited meanwhile keeps the edit and gets the result only. */
+  function withPending(rows) {
+    if (!pendingCommits.size) return rows;
+    return rows.map((x) => { const p = pendingCommits.get(x.id); if (!p) return x; if (JSON.stringify(x) === p.base) return p.next; const { claimedDueAt: _done, ...rest } = x; return { ...rest, ...p.result }; });
+  }
+  /** Saves what waits. Throws while the file cannot be written. A task that was deleted meanwhile stays deleted. */
+  function flushPending() {
+    if (!pendingCommits.size) return;
+    disk.ready();
+    const ids = [...pendingCommits.keys()].filter((id) => tasks.some((t) => t.id === id));
+    if (ids.length) commit(ids[0], withPending(tasks));
+    pendingCommits.clear();
+    for (const id of ids.slice(1)) emit("scheduled_update", { id });
+  }
+  /** A claim without a run and without a waiting result: the app was closed in the middle. It is reported once and never run again by itself. */
+  function reportCutOff() {
+    const cut = tasks.filter((t) => t.claimedDueAt !== undefined && !runningIds.has(t.id) && !pendingCommits.has(t.id));
+    if (!cut.length) return;
+    disk.ready();
+    const reason = "Royal-Swarm was closed before the result of this run was saved. It is not run again by itself";
+    const next = tasks.map((t) => {
+      if (!cut.some((c) => c.id === t.id)) return t;
+      const { claimedDueAt, ...rest } = t; const history = Array.isArray(t.history) ? t.history : [];
+      const entry = { at: t.updatedAt, status: "failed", ...(t.schedule?.kind === "cron" ? { dueAt: claimedDueAt } : {}), reason };
+      return { ...rest, enabled: Boolean(t.enabled) && t.nextRunAt !== null, updatedAt: clock(), lastRunAt: t.updatedAt, lastStatus: "failed", lastError: reason, runCount: (Number.isFinite(t.runCount) ? t.runCount : 0) + 1, history: [...history, entry].slice(-20) };
+    });
+    commit(cut[0].id, next);
+    for (const t of cut) emit("error", { error: `The scheduled task "${t.title}" was cut off: ${reason}.` });
+  }
+  /** Saves that the due time is used up, before anything is started. Throws, and then nothing may start. The end of the run replaces the claim. */
+  function claim(t, at) {
+    let nextRunAt = null;
+    try { nextRunAt = t.enabled && t.schedule?.kind !== "once" ? nextOf({ ...t, history: [...(Array.isArray(t.history) ? t.history : []), { status: "done", dueAt: t.nextRunAt }] }, at) : null; } catch { /* the end of the run says what is wrong with it */ }
+    const claimed = { ...t, nextRunAt, claimedDueAt: t.nextRunAt, updatedAt: at };
+    commit(t.id, tasks.map((x) => (x.id === t.id ? claimed : x)));
+    told.delete(t.id);
+    return claimed;
+  }
+  function tellOnce(id, e, about = "") {
+    if (!isStoreUnavailable(e)) { emit("error", { error: about + publicMessageOf(e) }); return; }
+    if (told.has(id)) return;
+    told.add(id);
+    emit("error", { error: about + publicMessageOf(e) });
+  }
   function editable(id) {
     disk.ready();
+    flushPending();
+    reportCutOff();
     const t = get(id);
     if (runningIds.has(id)) throw Object.assign(new Error("Task is running"), { status: 409 });
     return t;
@@ -221,10 +271,11 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
   }
   async function run(id) {
     const t = editable(id);
-    runningIds.add(id);
-    emit("scheduled_update", { id, running: true });
     const at = clock();
     const isDue = Number.isFinite(t.nextRunAt) && t.nextRunAt <= at;
+    const saved = isDue ? claim(t, at) : t; // v1.1.11: no claim on the disk, no run
+    runningIds.add(id);
+    emit("scheduled_update", { id, running: true });
     const early = t.enabled && t.schedule?.kind === "once" && Number.isFinite(t.nextRunAt) && !isDue; // v1.1.10: "Run now" before its time. The planned time still comes
     const entry = { at, status: "done", ...(isDue && t.schedule?.kind === "cron" ? { dueAt: t.nextRunAt } : {}) };
     try {
@@ -283,10 +334,16 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
       let nextRunAt = null, schedErr = null;
       const history = Array.isArray(t.history) ? t.history : [];
       try { nextRunAt = early ? t.nextRunAt : t.enabled && t.schedule?.kind !== "once" ? nextOf({ ...t, history: [...history, entry] }, now) : null; } catch (e) { schedErr = String(e?.message || e); }
-      const next = { ...t, enabled: nextRunAt !== null, nextRunAt, updatedAt: now, lastRunAt: at, lastStatus: entry.status,
+      const result = { lastRunAt: at, lastStatus: entry.status,
         lastThreadId: entry.threadId ?? null, lastError: entry.status === "failed" ? entry.reason : (schedErr ? "Schedule disabled: " + schedErr : null),
         runCount: (Number.isFinite(t.runCount) ? t.runCount : 0) + Number(entry.status !== "skipped"), history: [...history, entry].slice(-20) };
-      commit(id, tasks.map(x => x.id === id ? next : x));
+      const next = { ...t, enabled: nextRunAt !== null, nextRunAt, updatedAt: now, ...result };
+      try { disk.ready(); commit(id, tasks.map(x => x.id === id ? next : x)); } catch (e) {
+        if (!isStoreUnavailable(e)) throw e;
+        pendingCommits.set(id, { result, next, base: JSON.stringify(saved) }); // the run is over and paid: its result is saved later, the run is not repeated
+        emit("scheduled_update", { id });
+        tellOnce(id, e, `The scheduled task "${t.title}" ran, but its result is not saved yet and is tried again. `);
+      }
       return next;
     } finally { runningIds.delete(id); }
   }
@@ -315,7 +372,7 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
     const back = seen !== null && now < seen - 1000;
     seen = now;
     const next = tasks.map((t) => {
-      if (!t.enabled || runningIds.has(t.id) || staggeredIds.has(t.id)) return t;
+      if (!t.enabled || t.claimedDueAt !== undefined || runningIds.has(t.id) || staggeredIds.has(t.id) || pendingCommits.has(t.id)) return t; // a claim is for reportCutOff(): a clock that went back must not start a "once" task again
       const bad = typeof t.nextRunAt !== "number" || !Number.isFinite(t.nextRunAt);
       const again = !bad && t.schedule?.kind === "cron" && (back || t.updatedAt > now + 60_000) && looked.get(t.id) !== t.nextRunAt;
       if (!bad && !again && !(t.nextRunAt - now > horizonOf(t.schedule))) return t;
@@ -333,8 +390,10 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
     const now = clock();
     const myGen = generation;
     disk.fresh();
+    try { flushPending(); reportCutOff(); } catch (e) { if (!isStoreUnavailable(e)) throw e; /* still locked: tried again at the next tick */ }
     resync(now);
-    const due = tasks.filter(t => t.enabled && t.nextRunAt !== null && t.nextRunAt <= now && !runningIds.has(t.id) && !staggeredIds.has(t.id))
+    told.delete(null);
+    const due = tasks.filter(t => t.enabled && t.nextRunAt !== null && t.nextRunAt <= now && !runningIds.has(t.id) && !staggeredIds.has(t.id) && !pendingCommits.has(t.id))
       .sort((a, b) => a.nextRunAt - b.nextRunAt);
     // v1.2.2: several tasks due at once (missed while RSDS was closed) fire `gap` ms apart, oldest first.
     // v1.2.15: each start waits `gap` after the PREVIOUS start (chained), so a busy event loop can never squeeze two
@@ -351,14 +410,14 @@ export function createScheduler({ store, dataDir, orchestrator, emit = () => {},
         // queued staggered runs. Re-check that the task is still due, not already running, and the scheduler not stopped.
         if (generation !== myGen) return null;
         const cur = tasks.find(x => x.id === t.id);
-        if (!cur || !cur.enabled || runningIds.has(t.id) || !(cur.nextRunAt <= clock())) return null; // deleted / paused / already run while waiting
+        if (!cur || !cur.enabled || cur.nextRunAt === null || runningIds.has(t.id) || pendingCommits.has(t.id) || !(cur.nextRunAt <= clock())) return null; // deleted / paused / already run while waiting
         return await run(t.id);
-      } catch (e) { emit("error", { error: String(e?.message || e) }); return null; } finally { staggeredIds.delete(t.id); }
+      } catch (e) { tellOnce(t.id, e, isStoreUnavailable(e) ? `The scheduled task "${t.title}" was not started. ` : ""); return null; } finally { staggeredIds.delete(t.id); }
     });
     await Promise.all(runs);
   }
-  return { list: () => { disk.fresh(); return tasks.map(t => ({ ...t, running: runningIds.has(t.id) })); }, create: patch => { disk.ready(); return save(patch); }, update: (id, patch) => save(patch, editable(id)),
+  return { list: () => { disk.fresh(); return withPending(tasks).map(t => ({ ...t, running: runningIds.has(t.id) })); }, create: patch => { disk.ready(); return save(patch); }, update: (id, patch) => save(patch, editable(id)),
     remove(id) { editable(id); commit(id, tasks.filter(t => t.id !== id)); }, run, tick,
-    start() { timer ??= setInterval(() => tick().catch(e => emit("error", { error: e.message })), 15000).unref(); },
+    start() { timer ??= setInterval(() => tick().catch(e => tellOnce(null, e)), 15000).unref(); },
     stop() { clearInterval(timer); timer = null; generation++; } };
 }

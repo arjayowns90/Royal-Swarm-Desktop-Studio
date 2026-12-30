@@ -82,6 +82,9 @@ export function createVisitCoalescer({ delayMs = VISIT_COALESCE_MS, setTimer = s
   };
 }
 
+/** v1.1.11: a list could not be read: the server answers 409 STORE_UNAVAILABLE while another program holds browser_data.json, or it cannot be reached. The lists are asked for again after these waits, then no more. */
+export const LOAD_RETRY_WAITS_MS = Object.freeze([1000, 2000, 4000, 8000, 15_000]);
+
 export function createBrowserData(root, {
   api, apiPatch, apiDelete, withToken, esc, toast, native = null, pickFolder = null,
   getTabs, getActiveTab, onNavigate, onOpenTab, onSwitchTab, onDownloadAction, onSettingsApplied, onFind, onOverlayChange, onDownloadsChange, onPositionOmnibox,
@@ -143,14 +146,30 @@ export function createBrowserData(root, {
     }).catch(() => {});
   }
 
-  async function loadAll() {
+  let loadSeq = 0;
+  let retryTimer = null; // never more than one
+  let retries = 0;
+  async function loadAll({ again = false } = {}) {
+    const mine = ++loadSeq;
+    clearTimeout(retryTimer); retryTimer = null;
+    if (!again) retries = 0;
+    let failed = false; // a busy store (409), a server error and a lost connection count the same
+    const read = async (path) => { try { return await api(path); } catch { failed = true; return null; } };
     try {
       const [h, b, d, s] = await Promise.all([
-        api("/api/browser-data/history?limit=300").catch(() => ({ items: [] })),
-        api("/api/browser-data/bookmarks").catch(() => ({ bookmarks: [], folders: [] })),
-        api("/api/browser-data/downloads").catch(() => ({ items: [] })),
-        api("/api/browser-data/settings").catch(() => ({ settings: DEFAULT_SETTINGS, siteZoom: {}, sitePermissions: {} })),
+        read("/api/browser-data/history?limit=300"),
+        read("/api/browser-data/bookmarks"),
+        read("/api/browser-data/downloads"),
+        read("/api/browser-data/settings"),
       ]);
+      if (mine !== loadSeq) return; // a newer load is on its way
+      if (failed) { // nothing on screen and nothing in the native browser changes until all four lists are real ones
+        if (retries < LOAD_RETRY_WAITS_MS.length) {
+          retryTimer = setTimeout(() => { retryTimer = null; void loadAll({ again: true }); }, LOAD_RETRY_WAITS_MS[retries++]);
+          retryTimer?.unref?.();
+        }
+        return;
+      }
       history = Array.isArray(h?.items) ? h.items : [];
       bookmarks = Array.isArray(b?.bookmarks) ? b.bookmarks : [];
       folders = Array.isArray(b?.folders) ? b.folders : [];

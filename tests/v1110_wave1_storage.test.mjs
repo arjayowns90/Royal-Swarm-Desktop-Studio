@@ -270,8 +270,10 @@ describe("v1.1.10 B1, B2: the browser's lists", () => {
   test("B1: the same page in two folders survives a start with a busy file", () => {
     const { dir } = seed({ v: 1, bookmarks: ["Work", "Home"].map((folder) => ({ id: folder, url: "https://a.example/", title: "A", folder, favicon: "", createdAt: 1 })) });
     let busy = true; const s = createBrowserStore({ dataDir: dir, readImpl: (...a) => { if (busy) throw Object.assign(new Error("EBUSY"), { code: "EBUSY" }); return fs.readFileSync(...a); } });
-    assert.throws(() => s.addBookmark({ url: "https://a.example/", folder: "New" })); busy = false; s.flush();
-    assert.deepEqual(createBrowserStore({ dataDir: dir }).getBookmarks().folders, ["Home", "New", "Work"]);
+    // v1.1.11 (B5): a refused change is never made later. It is made again by the user, and both saved folders are still there
+    assert.throws(() => s.addBookmark({ url: "https://a.example/", folder: "New" }), refused); busy = false; s.flush();
+    assert.deepEqual(createBrowserStore({ dataDir: dir }).getBookmarks().folders, ["Home", "Work"], "nothing is added behind the user's back");
+    s.addBookmark({ url: "https://a.example/", folder: "New" }); assert.deepEqual(createBrowserStore({ dataDir: dir }).getBookmarks().folders, ["Home", "New", "Work"]);
   });
 
   test("B2: one wrong value costs that value only, every list works, and the original is copied", () => {

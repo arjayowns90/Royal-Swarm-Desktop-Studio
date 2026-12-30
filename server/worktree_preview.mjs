@@ -22,13 +22,17 @@ export const ALLOWED_PREVIEW_COMMANDS = Object.freeze(new Set([
 // Inline code-execution flags per interpreter. `short` = single-dash letters (also inside clusters like -pe / -Bc),
 // `stop` = short flags that take the rest of the cluster as a value, `long` = --flags (also --flag=value),
 // `words` = positional sub-commands that evaluate code, `load` (v1.1.10) = flags that load more code before the script. What stands
-// behind the script's own name belongs to the script.
+// behind the script's own name belongs to the script. v1.1.11: `sub` = sub-commands in front of the script, `bare` = flags
+// without a value, so the word behind them is the script.
+const PYTHON_EVAL = Object.freeze({ short: "c", stop: "WXm", long: [], words: [], bare: /^-[bBdEiIOPqsSuvx]+$/ });
 const INLINE_EVAL = Object.freeze({
-  node: { short: "ep", stop: "r", long: ["--eval", "--print"], words: [], load: ["-r", "--require", "--import", "--loader", "--experimental-loader"] },
-  bun: { short: "ep", stop: "r", long: ["--eval", "--print"], words: [], load: ["-r", "--require", "--import", "--preload"] },
-  deno: { short: "", stop: "", long: ["--eval"], words: ["eval"], load: ["--import", "--preload", "--require"] },
-  python: { short: "c", stop: "WXm", long: [], words: [] },
-  python3: { short: "c", stop: "WXm", long: [], words: [] },
+  node: { short: "ep", stop: "r", long: ["--eval", "--print"], words: [], load: ["-r", "--require", "--import", "--loader", "--experimental-loader"], bare: /^--(?:watch|watch-preserve-output|inspect|inspect-brk|no-warnings|no-deprecation|trace-warnings|trace-deprecation|enable-source-maps|experimental-strip-types|experimental-transform-types|preserve-symlinks|expose-gc|use-system-ca)$/ },
+  bun: { short: "ep", stop: "r", long: ["--eval", "--print"], words: [], load: ["-r", "--require", "--import", "--preload"], sub: ["run", "x"], bare: /^--(?:watch|hot|bun|smol|silent|no-clear-screen)$/ },
+  deno: { short: "", stop: "", long: ["--eval"], words: ["eval"], load: ["--import", "--preload", "--require"], sub: ["run", "serve", "task"], bare: /^(?:-A|-q|--quiet|--allow-[a-z-]+|--watch|--no-check|--no-prompt|--no-lock|--cached-only|--unstable[a-z-]*)$/ },
+  python: PYTHON_EVAL,
+  python3: PYTHON_EVAL,
+  py: PYTHON_EVAL,
+  pythonw: PYTHON_EVAL,
   ruby: { short: "e", stop: "rIx", long: [], words: [] },
   php: { short: "rRBE", stop: "dcnzt", long: [], words: [] },
 });
@@ -58,7 +62,7 @@ function inlineEvalHit(spec, arg) {
 
 /** v1.1.10: a flag that loads code in front of the script ("--import data:...", "-r x", "--loader=x"), or an address that is code itself. */
 function loadHit(spec, arg, next) {
-  if (/^data:/i.test(arg)) return "data:";
+  if (/^(?:--?[\w-]+=)?data:/i.test(arg)) return "data:";
   const name = arg.startsWith("--") ? arg.split("=", 1)[0].replace(/_/g, "-") : arg.slice(0, 2);
   if (!spec.load?.includes(name)) return null;
   const what = arg.startsWith("--") ? (arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : next) : arg.slice(2) || next;
@@ -85,10 +89,153 @@ function runnerCallHit(name, args) {
   return null;
 }
 
+// ---- v1.1.11: the shapes a preview command may have. The checks above know the bad flags; these know the good commands, so a
+// tool that starts other programs (tsx, a shell, a package from the internet) is refused without being on any list.
+/** The only programs npx, exec, dlx and x may start: dev servers, and Node with a script of the project. */
+const EXEC_TARGETS = new Set(["vite", "next", "astro", "http-server", "serve", "live-server", "node"]);
+const PYTHON_MODULES = new Set(["http.server", "uvicorn", "flask", "gunicorn"]);
+/** pnpm, yarn and bun take a bare word for a program too when no script has that name: never a shell or something that runs code or other programs. */
+const NEVER_BARE = new Set(["cmd", "powershell", "pwsh", "bash", "sh", "zsh", "dash", "ksh", "fish", "wsl", "tsx", "ts-node", "ts-node-esm", "ts-node-dev", "nodemon", "electron", "vite-node", "babel-node", "swc-node", "esrun", "esno", "jiti", "zx", "coffee",
+  "python", "python3", "py", "pythonw", "ruby", "perl", "php", "deno", "cscript", "wscript", "mshta", "rundll32", "npm", "npx", "pnpm", "pnpx", "yarn", "bun", "bunx", "corepack", "concurrently", "cross-env", "cross-env-shell", "env-cmd", "dotenv"]);
+const flagsOf = (...names) => new Set(names);
+const SCOPE_FLAGS = ["--if-present", "--workspaces", "-ws", "--recursive", "-r", "--parallel", "--stream"];
+/** plain = flags without a value, value = flags with any value, dir = flags with a folder inside the project, pkg = flags that name a package to run. */
+const RUNNERS = Object.freeze({
+  npm: { exec: ["exec", "x"], run: ["run", "run-script"], only: ["start", "test", "t"], plain: flagsOf(...SCOPE_FLAGS), value: flagsOf("-w", "--workspace"), dir: flagsOf("-C", "--prefix"), pkg: flagsOf("-p", "--package") },
+  npx: { exec: [], run: [], plain: flagsOf(...SCOPE_FLAGS), value: flagsOf("-w", "--workspace"), dir: flagsOf("--prefix"), pkg: flagsOf("-p", "--package") },
+  pnpm: { exec: ["exec", "dlx", "x"], run: ["run", "run-script"], plain: flagsOf(...SCOPE_FLAGS, "-w", "--workspace-root"), value: flagsOf("-F", "--filter"), dir: flagsOf("-C", "--dir"), pkg: flagsOf("--package"),
+    never: ["add", "approve-builds", "c", "ci", "config", "create", "deploy", "env", "fetch", "i", "import", "init", "install", "install-test", "it", "link", "ln", "pack", "patch", "patch-commit", "plugin", "publish", "rb", "rebuild", "remove", "rm", "self-update", "set", "setup", "store", "un", "uninstall", "unlink", "up", "update", "upgrade"] },
+  yarn: { exec: ["exec", "dlx", "x"], run: ["run"], plain: flagsOf(...SCOPE_FLAGS), value: flagsOf(), dir: flagsOf("--cwd"), pkg: flagsOf("-p", "--package"),
+    never: ["add", "autoclean", "cache", "config", "create", "global", "import", "init", "install", "link", "npm", "pack", "patch", "patch-commit", "plugin", "policies", "publish", "rebuild", "remove", "set", "unlink", "unplug", "up", "upgrade", "upgrade-interactive", "workspaces"] },
+  bun: { exec: ["x"], run: ["run"], plain: flagsOf(...SCOPE_FLAGS, "--watch", "--hot", "--bun", "--smol", "--no-clear-screen"), value: flagsOf("-F", "--filter", "--port"), dir: flagsOf("--cwd", "--env-file"), pkg: flagsOf(),
+    never: ["a", "add", "audit", "build", "c", "create", "exec", "i", "init", "install", "link", "patch", "patch-commit", "pm", "publish", "remove", "repl", "rm", "unlink", "update", "upgrade"] },
+});
+const notAllowed = (what) => `command not allowed for previews: ${String(what || "(empty)").slice(0, 40)}`;
+const badFlag = (arg) => `runner flag not allowed for previews: ${arg.split("=", 1)[0].slice(0, 40)}`;
+/** "vite" or "vite@5.4.1": no path ("vite@.."), no address, no archive and no other name for the package. Node only without a version: "node@20" is a package that brings its own Node. */
+const isExecTarget = (word) => { const m = /^([a-z-]+)(?:@(?!.*\.(?:tgz|tar|tar\.gz)$)[A-Za-z0-9][\w.~*-]*)?$/i.exec(word); return Boolean(m) && EXEC_TARGETS.has(m[1]) && (m[1] !== "node" || word === "node"); };
+/** "python3.12" is Python too. */
+const isNeverBare = (word) => { const n = previewCommandName(word); return NEVER_BARE.has(n) || /^pythonw?[\d.]+$/.test(n); };
+const isInside = (p) => Boolean(p) && !/^(?:[A-Za-z]:|[\\/~-])/.test(p) && !p.split(/[\\/]/).includes("..");
+
+function runnerShape(name, argv) {
+  const r = RUNNERS[name];
+  let mode = name === "npx" ? "exec" : null; // exec = the next word is a program, run = it is a script name
+  let done = false; // the program or script is known. npm still reads every flag up to "--" itself, the others do not
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--") {
+      if (done) return null;
+      if (mode === "exec") return isExecTarget(argv[i + 1] || "") ? null : notAllowed(argv[i + 1]);
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      const flag = arg.split("=", 1)[0];
+      if (NO_VALUE_FLAGS.has(flag) || r.plain.has(flag)) continue;
+      if (!r.value.has(flag) && !r.dir.has(flag) && !r.pkg.has(flag)) return badFlag(arg);
+      const value = arg.includes("=") ? arg.slice(flag.length + 1) : argv[++i] ?? "";
+      if (r.dir.has(flag) && !isInside(value)) return badFlag(arg);
+      if (r.pkg.has(flag) && !isExecTarget(value)) return notAllowed(value);
+      continue;
+    }
+    if (done) continue;
+    if (mode === "exec") { if (!isExecTarget(arg)) return notAllowed(arg); done = true; }
+    else if (mode === null && r.exec.includes(arg)) mode = "exec";
+    else if (mode === null && r.run.includes(arg)) mode = "run";
+    else if (name === "npm") { if (mode === null && !r.only.includes(arg)) return notAllowed(`npm ${arg}`); done = true; }
+    else if (name === "yarn" && mode === null && arg === "workspace") i++; // yarn workspace <name> <command>
+    else {
+      if (isNeverBare(arg) || (mode === null && r.never.includes(arg))) return notAllowed(`${name} ${arg}`);
+      done = true;
+    }
+    if (done && name !== "npm") return null;
+  }
+  if (mode === "exec" && !done) return notAllowed(""); // npx without a program opens a shell
+  return name === "yarn" && !done && mode === null ? notAllowed("yarn install") : null; // that is what a bare yarn does
+}
+
+/** python -m <module>: only servers. Everything behind the module or the script is its own. */
+function pythonShape(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (!arg.startsWith("-")) return null;
+    if (arg.startsWith("--")) { // v1.1.11: a flag nobody knows may take the next word, and then "-m" behind that word is Python's own
+      if (arg === "--check-hash-based-pycs") i++;
+      else if (!/^--(?:check-hash-based-pycs=.*|help|version)$/.test(arg)) return badFlag(arg);
+      continue;
+    }
+    const at = arg.slice(1).search(/[mWX]/);
+    if (at < 0) continue;
+    const value = arg.slice(at + 2) || argv[++i] || "";
+    if (arg[at + 1] === "m") return PYTHON_MODULES.has(value) ? null : notAllowed(`python -m ${value}`);
+  }
+  return null;
+}
+
+function denoShape(argv) {
+  const at = argv.findIndex((a) => !a.startsWith("-"));
+  if (at < 0) return notAllowed("deno without a script");
+  if (argv[at] === "task") return null;
+  const sub = ["run", "serve"].includes(argv[at]);
+  if (!sub && !/^[^:]+\.[cm]?[jt]sx?$/i.test(argv[at])) return notAllowed(`deno ${argv[at]}`);
+  const remote = (v) => /^(?:https?|jsr|npm|file|blob):/i.test(v);
+  for (const [i, arg] of argv.entries()) {
+    if (arg.startsWith("-")) { if (arg.includes("=") && remote(arg.slice(arg.indexOf("=") + 1))) return notAllowed(arg); continue; }
+    if (i === at) { if (sub) continue; return null; }
+    if (remote(arg) && !(arg.startsWith("npm:") && arg !== "npm:node" && isExecTarget(arg.slice(4)))) return notAllowed(arg);
+    const before = argv[i - 1];
+    if (!before.startsWith("-") || before.includes("=") || INLINE_EVAL.deno.bare.test(before)) return null; // the script; behind another flag it may be that flag's value
+  }
+  return null;
+}
+
+/** null when the command has one of the known shapes. Servers that are started directly (vite, uvicorn, ...) and Node need no more than the checks above. */
+function shapeError(name, argv) {
+  if (Object.hasOwn(RUNNERS, name)) return runnerShape(name, argv);
+  if (name === "python" || name === "python3") return pythonShape(argv);
+  if (name === "deno") return denoShape(argv);
+  if (name === "ruby") return argv[0]?.startsWith("-") ? badFlag(argv[0]) : null;
+  if (name === "php") {
+    for (let i = 0; i < argv.length && argv[i].startsWith("-"); i++) {
+      if (/^(?:-[St]|--server|--docroot)$/.test(argv[i])) i++;
+      else if (!/^(?:-[St].|--server=|--docroot=)/.test(argv[i])) return badFlag(argv[i]);
+    }
+    return null;
+  }
+  if (name !== "cargo" && name !== "go") return null;
+  const own = argv.includes("--") ? argv.slice(0, argv.indexOf("--")) : argv;
+  const config = name === "cargo" && own.find((a) => /^(?:--config(?:=|$)|-Z)/.test(a));
+  if (config) return badFlag(config);
+  const at = own.findIndex((a) => !a.startsWith("-"));
+  if (at >= 0 && own[at] !== "run" && !(name === "cargo" && own[at] === "r")) return notAllowed(`${name} ${own[at]}`);
+  if (name === "cargo") return null;
+  for (const [i, arg] of own.entries()) {
+    if (/^--?(?:exec|toolexec)(?:=|$)/.test(arg) || /-extld\b/.test(arg)) return badFlag(arg);
+    if (i <= at || arg.startsWith("-")) continue;
+    if (arg.includes("@")) return notAllowed(`go run ${arg}`); // a package from the internet
+    if (/^\.|\.go$/.test(arg) || !own[i - 1].startsWith("-")) return null; // the package; what follows belongs to the program
+  }
+  return null;
+}
+
+/** v1.1.11: variables that put code or another program in front of the preview, whoever set them. Compared without case, as Windows does. */
+const CODE_ENV = new Set(["NODE_OPTIONS", "NODE_REPL_EXTERNAL_MODULE", "PYTHONSTARTUP", "RUBYOPT", "PERL5OPT", "BUN_OPTIONS"]);
+const CODE_CONFIG_RE = /^P?NPM_CONFIG_(?:NODE_OPTIONS|SCRIPT_SHELL|SHELL|SHELL_EMULATOR|CALL|C|USERCONFIG|GLOBALCONFIG|NODE_GYP|GIT|ONLOAD_SCRIPT|INIT_MODULE|EDITOR|BROWSER|VIEWER|PACKAGE|PREFIX|LOCAL_PREFIX|NODE_LOADER|PNPMFILE|GLOBAL_PNPMFILE)$/;
+/** -> { env, dropped }: a copy without them, and the names that were left out. */
+export function safePreviewEnv(env = {}) {
+  const out = {}; const dropped = [];
+  for (const [key, value] of Object.entries(env || {})) {
+    const name = key.toUpperCase().replace(/-/g, "_");
+    if (CODE_ENV.has(name) || CODE_CONFIG_RE.test(name)) dropped.push(key); else out[key] = value;
+  }
+  return { env: out, dropped };
+}
+
 /**
  * Validate a preview launch. Returns null when allowed, otherwise a human-readable reason. Rules: the executable
  * basename must be in ALLOWED_PREVIEW_COMMANDS; no shell metacharacters in cmd or any arg; no inline code-execution
- * flags for node/bun/deno/python/ruby/php — including when a wrapper (npx node -e ..., npm exec -- python -c ...) runs them.
+ * flags for node/bun/deno/python/ruby/php — including when a wrapper (npx node -e ..., npm exec -- python -c ...) runs them;
+ * and (v1.1.11) one of the known command shapes, see shapeError().
  */
 export function validatePreviewCommand(cmd, args = []) {
   if (typeof cmd !== "string" || !cmd.trim()) return "cmd is required";
@@ -103,13 +250,18 @@ export function validatePreviewCommand(cmd, args = []) {
   let script = false; // the script's own name was seen
   for (const [i, arg] of argv.entries()) {
     if (SHELL_META_RE.test(arg)) return "args contain shell metacharacters";
-    const nested = Object.hasOwn(INLINE_EVAL, previewCommandName(arg)) ? INLINE_EVAL[previewCommandName(arg)] : null;
+    if (spec && script) continue; // v1.1.11: "node ./a.js -e x": -e belongs to a.js
+    const nestedName = previewCommandName(arg.replace(/^npm:/i, "").replace(/@[\w.~*-]+$/, "")); // "node@20" and "npm:node" are Node too
+    const nested = Object.hasOwn(INLINE_EVAL, nestedName) ? INLINE_EVAL[nestedName] : null;
     if (nested && !arg.startsWith("-")) { spec = nested; script = false; continue; }
-    const hit = spec && (inlineEvalHit(spec, arg) || (script ? null : loadHit(spec, arg, argv[i + 1])));
+    const hit = spec && (inlineEvalHit(spec, arg) || loadHit(spec, arg, argv[i + 1]));
     if (hit) return `inline code execution flag not allowed for previews: ${hit}`;
-    if (!arg.startsWith("-") && !["run", "x"].includes(arg) && !(argv[i - 1] || "").startsWith("-")) script = true; // behind a flag it may be that flag's value
+    if (!spec) continue;
+    const before = argv[i - 1] || "";
+    if (spec === PYTHON_EVAL && (/^-[bBdEiIOPqsSuvx]*m./.test(arg) || /^-[bBdEiIOPqsSuvx]*m$/.test(before))) script = true; // python -m <module> <its own arguments>; not "-Wmodule", where the m belongs to the value of -W
+    else if (!arg.startsWith("-") && !spec.sub?.includes(arg) && (!before.startsWith("-") || before === "--" || before.includes("=") || spec.bare?.test(before))) script = true; // behind any other flag it may be that flag's value
   }
-  return null;
+  return shapeError(name, argv);
 }
 
 /** v2.4: package.json scripts a one-click Preview may run, in preference order (as `npm run <name>`). */
@@ -357,13 +509,28 @@ export function createPreviewManager({ spawnImpl = spawnHidden, killImpl = killP
     try { rec.port = await allocatePort(); } catch (e) { return fail(`port allocation failed: ${e?.message || e}`); }
     if (rec.stopping) return { ...snapshot(rec), status: "failed", reason: "stopped" }; // v1.1.10: Stop came while the port was looked for, and its slot is free already
     rec.url = `http://127.0.0.1:${rec.port}/`;
-    const childEnv = { ...process.env, ...env, [portEnvVar]: String(rec.port), HOST: "127.0.0.1" };
+    const { env: cleanEnv, dropped } = safePreviewEnv({ ...process.env, ...env });
+    if (dropped.length) pushLog(rec, `[preview] ignored env: ${[...new Set(dropped)].join(", ")}`); // names only, never a value
+    const childEnv = { ...cleanEnv, [portEnvVar]: String(rec.port), HOST: "127.0.0.1" };
     const spawnOpts = { cwd: worktreePath, env: childEnv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true };
     if (process.platform !== "win32") spawnOpts.detached = true; // own process group so the tree can be killed
 
+    // v1.1.11: Windows starts no bare "npm" without a shell: find the real file (npm.cmd) on PATH first. Only its name is checked
+    // again, because its folder may hold any character ("Tom & Jerry"). A test's own spawnImpl still gets what was asked for.
+    let file = cmd;
+    if (spawnImpl === spawnHidden) {
+      try {
+        const { resolveExecutable } = await import("./hill_verify.mjs");
+        file = resolveExecutable(cmd, { cwd: worktreePath, env: childEnv });
+      } catch (e) { return fail(`command not found: ${previewCommandName(cmd)} (${e?.message || e})`); }
+      if (rec.stopping) return { ...snapshot(rec), status: "failed", reason: "stopped" };
+      if (!file) return fail(`command not found: ${previewCommandName(cmd)}`);
+      if (file !== process.execPath && !ALLOWED_PREVIEW_COMMANDS.has(previewCommandName(file))) return fail(notAllowed(previewCommandName(file)));
+    }
+
     const ac = new AbortController();
     let child;
-    try { child = spawnImpl(cmd, args.map(String), spawnOpts); } catch (e) { return fail(`spawn failed: ${e?.message || e}`); }
+    try { child = spawnImpl(file, args.map(String), spawnOpts); } catch (e) { return fail(`spawn failed: ${e?.message || e}`); }
     rec.child = child;
     rec.pid = child?.pid ?? null;
     let exitReason = null;

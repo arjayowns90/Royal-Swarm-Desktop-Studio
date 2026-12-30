@@ -197,6 +197,9 @@ export async function run(ctx) {
   const startRoute = v2.slice(v2.indexOf('p === "/api/v2/previews/start"'), v2.indexOf('p === "/api/v2/previews/stop"'));
   if (!/isUnc\(wt\)/.test(startRoute) || !/const cmdError = wp\.validatePreviewCommand\(cmd, args\);\s*if \(cmdError\) throw/.test(startRoute)) pv.push("server/v2_routes.mjs: /api/v2/previews/start must reject UNC paths and re-validate the final cmd / args");
   if (!/spawnImpl = spawnHidden\b/.test(wp)) pv.push("server/worktree_preview.mjs: previews must start through spawnHidden() by default");
+  // v1.1.11: known command shapes only, a real file for a bare name, and no variable that loads code
+  if (!/return shapeError\(name, argv\);/.test(fnBody(wp, /export function validatePreviewCommand\(/)) || !/const EXEC_TARGETS = new Set\(\["vite", "next", "astro", "http-server", "serve", "live-server", "node"\]\);/.test(wp)) pv.push("server/worktree_preview.mjs: npx, exec, dlx and x may start only the listed dev servers");
+  if (!/safePreviewEnv\(\{ \.\.\.process\.env, \.\.\.env \}\)/.test(wp) || !/if \(spawnImpl === spawnHidden\) \{[\s\S]{0,400}resolveExecutable\(cmd,/.test(wp)) pv.push("server/worktree_preview.mjs: start() must clean the environment and find the real program file first");
   out.push(verdict("workers:preview-allowlisted", pv));
 
   // WRK-17 (v2.4.1): agy reads official stream-json stdin (no ~64 KB text cutoff / 48 KB cap) and threads keep warm
@@ -637,6 +640,11 @@ export async function run(ctx) {
   save(/if \(wtReady && await sameSeatFree\(\) && canAutoRecover\(\)\) \{/.test(code), `${ORCH}: the seat is checked again right before the retry starts`);
   save(/const slashLiftsSave = \(o\) => o\?\.scheduled !== true \|\| o\?\.overrideSave === true;/.test(code) && /manual: true, unattended: [^\n]*, saveOverride: slashLiftsSave\(options\),/.test(code) && /manual: Boolean\(slash\.provider\) && slashLiftsSave\(options\),/.test(code), `${ORCH}: a scheduled task must never lift SAVE through a model shortcut`);
   save(/const text = \(t\.target \? t\.target \+ " " : ""\) \+ t\.prompt;\s*const targetId = t\.workflowId \? null : parseSlash\(text\)\.provider;/.test(stripJsComments(ctx.text(SC) || "")), `${SC}: the SAVE check must parse the exact text of the run, prompt included`);
+  // v1.1.11: a seat that was picked earlier is asked again: every job seat, every climb and marathon run, every council turn
+  save(/!overrideSave && seatOnSave\(this\.store\.state\?\.priorities, provider, chosen\)[\s\S]{0,200}holdReason: "seat_save"/.test(code) && /: onSave\(\) \|\| quotaOut\(\)\);/.test(code), `${ORCH}: runJobSeat() must hold a seat that is on SAVE by now, unless the user picked it by name`);
+  const studioNow = stripJsComments(ctx.text("server/studio.mjs") || "");
+  save((studioNow.match(/await needFreeSeat\(store, orch, seats\.(?:worker|critic)\);/g) || []).length === 3 && (studioNow.match(/launchHold: \(\) => holdReason\([^\n]*\) \|\| saveHold\(store, \[/g) || []).length === 2 && /r\.holdReason === "seat_save"\) throw heldError\("seat_save"/.test(studioNow), "server/studio.mjs: climb worker, critic and marathon cycle must ask for SAVE before each run, and pause with seat_save");
+  save(/const no = pickedSeatBlock\([^\n]*\n\s*if \(no\) return \{ ok: false/.test(between(stripJsComments(ctx.text("server/council_service.mjs") || ""), "async function turn(", "orch().runJobSeat(")), "server/council_service.mjs: turn() must refuse a seat that is on SAVE before it starts it");
   out.push(verdict("workers:save-lock-every-picker", sl));
   return out;
 }

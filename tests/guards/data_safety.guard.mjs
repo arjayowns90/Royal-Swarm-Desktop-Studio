@@ -344,6 +344,8 @@ export async function run(ctx) {
   if (!/!== 1 \|\| [^\n]*\) throw httpErr\(/.test(body(bstore, "function removedBy(", "\n}\n") || "")) brw.push("server/browser_store.mjs: removedBy() must refuse an unclear choice as well");
   const clears = bdata.match(/reqDelete\([`"]\/api\/browser-data\/(?:history|downloads)[^)]*\)/g) || [];
   if (clears.length < 3 || clears.some((c) => !/\?(?:all=1|id=|\$\{which\})/.test(c)) || !/const which = sinceMs \? `sinceMs=\$\{sinceMs\}` : "all=1";/.test(bdata)) brw.push("web/browser_data.js: a clear request must say what it clears (all=1, id or a time)");
+  // v1.1.11: a change the user asked for is on the disk before it counts, and a refused one is never played back
+  if (!/if \(worth\(out\)\) persist\(next\);\s*data = next;/.test(body(bstore, "function commit(make", "\n  }\n") || "") || (bstore.match(/\bcommit\(\(d\) => /g) || []).length !== 9) brw.push("server/browser_store.mjs: all nine explicit changes must go through commit(), which saves a copy first");
   out.push(verdict("data_safety:browser-store-debounced", brw));
 
   // DAT-08: compact /api/state for the open threads + a monotonic sequence guard in refreshState()
@@ -580,6 +582,7 @@ export async function run(ctx) {
     const keyShapes = /const KEY_SHAPES = \[([\s\S]*?)\n\];/.exec(sp)?.[1] || ""; const all = /KEY_SHAPES_ALL = Object\.freeze\(\[([\s\S]*?)\n\]\);/.exec(sp)?.[1] || "";
     for (const [name, text] of [["AWS", "\\b(?:AKIA|ASIA)["], ["Stripe", "\\b[sr]k_live_["], ["OpenAI", "\\bsk-(?="], ["sign-in token (JWT)", "\\beyJ["]]) if (!keyShapes.includes(text)) p.push(`${S}: KEY_SHAPES lost the ${name} shape`);
     for (const [name, text] of [["KEY_SHAPES", "...KEY_SHAPES.map("], ["address with a password", ":\\/\\/["], ["npm line", "_auth(?:Token)?"]]) if (!all.includes(text)) p.push(`${S}: KEY_SHAPES_ALL lost the ${name}`);
+    if (!/SERVICE_TOKENS\.map\(\(re\) => withTokenBoundaries\(re\)\)/.test(sp) || !/KEY_SHAPES\.map\(\(re\) => \[withTokenBoundaries\(re\), /.test(all)) p.push(`${S}: a key right behind a colour code or an escaped line end must be found too (withTokenBoundaries)`);
     if (!/export const SECRET_TEXT = \[\s*PRIVATE_KEY, \.\.\.KEY_SHAPES,/.test(sp)) p.push(`${S}: SECRET_TEXT must use KEY_SHAPES`);
     const keyStarts = /KEY_SHAPE_STARTS = Object\.freeze\(\[([^\]]*)\]\)/.exec(sp)?.[1] || "";
     for (const s of ["akia", "asia", "sk_live_", "rk_live_", "eyj", "_auth"]) if (!keyStarts.includes(`"${s}"`)) p.push(`${S}: KEY_SHAPE_STARTS must hold back ${s}`);
@@ -655,6 +658,8 @@ export async function run(ctx) {
     if (!/backupFile\(dataDir, `\$\{prefix\}\$\{at\}`\), original, \{ flag: "wx", mode: 0o600 \}/.test(s)) p.push(`${S}: the damaged original is copied byte for byte and replaces no older copy`);
     // browser_data.json keeps its own reader (DAT-07), with the same promises
     if (!/replace\(\/\^\\uFEFF\/, ""\)/.test(bstore) || !/\.corrupt-\$\{/.test(bstore) || !/if \(damaged \|\| repaired\)|repaired = true/.test(bstore)) p.push("server/browser_store.mjs: a damaged or repaired browser_data.json is copied before it is written");
+    // v1.1.11: a scheduled run is claimed on the disk before anything is started, so a file that cannot be written never costs a second paid run
+    if (!/const saved = isDue \? claim\(t, at\) : t;[^\n]*\n\s*runningIds\.add\(id\);/.test(ctx.text("server/scheduler.mjs") || "")) p.push("server/scheduler.mjs: run() must save its claim before it starts");
     out.push(verdict("data_safety:safe-json-stores", p));
   }
 
@@ -671,9 +676,12 @@ export async function run(ctx) {
     if (!/const why = blockedBy\(rel\); if \(why\) failed\.push/.test(back)) p.push(`${C}: a folder in a file's place is looked into before it is replaced`);
     const shield = back.indexOf("const files = wanted.filter((f) => !shielded(f.path));");
     if (shield < 0 || !/const shield = new Map\(\[\.\.\.nested/.test(back) || back.indexOf("checkout-index") < shield || gone < shield) p.push(`${C}: a Git project inside the project is taken out of the list before anything is written or deleted`);
-    if (!/"-c", "core\.autocrlf=false", "-c", "core\.eol=lf"/.test(back)) p.push(`${C}: files that had LF line ends get LF back`);
+    if (!/"-c", "core\.autocrlf=false", "-c", "core\.eol=lf"/.test(back) || !/\[\["-c", "core\.autocrlf=true"\], restoreSafe\.filter\(\(rel\) => crlf\.has/.test(back)) p.push(`${C}: files that had LF line ends get LF back, and files that had CRLF get CRLF back`);
+    if (!/!st\.isSymbolicLink\(\) && withinReal\(rootReal, real\)/.test(body(c, "export function parentInsideRepo(", "\n}\n") || "")) p.push(`${C}: a folder link on the way to a file is never followed, wherever it leads`);
+    const added = stripJsComments(ctx.text("server/git_ops.mjs") || "").split('if (code.startsWith("A")) {')[1] || ""; const checked = added.indexOf("noLink(rel, target);");
+    if (checked < 0 || checked > added.indexOf('"reset"')) p.push("server/git_ops.mjs: Discard looks for a folder link before it unstages or deletes a new file");
     const climb = stripJsComments(ctx.text("server/hill_climb.mjs") || "");
-    if (!/checkpointTree as snapshotTree/.test(idx) || !/restoreFiles\(root, cp\.beforeTree, cp\.afterTree, \{[^\n]*lfPaths:[^\n]*beganAt:[^\n]*nested: \[\.\.\.\(cp\.omitted \|\| \[\]\), \.\.\.\(safety\.omitted \|\| \[\]\)\]/.test(idx) || !/restoreFiles\(s\.root, to, s\.tree, \{ beganAt:[^\n]*lfPaths:[^\n]*nested: \[\.\.\.\(was\?\.omitted \|\| \[\]\), \.\.\.s\.omitted\]/.test(climb)) p.push("server/index.mjs, server/hill_climb.mjs: every way back must pass on what the checkpoint remembered (beganAt, lfPaths) and the nested Git projects of every snapshot");
+    if (!/checkpointTree as snapshotTree/.test(idx) || !/restoreFiles\(root, cp\.beforeTree, cp\.afterTree, \{[^\n]*lfPaths:[^\n]*crlfPaths:[^\n]*beganAt:[^\n]*ignoredAtStart:[^\n]*nested: \[\.\.\.\(cp\.omitted \|\| \[\]\), \.\.\.\(safety\.omitted \|\| \[\]\)\]/.test(idx) || !/restoreFiles\(s\.root, to, s\.tree, \{ beganAt:[^\n]*lfPaths:[^\n]*crlfPaths:[^\n]*ignoredAtStart:[^\n]*nested: \[\.\.\.\(was\?\.omitted \|\| \[\]\), \.\.\.s\.omitted\]/.test(climb)) p.push("server/index.mjs, server/hill_climb.mjs: every way back must pass on what the checkpoint remembered (beganAt, lfPaths, crlfPaths, ignoredAtStart) and the nested Git projects of every snapshot");
     if ((idx.match(/\$\{keptSentence\(out\.kept\)\}/g) || []).length !== 2) p.push("server/index.mjs: the chat must name the files Undo kept");
     const shots = stripJsComments(ctx.text("server/proof_capture.mjs") || ""); const shot = body(shots, "async function captureCommand(", "\n}\n") || "";
     if (!/for \(const from of familyOf\(file, \{ strict: true \}\)\) \{[\s\S]*?moveFile\(from, to\);\s*kept\.push\(\{ from, to \}\);/.test(shot) || !/if \(aside && inside\(\)\) for \(const f of familyOf\(file\)\)/.test(shot) || (shots.match(/if \(holdsKept\(slot\.dir\)\) return;/g) || []).length !== 2) p.push("server/proof_capture.mjs: the project's own pictures are noted one by one, put back one by one, and a copy that could not go back is never removed");

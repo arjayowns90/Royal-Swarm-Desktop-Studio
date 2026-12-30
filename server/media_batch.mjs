@@ -2,6 +2,7 @@
 // lease that is held from the first picture to the last. Only engines of this PC: a paid service can never be batched (MED-01).
 // Stop ends the picture that is being made and drops the rest. END NOW does the same through stop().
 import crypto from "node:crypto";
+import { safeSlice } from "./context_meter.mjs"; // v1.1.11 (M2b): a cut never leaves half an emoji
 
 export const BATCH_ENGINES = Object.freeze({ comfy: "ComfyUI", local: "Local picture generator" });
 export const BATCH_LIMITS = Object.freeze({ perShot: 20, total: 40, failuresInARow: 2 });
@@ -50,7 +51,7 @@ export function createMediaBatch({ lease, render, mayStart = () => {}, onChange 
         const r = await render(item, { signal: b.ac.signal, held: got, batch: b }).catch((e) => ({ status: "failed", message: e?.message || "it did not work" }));
         if (r.status === "done") { b.done++; inARow = 0; continue; }
         if (r.status === "stopped" || b.ac.signal.aborted) { b.ac.abort(); break; }
-        b.failed++; b.message = String(r.message || "a picture failed").slice(0, 300);
+        b.failed++; b.message = safeSlice(r.message || "a picture failed", 0, 300);
         if (++inARow >= BATCH_LIMITS.failuresInARow && b.done + b.failed < b.items.length) { b.message = `Ended after ${inARow} failures in a row. ${b.message}`; break; }
       }
     } finally {

@@ -4,7 +4,7 @@
 //  - An answer that is missing, unclear, or "meets" without naming the picture that shows it counts as "cannot_tell".
 //  - One maker alone never condemns a method: confirmMethodLimit() asks another maker, who is not told what the first one said.
 //    Without a second maker the user decides.
-import { jsonEnd } from "./json_scan.mjs";
+import { SCAN_WORK_MAX, jsonEnd } from "./json_scan.mjs";
 import { providerFamily } from "./hill_climb.mjs";
 import { arr } from "./shared_utils.mjs";
 
@@ -34,8 +34,9 @@ export function observablesPrompt({ title, observables, frameNames = [], referen
  * -> { ok, reason, findings: [{ observableId, priority, status, note, evidence }], methodLimit, methodNote }
  */
 export function parseFindings(text, observables, sources) {
-  const s = String(text ?? ""); let v = null;
-  for (let at = s.indexOf("{"); at >= 0 && !v; at = s.indexOf("{", at + 1)) { const end = jsonEnd(s, at); if (end < 0) continue; try { const x = JSON.parse(s.slice(at, end)); if (Array.isArray(x?.findings)) v = x; } catch { /* the next brace */ } }
+  const s = String(text ?? ""); let v = null; let work = 0; const last = s.lastIndexOf("}");
+  // v1.1.11: SCAN_WORK_MAX: an answer that takes too long to look through is "not readable"
+  for (let at = s.indexOf("{"); at >= 0 && at < last && !v && work <= SCAN_WORK_MAX; at = s.indexOf("{", at + 1)) { const end = jsonEnd(s, at); work += (end < 0 ? s.length : end) - at; if (end < 0) continue; try { const x = JSON.parse(s.slice(at, end)); if (Array.isArray(x?.findings)) v = x; } catch { /* the next brace */ } }
   if (!v) return { ok: false, reason: "The reviewer gave no readable answer.", findings: [], methodLimit: false, methodNote: "" };
   const known = new Map(arr(sources).map((n) => [n.toLowerCase(), n]));
   const findings = arr(observables).map((o) => {

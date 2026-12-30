@@ -8,6 +8,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import { Transform } from "node:stream";
+import { safeSlice } from "./context_meter.mjs"; // v1.1.11 (M2b): a cut never leaves half an emoji
 import { inTransaction } from "./db_store.mjs";
 import { backupFile } from "./data_layout.mjs"; // v2.12.1 (DAT-12)
 import { insideWithoutLinks, isUncPath } from "./local_open.mjs";
@@ -32,10 +33,21 @@ export const STAT_CACHE_MS = 3000;
 const err = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
 const newId = (prefix) => `${prefix}_${Date.now().toString(36)}${crypto.randomBytes(6).toString("hex")}`;
 const mustId = (v, what) => { if (typeof v !== "string" || !MEDIA_ID_RE.test(v)) throw err(400, `${what} is not valid`); return v; };
-const clean = (v, max) => String(v ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max);
+const clean = (v, max) => safeSlice(String(v ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim(), 0, max);
 
 // ==== File types — decided by the bytes, never by the name alone ====
 const ascii = (b, at, s) => b.length >= at + s.length && b.toString("latin1", at, at + s.length) === s;
+/** v1.1.11 (M1c): where the first box of an MP4 or MOV starts that is no padding. Only whole padding boxes inside the bytes at hand are passed. */
+function firstBox(b) {
+  let at = 0;
+  while (/^(?:free|skip|wide)$/.test(b.toString("latin1", at + 4, at + 8))) {
+    const small = b.readUInt32BE(at); if (small === 1 && b.length < at + 16) break;
+    const size = small === 1 ? Number(b.readBigUInt64BE(at + 8)) : small;
+    if (size < (small === 1 ? 16 : 8) || at + size > b.length) break; // 0 = up to the end of the file: nothing can follow
+    at += size;
+  }
+  return at;
+}
 /** { kind, mime, ext } of a file's first bytes, or null. */
 export function sniffMedia(head) {
   const b = Buffer.isBuffer(head) ? head : Buffer.alloc(0);
@@ -43,8 +55,9 @@ export function sniffMedia(head) {
   if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return { kind: "image", mime: "image/jpeg", ext: "jpg" };
   if (ascii(b, 0, "RIFF") && ascii(b, 8, "WEBP")) return { kind: "image", mime: "image/webp", ext: "webp" };
   if (ascii(b, 0, "RIFF") && ascii(b, 8, "WAVE")) return { kind: "audio", mime: "audio/wav", ext: "wav" };
-  if (ascii(b, 4, "ftyp")) {
-    const brand = b.toString("latin1", 8, 12);
+  const box = firstBox(b);
+  if (ascii(b, box + 4, "ftyp")) {
+    const brand = b.toString("latin1", box + 8, box + 12);
     if (/^M4[AB] /.test(brand)) return { kind: "audio", mime: "audio/mp4", ext: "m4a" };
     if (/^(?:avif|avis|heic|heix|mif1)$/.test(brand)) return null;
     return brand === "qt  " ? { kind: "video", mime: "video/quicktime", ext: "mov" } : { kind: "video", mime: "video/mp4", ext: "mp4" };
@@ -249,7 +262,7 @@ export function createMediaStore({ store, dataDir, now = Date.now, statfs = (d) 
       const out = { entries: [], shots: [], board: null, renamed: [] }; const low = (l) => new Set(l.map((x) => String(x || "").toLowerCase()).filter(Boolean));
       const taken = { character: low(rows().list("media_bible", pid).filter((b) => b.kind === "character").map((b) => b.name)), scene: low(rows().list("media_shots", pid).map((s) => s.title)) }; let board = boardId;
       for (const { kind, entry, source } of items) {
-        const wanted = kind === "character" ? entry.name : entry.title || entry.action.slice(0, 60); const title = name(kind, wanted, taken[kind]); if (title !== wanted) out.renamed.push({ from: wanted, to: title });
+        const wanted = kind === "character" ? entry.name : entry.title || safeSlice(entry.action, 0, 60); const title = name(kind, wanted, taken[kind]); if (title !== wanted) out.renamed.push({ from: wanted, to: title });
         if (kind === "character") { out.entries.push(insert("media_bible", pid, "mbb", { ...normalizeBibleEntry("character", { ...entry, name: title, refIds: [], locked: false }), importedFrom: source }, { kind })); continue; }
         if (!board) { out.board = boards.create({ projectId: pid, title: "Imported scenes" }); board = out.board.id; }
         out.shots.push(shots.create({ projectId: pid, boardId: board, shot: { ...entry, title, notes: `Imported from ${clean(source.label, 400)}` } }));

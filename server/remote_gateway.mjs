@@ -1,5 +1,5 @@
 // Remote Companion Gateway core (v2.0 Phase 6, Pillar #17).
-// Security rules: docs/V2_REMOTE_SECURITY_SPEC.md. Node built-ins and the shared secret cleaner only.
+// Security rules: docs/V2_REMOTE_SECURITY_SPEC.md. Node built-ins, the shared secret cleaner and the shared file writer only.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
@@ -9,6 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { scrubWorkerText } from "./keystore.mjs";
 import { createSafeJson, wrongShape } from "./safe_json_store.mjs";
+import { writeFileAtomic } from "./state_store.mjs";
 
 // ---------------------------------------------------------------------------
 // Route allowlist (deny by default)
@@ -125,12 +126,8 @@ function safeEqualStrings(a, b) {
   return crypto.timingSafeEqual(ba, bb);
 }
 
-function writeJsonAtomic(file, data) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: "utf8", mode: 0o600 });
-  fs.renameSync(tmp, file);
-}
+/** Only this user may read the file. Few retries: a phone waits for the answer. */
+const writeJsonAtomic = (file, data) => writeFileAtomic(file, JSON.stringify(data, null, 2), { mode: 0o600, retries: 2 });
 
 // ---------------------------------------------------------------------------
 // Pairing PIN manager
@@ -226,6 +223,7 @@ export function createDeviceTokenStore({ dataDir, now = Date.now } = {}) {
   // writes when lastSeenAt moved >= DEVICE_LAST_SEEN_SAVE_MS, and flush() (pair / revoke / listener stop) writes the rest.
   const savedSeen = new Map();
   let seenDirty = false;
+  let seenRetryAt = 0; // v1.1.11: after a failed save the next try waits, so a locked file costs one write per DEVICE_LAST_SEEN_SAVE_MS and not one per request
   // v1.1.10 (DAT-21): missing, busy or damaged -> fail closed (no device is let in). Busy or damaged is never saved over as "no devices".
   const disk = createSafeJson({
     file, dataDir, what: "Your paired phones", now,
@@ -286,10 +284,13 @@ export function createDeviceTokenStore({ dataDir, now = Date.now } = {}) {
       if (!match || match.revokedAt || (match.expiresAt && match.expiresAt <= t)) return null;
       let savable = true;
       try { disk.ready(); } catch { savable = false; } // a phone that is allowed in stays allowed in; only the time is written later
+      if (t < seenRetryAt && seenRetryAt - t <= DEVICE_LAST_SEEN_SAVE_MS) savable = false;
       match.lastSeenAt = t;
       const onDisk = savedSeen.get(match.deviceId);
+      try {
       if (savable && (!Number.isFinite(onDisk) || t - onDisk >= DEVICE_LAST_SEEN_SAVE_MS)) save();
       else seenDirty = true;
+      } catch { seenDirty = true; seenRetryAt = t + DEVICE_LAST_SEEN_SAVE_MS; }
       return publicRecord(match);
     },
     revoke(deviceId) {

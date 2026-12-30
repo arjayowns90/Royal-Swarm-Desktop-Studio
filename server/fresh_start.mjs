@@ -221,7 +221,7 @@ export function createFreshStart({ store, orchestrator, busyReason, endNow = () 
       if (r.workerId) store.recordDetachedUsage({ projectId: project?.id || null, threadId, workerId: r.workerId, provider: seat.provider.id, model: seat.model || seat.provider.model, taskType: "summarize", durationMs: r.durationMs, usage: r.usage });
       if (timedOut) throw httpError(504, "Writing the note took too long. Nothing was changed.");
       if (ctl.signal.aborted) throw httpError(409, "Cancelled. Nothing was changed.");
-      if (r.held) throw httpError(409, `${noNewRun() || "Nothing new starts right now."} Nothing was changed.`); // the mode changed while it waited
+      if (r.held) throw httpError(409, `${noNewRun() || (r.holdReason === "seat_save" ? `${r.error}.` : "Nothing new starts right now.")} Nothing was changed.`); // the mode changed while it waited
       if (!r.ok) throw httpError(502, `The note could not be written: ${oneLine(r.error || "no answer", 200)}. Nothing was changed.`);
       const answer = parseFreshReply(r.text);
       const quotes = answer.ok ? verifiedQuotes(answer.quotes, messages) : [];

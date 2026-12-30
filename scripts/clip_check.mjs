@@ -10,6 +10,9 @@ import { pathToFileURL } from "node:url";
 import { CLIP_VIEWS, clipReport, clipText, cssSize, measureExpression } from "../server/clip_check.mjs";
 import { findBrowser, rmDirRetry, stopBrowser } from "./boot_probe.mjs";
 
+// Never a word through the speakers from a scripted run (server/voice.mjs silentTts()).
+process.env.ROYALSWARM_SILENT_TTS ??= "1";
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const within = (p, ms, what) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(`${what} took longer than ${ms / 1000} s`)), ms); })]).finally(() => clearTimeout(t)); };
 

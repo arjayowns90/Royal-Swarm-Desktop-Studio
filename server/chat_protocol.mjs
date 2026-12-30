@@ -52,7 +52,7 @@ function cleanUserText(text) {
     .replace(/[‘’]/g, "'")
     .replace(/```[\s\S]*?(?:```|$)/g, " ")
     .replace(/`[^`\n]*`/g, " ")
-    .replace(/^[^\S\n]*>.*$/gm, " ")
+    .replace(/^[^\S\r\n\u2028\u2029]*>.*$/gm, " ") // v1.1.11: spaces of this line only: many empty lines took minutes
     .replace(/\bhttps?:\/\/\S+/gi, " ")
     .slice(0, 4000);
 }

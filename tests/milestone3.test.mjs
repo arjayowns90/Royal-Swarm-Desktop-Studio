@@ -612,7 +612,7 @@ describe("voice agent", () => {
     try {
       const s0 = await get("/api/voice/status");
       // v1.2.34 / v1.3.0 / v2.2.0 / v2.2.1 engine + mic + read-aloud + audio-focus fields are checked in their dedicated suites
-      const { ttsEngine, readAloudEngine, sttEngine, edgeVoice, inputDeviceId, autoReadAloud, singleAudioAutoPause, ttsEngines, readAloudEngines, sttEngines, edgeVoices, streamingStt, modelsReady, ...legacy } = s0;
+      const { ttsEngine, readAloudEngine, sttEngine, edgeVoice, inputDeviceId, autoReadAloud, singleAudioAutoPause, ttsEngines, readAloudEngines, sttEngines, edgeVoices, streamingStt, modelsReady, silentTts, ...legacy } = s0; assert.equal(silentTts, true, "v1.1.11: a test run never talks through the speakers");
       assert.equal(ttsEngine, "gpt"); assert.equal(sttEngine, "windows"); assert.equal(inputDeviceId, ""); assert.ok(edgeVoice && ttsEngines && sttEngines && edgeVoices && streamingStt && modelsReady);
       assert.deepEqual({ ...legacy, keyProtector: undefined }, { mode: "realtime", realtimeModel: "gpt-realtime-mini", autoMuteSec: 20, pushToTalkKey: "Space", pushToTalk: true, hasOpenAiKey: false, hasAnthropicKey: false, toolNames: ["send_to_queen", "get_hive_status", "set_protocol", "switch_project"], realtimeModels: ["gpt-realtime-mini", "gpt-realtime"], keyProtector: undefined });
       const s1 = await (await post("/api/voice/settings", { mode: "local", realtimeModel: "gpt-realtime", autoMuteSec: 45, pushToTalkKey: "F8" })).json();

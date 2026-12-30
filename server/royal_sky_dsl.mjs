@@ -71,6 +71,8 @@ function num(verb, token) {
 const badgeOf = (s) => { const m = /^#(\d{1,3})$/.exec(stripMarkup(s)); return m && Number(m[1]) > 0 ? Number(m[1]) : null; };
 /** Control characters that are no key: the shell refuses a text with one of them (typed_text() in royal_sky.rs). Tab and line ends become steps of their own. */
 export const UNTYPABLE_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
+/** v1.1.11: also half of an emoji (a lone surrogate). It would arrive as another character than the one that was approved. */
+const untypable = (text) => UNTYPABLE_RE.test(text) || !String(text).isWellFormed();
 const ESCAPES = Object.freeze({ n: "\n", t: "\t", '"': '"', "'": "'", "\\": "\\" });
 function unquote(s) {
   const t = String(s ?? "").trim();
@@ -82,7 +84,7 @@ function textArg(verb, rest, what) {
   const text = unquote(rest);
   if (!text) throw bad(verb, `${what} is missing`);
   if (text.length > MAX_TYPE_CHARS) throw bad(verb, `the text is longer than ${MAX_TYPE_CHARS} characters`);
-  if (UNTYPABLE_RE.test(text)) throw bad(verb, "the text contains a character that cannot be typed");
+  if (untypable(text)) throw bad(verb, "the text contains a character that cannot be typed");
   return text;
 }
 const clampNotch = (v) => Math.max(-MAX_NOTCHES * NOTCH, Math.min(MAX_NOTCHES * NOTCH, Math.round(v)));
@@ -203,7 +205,7 @@ export function parseText(text, opts) { const p = new LineParser(opts); return [
  * asked for alone. The shell refuses a text that still holds one. */
 export const MAX_SPLIT_STEPS = 40;
 export function splitTyped(a) {
-  if (a?.type === "type" && UNTYPABLE_RE.test(a.text)) throw bad("type", "the text contains a character that cannot be typed");
+  if (a?.type === "type" && untypable(a.text)) throw bad("type", "the text contains a character that cannot be typed");
   if (a?.type === "type" && a.n) {
     const parts = splitTyped({ type: "type", text: a.text });
     if (parts.length >= MAX_SPLIT_STEPS) throw bad("type", "too many steps with the click");

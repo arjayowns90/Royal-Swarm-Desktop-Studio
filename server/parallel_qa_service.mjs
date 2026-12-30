@@ -112,7 +112,7 @@ export function createParallelQaService({ studio, engine, turn, queenSeat, queen
     const queenTurn = ({ prompt, cwd, task }) => {
       const q = queenSeat(); const provider = providersNow()[q.providerId];
       if (!provider) return Promise.resolve({ ok: false, error: "Queen Bee's own model is not available" });
-      return count(turn({ provider, model: q.model || null, effort: queenEffort(), strictEffort: false, prompt, cwd, limits, signal, runId: run.id, projectId: project.id, threadId: null, task, name: "Live test: Queen Bee" }));
+      return count(turn({ provider, model: q.model || null, effort: queenEffort(), strictEffort: false, prompt, cwd, limits, signal, runId: run.id, projectId: project.id, threadId: null, task, name: "Live test: Queen Bee", seatRole: "head" }));
     };
     const lane = liveLane({ root, seats: live.seats, topic: o.topic, heavySlot, browserShot, seatTurn, queenTurn, signal, keep: (round, sheet, shots) => pictures.keep(run.id, round, sheet, shots), onUpdate: (l) => { if (over()) return; const at = run.result.qa.live.findIndex((x) => x.round === l.round); if (at >= 0) run.result.qa.live[at] = l; else run.result.qa.live.push(l); save(); } });
     const copies = new Map(); // hash -> { dir, hash }: both halves read the same files

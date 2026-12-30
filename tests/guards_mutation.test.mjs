@@ -711,6 +711,10 @@ describe("permanent guard suite", () => {
     ["data_safety:browser-store-debounced", (f) => edit(f, "server/browser_store.mjs", "  if (Object.keys(picked).length !== 1) throw httpErr(\"name exactly one of id, sinceMs or all\");\n", "")],
     ["data_safety:browser-store-debounced", (f) => edit(f, "web/browser_data.js", "/api/browser-data/downloads?all=1", "/api/browser-data/downloads")],
     ["data_safety:browser-store-debounced", (f) => edit(f, "web/browser_data.js", ": \"all=1\";", ": \"sinceMs=0\";")],
+    // v1.1.11
+    ["data_safety:browser-store-debounced", (f) => edit(f, "server/browser_store.mjs", "if (worth(out)) persist(next);\n    data = next;", "data = next;\n    if (worth(out)) persist(next);")],
+    ["data_safety:safe-json-stores", (f) => edit(f, "server/scheduler.mjs", "const saved = isDue ? claim(t, at) : t;", "const saved = t;")],
+    ["data_safety:worker-secrets-masked", (f) => edit(f, "server/secret_patterns.mjs", "SERVICE_TOKENS.map((re) => withTokenBoundaries(re))", "SERVICE_TOKENS.map((re) => new RegExp(re.source, \"g\"))")],
     // DAT-20 (v1.1.10): one server per data folder
     ["data_safety:one-server-per-folder", (f) => edit(f, "server/index.mjs", "  const dataLock = await acquireDataLock(dataDir, { waitMs: lockWaitMs });\n", "  const dataLock = { release() {} };\n")],
     ["data_safety:one-server-per-folder", (f) => edit(f, "server/index.mjs", "try { await closeAll(); } finally { dataLock.release(); }", "dataLock.release(); await closeAll();")],
@@ -720,6 +724,15 @@ describe("permanent guard suite", () => {
     ["data_safety:one-server-per-folder", (f) => edit(f, "src-tauri/src/lib.rs", "\n        && body.contains(&format!(\"\\\"launch\\\":\\\"{launch_id}\\\"\"))", "")],
     ["data_safety:one-server-per-folder", (f) => edit(f, "src-tauri/src/lib.rs", "Host: 127.0.0.1:{port}\\r\\nConnection: close\\r\\n\\r\\n\")\n}", "Host: 127.0.0.1:{port}\\r\\nx-royalswarm-token: {token}\\r\\nConnection: close\\r\\n\\r\\n\")\n}")],
     ["data_safety:one-server-per-folder", (f) => edit(f, "src-tauri/src/lib.rs", "    let launch_id = random_token();\n    if let Ok(mut g) = shell.endpoint.lock() {\n        *g = None;", "    let launch_id = random_token();\n    if let Ok(mut g) = shell.endpoint.lock() {\n        *g = Some((port, token.clone()));")],
+    // v1.1.11: SAVE for a seat that was picked earlier, preview shapes, silent speech
+    ["workers:save-lock-every-picker", (f) => edit(f, "server/orchestrator.mjs", ": onSave() || quotaOut());", ": quotaOut());")],
+    ["workers:save-lock-every-picker", (f) => edit(f, "server/studio.mjs", "      await needFreeSeat(store, orch, seats.critic);\n", "")],
+    ["workers:save-lock-every-picker", (f) => edit(f, "server/studio.mjs", " || saveHold(store, [seats.worker]),", ",")],
+    ["workers:save-lock-every-picker", (f) => edit(f, "server/council_service.mjs", "    if (no) return { ok: false", "    if (no && !signal) return { ok: false")],
+    ["workers:preview-allowlisted", (f) => edit(f, "server/worktree_preview.mjs", "\"live-server\", \"node\"]", "\"live-server\", \"node\", \"tsx\"]")],
+    ["workers:preview-allowlisted", (f) => edit(f, "server/worktree_preview.mjs", "safePreviewEnv({ ...process.env, ...env })", "({ env: { ...process.env, ...env }, dropped: [] })")],
+    ["audio:windows-speech-robust", (f) => edit(f, "web/voice.js", "    if (isSilentTts()) { markPlaying(); return Promise.resolve(); }\n", "")],
+    ["audio:windows-speech-robust", (f) => edit(f, "web/voice.js", "    if (isSilentTts()) { markPlaying(); return; }\n", "")],
     // WRK-42 (v1.1.10): SAVE counts for the model that really runs
     ["workers:save-lock-every-picker", (f) => edit(f, "server/router.mjs", "fable.prio === \"save\" ? \"on SAVE\" : isExhausted(fable", "isExhausted(fable")],
     ["workers:save-lock-every-picker", (f) => edit(f, "server/router.mjs", "if (!fableModelBlock(state, { id: \"claude\" }, model, \"head\", { exclude })) {", "if (true) {")],
@@ -748,7 +761,12 @@ describe("permanent guard suite", () => {
     ["data_safety:undo-keeps-user-files", (f) => edit(f, "server/checkpoints.mjs", "sameFile(lstatOf(abs), lstatOf(path.resolve(rootAbs, twin)))", "false")],
     ["data_safety:undo-keeps-user-files", (f) => edit(f, "server/checkpoints.mjs", "const why = blockedBy(rel); if (why) failed.push", "const why = null; if (why) failed.push")],
     ["data_safety:undo-keeps-user-files", (f) => edit(f, "server/checkpoints.mjs", "\"-c\", \"core.autocrlf=false\", \"-c\", \"core.eol=lf\"", "")],
-    ["data_safety:undo-keeps-user-files", (f) => edit(f, "server/hill_climb.mjs", ", { beganAt: was?.beganAt ?? null, lfPaths: was?.lf || null, nested: [...(was?.omitted || []), ...s.omitted] }", "")],
+    ["data_safety:undo-keeps-user-files", (f) => edit(f, "server/hill_climb.mjs", ", { beganAt: was?.beganAt ?? null, lfPaths: was?.eol.lf || null, crlfPaths: was?.eol.crlf || null, mixedPaths: was?.eol.mixed || null, ignoredAtStart: was?.ignored.paths || null, ignoredOver: was?.ignored.over === true, dropNewLinks: isolated, nested: [...(was?.omitted || []), ...s.omitted] }", "")],
+    // v1.1.11: folder links inside the project, CRLF files and self-ignored folders
+    ["data_safety:undo-keeps-user-files", (f) => edit(f, "server/checkpoints.mjs", "!st.isSymbolicLink() && withinReal(rootReal, real)", "withinReal(rootReal, real)")],
+    ["data_safety:undo-keeps-user-files", (f) => edit(f, "server/git_ops.mjs", "      noLink(rel, target);\n      await gitOnPaths(root, [\"reset\"", "      await gitOnPaths(root, [\"reset\"")],
+    ["data_safety:undo-keeps-user-files", (f) => edit(f, "server/checkpoints.mjs", "[\"-c\", \"core.autocrlf=true\"]", "[]")],
+    ["data_safety:undo-keeps-user-files", (f) => edit(f, "server/index.mjs", "ignoredAtStart: listOf(\"ignoredAtStart\"), ", "")],
     ["data_safety:undo-keeps-user-files", (f) => edit(f, "server/hill_climb.mjs", ", nested: [...(was?.omitted || []), ...s.omitted]", "")],
     ["data_safety:undo-keeps-user-files", (f) => edit(f, "server/index.mjs", ", ...(safety.omitted || [])] });", "] });")],
     ["data_safety:undo-keeps-user-files", (f) => edit(f, "server/checkpoints.mjs", "const files = wanted.filter((f) => !shielded(f.path));", "const files = wanted;")],
@@ -868,7 +886,7 @@ describe("permanent guard suite", () => {
     ["remote_companion:approvals-bound-to-cards", (f) => edit(f, "server/remote_gateway.mjs", "export const REMOTE_ROUTE_ALLOWLIST = Object.freeze([", "export const REMOTE_ROUTE_ALLOWLIST = Object.freeze([\n  Object.freeze({ method: \"POST\", pattern: \"/remote/exec\" }),")],
     ["remote_companion:web-push-opt-in", (f) => edit(f, "server/v2_routes.mjs", "const cfg = { enabled: false, vapidPublicKey: null,", "const cfg = { enabled: true, vapidPublicKey: null,")],
     ["remote_companion:web-push-opt-in", (f) => edit(f, "server/v2_routes.mjs", "      enabled: cfg.enabled, hasKeys, vapidPublicKey:", "      enabled: cfg.enabled, hasKeys, vapidPrivateKeyPem: cfg.vapidPrivateKeyPem, vapidPublicKey:")],
-    ["remote_companion:web-push-opt-in", (f) => edit(f, "server/v2_routes.mjs", "{ encoding: \"utf8\", mode: 0o600 }", "{ encoding: \"utf8\" }")],
+    ["remote_companion:web-push-opt-in", (f) => edit(f, "server/v2_routes.mjs", "{ mode: 0o600, retries: 2 }", "{ retries: 2 }")],
     ["remote_companion:web-push-opt-in", (f) => edit(f, "web/v2_options_panel.js", "<input type=\"checkbox\" data-v2o-push-toggle>", "<input type=\"checkbox\" data-v2o-push-toggle checked>")],
     ["remote_companion:web-push-opt-in", (f) => append(f, "web/remote_companion.js", "navigator.serviceWorker.register(\"sw.js\");")],
     // RMT-03 (v2.4 Wave C2): opt-in peer sync — off by default, 3 allowlisted routes, constant-time invite, hashed tokens
@@ -1197,7 +1215,7 @@ describe("permanent guard suite", () => {
     ["data_safety:vault-never-reset", (f) => edit(f, "server/password_vault.mjs", "getKey({ createIfMissing: false })", "getKey({ createIfMissing:true })")],
     ["data_safety:vault-never-reset", (f) => edit(f, "server/password_vault.mjs", "getKey({ createIfMissing: false })", "getKey()")],
     ["data_safety:worker-secrets-masked", (f) => edit(f, "server/secret_patterns.mjs", "\"glwt-\", ", "")],
-    ...[["/\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b/, ", ""], ["/\\b[sr]k_live_[A-Za-z0-9]{16,}/, ", ""], ["  ...KEY_SHAPES.map((re) => [new RegExp(re.source, \"g\"), \"[redacted]\"]),\n", ""], ["(_auth(?:Token)?(?:=", "(_other(?:="], ["PRIVATE_KEY, ...KEY_SHAPES, ", "PRIVATE_KEY, "], ["\"asia\", ", ""], ["\"eyj\", ", ""]].map(([from, to]) => ["data_safety:worker-secrets-masked", (f) => edit(f, "server/secret_patterns.mjs", from, to)]),
+    ...[["/\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b/, ", ""], ["/\\b[sr]k_live_[A-Za-z0-9]{16,}/, ", ""], ["  ...KEY_SHAPES.map((re) => [withTokenBoundaries(re), \"[redacted]\"]),\n", ""], ["(_auth(?:Token)?(?:=", "(_other(?:="], ["PRIVATE_KEY, ...KEY_SHAPES, ", "PRIVATE_KEY, "], ["\"asia\", ", ""], ["\"eyj\", ", ""]].map(([from, to]) => ["data_safety:worker-secrets-masked", (f) => edit(f, "server/secret_patterns.mjs", from, to)]),
     ...[["s = maskKeyBlocks(s);", ""], ["for (const [re, as] of KEY_SHAPES_ALL) s = s.replace(re, as);", ""], ["...KEY_SHAPE_STARTS, ", ""], ["pending += keys.push(String(chunk));", "pending += String(chunk);"], ["      pending += keys.end();\n      if (!pending)", "      if (!pending)"], ["if (!keys.open) pending += keys.end();", "pending += keys.end();"]].map(([from, to]) => ["data_safety:worker-secrets-masked", (f) => edit(f, "server/keystore.mjs", from, to)]),
     ["data_safety:worker-secrets-masked", (f) => edit(f, "server/secret_patterns.mjs", "|wt|jsrt|hcat)", ")")],
     ["data_safety:worker-secrets-masked", (f) => f.set("server/secret_patterns.mjs", f.get("server/secret_patterns.mjs").replace(/SERVICE_TOKEN_STARTS = Object\.freeze\(\[[^\]]*\]\)/, "SERVICE_TOKEN_STARTS = Object.freeze([])"))],

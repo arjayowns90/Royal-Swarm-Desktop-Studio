@@ -72,7 +72,7 @@ export function buildKlingRequest({ prompt, negative = "", model, resolution, as
 const NEVER_STARTED = new Set(["bad_key", "no_units", "not_allowed", "content", "limited"]);
 /** Kling's own error numbers in plain words. Its message is added, never the key. */
 function refusal(status, body, key) {
-  const n = Number(body?.code) || 0; const said = redactSecrets(String(body?.message || "").split("\n")[0], [key]).slice(0, 200); const because = said ? `: ${said}` : "";
+  const n = Number(body?.code) || 0; const said = safeSlice(redactSecrets(String(body?.message || "").split("\n")[0], [key]), 0, 200); const because = said ? `: ${said}` : "";
   if (status === 401 || (n >= 1000 && n <= 1004)) return err(401, "Kling did not accept the API key", "bad_key");
   if ([1100, 1101, 1102].includes(n)) return err(409, `This Kling account cannot pay for it right now${because}`, "no_units");
   if ([1202, 1203].includes(n) || status === 404) return err(404, `Kling does not know this${because}`, "not_found");
@@ -90,7 +90,7 @@ async function readJson(r) {
 export function readTask(row) {
   const cost = (type) => round2((Array.isArray(row?.billing) ? row.billing : []).filter((b) => b?.charge_type === type).reduce((n, b) => n + (Number(b.amount) || 0), 0));
   return {
-    id: String(row?.id ?? ""), state: { submitted: "running", processing: "running", succeeded: "done", failed: "failed" }[row?.status] || "unclear", message: String(row?.message || "").split("\n")[0].slice(0, 200),
+    id: String(row?.id ?? ""), state: { submitted: "running", processing: "running", succeeded: "done", failed: "failed" }[row?.status] || "unclear", message: safeSlice(String(row?.message || "").split("\n")[0], 0, 200),
     urls: (Array.isArray(row?.outputs) ? row.outputs : []).filter((o) => o?.type === "video" && /^https:\/\//i.test(String(o.url))).map((o) => o.url), units: cost("unit"), cash: cost("cash"),
   };
 }
@@ -130,7 +130,7 @@ export function createKlingStudio({ studio, keystore, refreshSecrets, fetchImpl,
   const client = createKlingClient(fetchImpl ? { fetchImpl } : {}); let checked = null; // { ok, reason } of the last look with the saved key
   const hasKey = () => { try { return keystore.has?.(KLING_KEY) === true; } catch { return false; } };
   const keyNow = async () => { const k = hasKey() ? await keystore.getKey(KLING_KEY) : null; if (!k) throw err(401, "save your Kling API key under Connections first", "no_key"); return k; };
-  const why = (e) => (e?.status ? String(e.message).slice(0, 300) : "something went wrong");
+  const why = (e) => (e?.status ? safeSlice(e.message, 0, 300) : "something went wrong");
   const note = (v) => { checked = v; connectionsChanged(); };
 
   const status = () => ({ hasKey: hasKey(), checked: hasKey() ? checked : null, web: KLING_WEB, keysPage: KLING_KEYS_PAGE, pricesSeen: KLING_PRICES_SEEN, models: KLING_MODELS.map((m) => ({ id: m.id, name: m.name, minSec: m.minSec, maxSec: m.maxSec, aspects: m.aspects, resolutions: m.rates.map((r) => r.id) })) });
@@ -151,7 +151,7 @@ export function createKlingStudio({ studio, keystore, refreshSecrets, fetchImpl,
     return { ...r, price, shot, shortened: r.shortened || c.truncated, request: { account, projectId, shotId, shotRev: shot.rev, provider: "kling", tool: r.tool, model, settings: { resolution, aspect: picture ? null : shot.aspect, durationSec: shot.durationSec }, prompt: r.prompt, refHashes: picture ? [picture.sha256] : [], quantity: 1, price } };
   }
   /** A run whose outcome is unclear holds back the next one. A run of a deleted project cannot lock anybody out. */
-  function noneUnclear() { const r = lib.runs.open().find((x) => x.provider === "kling" && x.status === "unknown" && projectName(x.projectId) !== null); if (r) throw err(409, `one Kling run in the project "${projectName(r.projectId).slice(0, 80)}" has no clear end and may have used units; check or close it there first`, "unknown_open"); }
+  function noneUnclear() { const r = lib.runs.open().find((x) => x.provider === "kling" && x.status === "unknown" && projectName(x.projectId) !== null); if (r) throw err(409, `one Kling run in the project "${safeSlice(projectName(r.projectId), 0, 80)}" has no clear end and may have used units; check or close it there first`, "unknown_open"); }
 
   async function offer(input) {
     recover(); mayStart(); noneUnclear(); const key = await keyNow(); paidRequest(input, key);

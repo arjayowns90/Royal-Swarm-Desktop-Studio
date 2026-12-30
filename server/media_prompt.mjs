@@ -1,8 +1,10 @@
 // Media Studio prompt compiler (v2.11.0). Pure: no files, no network, no clock. One shot, the project's bible and an
 // optional motion sketch go in; a portable prompt that can be pasted into any image or video tool comes out.
 
-const str = (v, max) => (typeof v === "string" ? v.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " ").replace(/\r\n?/g, "\n").trim().slice(0, max) : "");
-const line = (v, max) => str(v, max * 2).replace(/\s+/g, " ").slice(0, max).trim();
+/** v1.1.11 (M2b): a cut never leaves half an emoji. The same rule as safeSlice() in context_meter.mjs, kept here because this file has no imports. */
+const safeSlice = (v, start, max) => { const t = String(v ?? ""); const cut = t.slice(start, max); return cut.length < t.length - start && /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut; };
+const str = (v, max) => (typeof v === "string" ? safeSlice(v.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " ").replace(/\r\n?/g, "\n").trim(), 0, max) : "");
+const line = (v, max) => safeSlice(str(v, max * 2).replace(/\s+/g, " "), 0, max).trim();
 const ID_RE = /^[\w-]{1,80}$/;
 const ids = (v, max) => [...new Set((Array.isArray(v) ? v : []).filter((x) => typeof x === "string" && ID_RE.test(x)))].slice(0, max);
 const idOrNull = (v) => (typeof v === "string" && ID_RE.test(v) ? v : null);
@@ -115,9 +117,9 @@ const sentence = (s) => { const t = String(s || "").trim(); return !t ? "" : /[.
 /** Cut at a sentence or word end, never in the middle of a word. */
 function fit(text, max) {
   if (text.length <= max) return { text, cut: false };
-  const head = text.slice(0, max);
+  const head = safeSlice(text, 0, max);
   const at = Math.max(head.lastIndexOf("\n"), head.lastIndexOf(". ") + 1, head.lastIndexOf(" "));
-  return { text: head.slice(0, at > max * 0.5 ? at : max).trim(), cut: true };
+  return { text: safeSlice(head, 0, at > max * 0.5 ? at : max).trim(), cut: true };
 }
 
 /**
@@ -142,7 +144,7 @@ export function compileShot({ shot, characters = [], palettes = [], target = "pl
     s.dialogue && sentence(`Spoken line: "${s.dialogue.replace(/"/g, "'")}"`),
   ].filter(Boolean);
   const cutTo = fit(parts.join("\n"), PROMPT_TARGETS[t]);
-  const negative = [...new Set([s.negative, ...cast.map((c) => c.avoid)].map((x) => String(x || "").trim()).filter(Boolean))].join(", ").slice(0, 1200);
+  const negative = safeSlice([...new Set([s.negative, ...cast.map((c) => c.avoid)].map((x) => String(x || "").trim()).filter(Boolean))].join(", "), 0, 1200);
   const [width, height] = ASPECTS[s.aspect];
   return { prompt: cutTo.text, negative, target: t, truncated: cutTo.cut, missing, notes, settings: { aspect: s.aspect, width, height, durationSec: s.durationSec } };
 }
@@ -162,7 +164,7 @@ const toShot = (raw) => {
  * nothing runs, and ids in the text are ignored. [] when the answer holds no shots.
  */
 export function parseShotDrafts(text) {
-  const src = String(text ?? "").slice(0, 200_000);
+  const src = safeSlice(text, 0, 200_000);
   for (const m of src.matchAll(/```[\w-]*[ \t]*\n([\s\S]*?)```/g)) {
     let j; try { j = JSON.parse(m[1]); } catch { continue; }
     const list = Array.isArray(j) ? j : Array.isArray(j?.shots) ? j.shots : null;

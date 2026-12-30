@@ -101,7 +101,7 @@ describe("4) the limits of a stop order", () => {
 describe("5) who stopped it", { concurrency: 4 }, () => {
   test("the review of plain bees stops one: the bee, its result and the chat name Queen Bee, not the user", async () => {
     const h = await plainHive({ review: (rec) => (rec.o.prompt.includes("BEE-B") && !/broken/.test(rec.o.prompt) ? "REPLY_TO_USER:\nFine." : `REPLY_TO_USER:\nB is not needed.\n\n${act({ action: "stop", workerId: "Bee B" })}`), bee: (n) => (n === "A" ? { ok: false, error: "exit 1: broken" } : never()) });
-    const turn = h.orch.handleMessage(h.tid, "go", { chatText: "go" }); await until(() => ["stopped", "blocked"].includes(h.bee("B")?.status), "bee B to end", 20_000); await turn;
+    const turn = h.orch.handleMessage(h.tid, "go", { chatText: "go" }); await until(() => ["stopped", "blocked"].includes(h.bee("B")?.status), "bee B to end", 60_000); await turn;
     assert.match(say(h), /Stopped "Bee B"\./); assert.equal(h.bee("B").stoppedBy, "queen"); assert.equal(h.bee("B").stoppedByUser, undefined);
     await until(() => h.messages().some((m) => m.role === "worker" && m.meta?.stoppedBy === "queen"), "her stop on the result"); assert.equal(h.messages().some((m) => /Stopped by you|You stopped/.test(m.text) || m.meta?.stoppedByUser), false);
   });

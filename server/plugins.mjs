@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isPathContained, isRemoteOrNetworkPath } from "./platform.mjs";
 import { createSafeJson, isPlainObject, wrongShape } from "./safe_json_store.mjs";
+import { writeFileAtomic } from "./state_store.mjs";
 
 export const PLUGIN_PERMISSIONS = Object.freeze([
   "read_project", "write_project", "network", "notifications", "ui_panel", "commands", "skills",
@@ -142,12 +143,7 @@ export function diffPermissions(approvedPerms = [], nextPerms = []) {
   return { added, removed, requiresReapproval: added.length > 0 };
 }
 
-function atomicWriteJson(file, data) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
-  fs.renameSync(tmp, file);
-}
+const atomicWriteJson = (file, data) => writeFileAtomic(file, JSON.stringify(data, null, 2));
 
 /** Recursive copy that never follows or recreates symlinks/junctions and caps size. */
 function safeCopyDir(src, dest, budget = { files: 0, bytes: 0 }) {

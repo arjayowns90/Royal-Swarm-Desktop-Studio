@@ -86,7 +86,7 @@ export const script = ({ to = ["UI"], plans = {}, worker = null, quota = () => f
   if (kind === "lead_review") return json("DEPT_REPORT", { status: "done", summary: `${rec.dept} is finished` });
   return "REPLY_TO_USER:\nDone.";
 };
-export async function makeHive({ run, workspace = "isolated_worktrees", protocol = "full_tilt", slots = 6, depts = ["UI", "Core"], router = {}, orchOptions = {}, studio = {}, waitMs }) {
+export async function makeHive({ run, workspace = "isolated_worktrees", protocol = "full_tilt", slots = 6, depts = ["UI", "Core"], router = {}, orchOptions = {}, studio = {}, waitMs, telemetry = { providers: {} } }) {
   const dataDir = tmp("data"); const dir = await makeRepo();
   const store = new StateStore({ dataDir, swarmStatePath: path.join(dataDir, "swarm.json"), storage: "sqlite" });
   store.setProtocol(protocol); store.updateSettings({ safety: { maxParallelWorkers: slots }, specialtyRouting: false }); // these tests are about the quota order; tests/v280_* covers specialties
@@ -96,7 +96,7 @@ export async function makeHive({ run, workspace = "isolated_worktrees", protocol
   const getRouterState = async () => stateWith(router);
   let hive = null;
   const boot = () => {
-    hive = createStudioServices({ store, dataDir, orchestrator: () => orch, runners, worktrees, fileChecks, emit: () => {}, getRouterState, getTelemetry: async () => ({ providers: {} }) });
+    hive = createStudioServices({ store, dataDir, orchestrator: () => orch, runners, worktrees, fileChecks, emit: () => {}, getRouterState, getTelemetry: async () => telemetry });
     orch = new Orchestrator({ store, getRouterState, runners, emit: () => {}, worktrees, fileChecks, studio: hive.studio, jobRegistry: { ...hive.registry, stopAll: hive.stopAll, activeCount: hive.activeCount }, launchStaggerMs: 0, ...orchOptions });
     orch.launchStaggerMs = 0;
   };

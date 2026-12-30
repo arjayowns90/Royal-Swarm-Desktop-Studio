@@ -451,7 +451,7 @@ export function writeExports(projectDir, contract) {
   fs.mkdirSync(dir, { recursive: true });
   const back = path.relative(fs.realpathSync.native(projectDir), fs.realpathSync.native(dir));
   if (back.startsWith("..") || path.isAbsolute(back)) throw new Error(`${EXPORT_DIR} leads out of the project folder`);
-  for (const [rel, body] of Object.entries(files)) { const abs = path.join(projectDir, rel); const tmp = `${abs}.${process.pid}.tmp`; fs.writeFileSync(tmp, body); fs.renameSync(tmp, abs); }
+  for (const [rel, body] of Object.entries(files)) { const abs = path.join(projectDir, rel); const tmp = `${abs}.${process.pid}.tmp`; try { fs.writeFileSync(tmp, body); fs.renameSync(tmp, abs); } catch (e) { try { fs.unlinkSync(tmp); } catch { /* the first error counts */ } throw e; } }
   return Object.keys(files);
 }
 

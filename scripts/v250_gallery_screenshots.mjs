@@ -12,6 +12,9 @@ import { seedWorkflowDemo, workflowReply } from "./workflow_demo.mjs";
 import { SKY_SHELL_JS, skyDemoOptions } from "./royal_sky_demo.mjs";
 import * as runners from "../server/runners.mjs";
 
+// Never a word through the speakers from a scripted run (server/voice.mjs silentTts()).
+process.env.ROYALSWARM_SILENT_TTS ??= "1";
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const isWin = process.platform === "win32";
 const onlyWizard = process.argv.includes("--only-wizard");

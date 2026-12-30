@@ -448,7 +448,7 @@ export function openMachineLocal(dataDir) {
       fs.mkdirSync(dataDir, { recursive: true });
       const tmp = `${fp}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
       const fd = fs.openSync(tmp, "w");
-      try { fs.writeSync(fd, JSON.stringify(next, null, 2), null, "utf8"); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+      try { fs.writeFileSync(fd, JSON.stringify(next, null, 2), "utf8"); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
       try { fs.renameSync(tmp, fp); } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ } throw e; }
     },
   });

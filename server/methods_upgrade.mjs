@@ -916,8 +916,8 @@ function writeBaselineFile(projectDir, baselinePayload) {
     throw httpError(400, `${EXPORT_DIR} leads out of the project folder`);
   const abs = path.join(projectDir, BASELINE_FILE);
   const tmp = `${abs}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  fs.writeFileSync(tmp, prettyJson(baselinePayload), "utf8");
-  fs.renameSync(tmp, abs);
+  try { fs.writeFileSync(tmp, prettyJson(baselinePayload), "utf8"); fs.renameSync(tmp, abs); }
+  catch (e) { try { fs.unlinkSync(tmp); } catch { /* the first error counts */ } throw e; }
   return BASELINE_FILE;
 }
 

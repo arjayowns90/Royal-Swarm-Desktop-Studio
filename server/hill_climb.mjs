@@ -17,7 +17,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { changedFiles, checkpointTree, diffTrees, keptSentence, lfFilesOf, restoreFiles, safeRelPath } from "./checkpoints.mjs";
+import { changedFiles, checkpointTree, diffTrees, eolFilesOf, ignoredNow, keptSentence, restoreFiles, safeRelPath } from "./checkpoints.mjs";
 import { CYCLE_CEILINGS, CYCLE_DEFAULTS, CycleError, createJobBudget, createQuotaGate, isHeld, raceAbort, reserveAttempt } from "./cycle_engine.mjs";
 import { globToRegExp, normalizeRulePath } from "./design_rules.mjs";
 import {
@@ -295,11 +295,11 @@ export const armClimb = (args) => defaultArmory.arm(args);
  * Pass isolated: true only for a folder nobody else edits (a bee worktree): a rejected attempt restores the whole tree.
  */
 export function createGitWorkspace({ root, isolated = false }) {
-  const facts = new Map(); // tree -> { beganAt, lf, omitted } of its newest checkpoint, for an exact way back (HST-35)
+  const facts = new Map(); // tree -> { beganAt, eol, ignored, omitted } of its newest checkpoint, for an exact way back (HST-35)
   const snap = async () => { const s = await checkpointTree(root); if (!s.ok) fail("ERR_WORKSPACE", s.error || "cannot snapshot the workspace"); return s; };
   return {
     isolated,
-    checkpoint: async () => { const beganAt = Date.now(); const s = await snap(); facts.set(s.tree, { beganAt, lf: await lfFilesOf(s.root), omitted: s.omitted }); return s.tree; },
+    checkpoint: async () => { const beganAt = Date.now(); const s = await snap(); const [eol, ignored] = await Promise.all([eolFilesOf(s.root), ignoredNow(s.root)]); facts.set(s.tree, { beganAt, eol, ignored, omitted: s.omitted }); return s.tree; },
     changedFiles: async (since) => {
       const s = await snap();
       return changedFiles(s.root, since, s.tree);
@@ -311,7 +311,7 @@ export function createGitWorkspace({ root, isolated = false }) {
     restore: async (to) => {
       const s = await snap();
       const was = facts.get(to);
-      const r = await restoreFiles(s.root, to, s.tree, { beganAt: was?.beganAt ?? null, lfPaths: was?.lf || null, nested: [...(was?.omitted || []), ...s.omitted] });
+      const r = await restoreFiles(s.root, to, s.tree, { beganAt: was?.beganAt ?? null, lfPaths: was?.eol.lf || null, crlfPaths: was?.eol.crlf || null, mixedPaths: was?.eol.mixed || null, ignoredAtStart: was?.ignored.paths || null, ignoredOver: was?.ignored.over === true, dropNewLinks: isolated, nested: [...(was?.omitted || []), ...s.omitted] });
       if (r.partial || r.skipped.length || (await snap()).tree !== to)
         fail("ERR_WORKSPACE", `the workspace could not be restored completely.${keptSentence(r.kept)}`.replace(/\.$/, ""));
     },

@@ -9,7 +9,7 @@ import { COUNCIL_KINDS, COUNCIL_STAGES, councilModels, recommendCouncil } from "
 import { cliPromptMaxBytes } from "./context_meter.mjs";
 import { classifyWorkerFailure } from "./orchestrator.mjs";
 import { createParallelQaService } from "./parallel_qa_service.mjs";
-import { isExhausted } from "./router.mjs";
+import { isExhausted, pickedSeatBlock } from "./router.mjs";
 
 /** Only these fields of a run go out while it works. No answer, plan, brief or summary: they are read with GET when somebody looks. */
 const only = (o, keys) => (o && typeof o === "object" ? Object.fromEntries(keys.filter((k) => o[k] !== undefined).map((k) => [k, o[k]])) : o ?? null);
@@ -64,7 +64,12 @@ export function createCouncilService({ store, orch, studio, emit = () => {}, que
   }
 
   /** One turn of a seat or of the Queen through the shared launch path, as { ok, text, status, error }. */
-  async function turn({ provider, model, effort, strictEffort, prompt, limits, signal, runId, projectId, threadId, task, name, cwd = null }) {
+  async function turn({ provider, model, effort, strictEffort, prompt, limits, signal, runId, projectId, threadId, task, name, cwd = null, seatRole = "worker" }) {
+    // v1.1.11 (WRK-42): the seats were picked when the council was called. One that is on SAVE by now answers nothing more, and
+    // no other seat steps in. The Queen's own turns come through here too, as "head": she keeps her 98 % cap on Fable.
+    const live = typeof routerState === "function" ? await Promise.resolve().then(routerState).catch(() => null) : null;
+    const no = pickedSeatBlock(store.state?.priorities, live, provider, model || provider.model, seatRole);
+    if (no) return { ok: false, text: "", status: "failed", final: true, error: /on SAVE$/.test(no) ? "Seat is on SAVE" : no };
     const r = await orch().runJobSeat({
       provider, model, effort, strictEffort, limits, prompt, cwd: cwd || running.get(projectId)?.cwd || store.getProject(projectId)?.path, readOnly: true, projectId, threadId, role: "council", signal, task, skipQuotaOut: true, record: { name, councilRunId: runId },
     });
@@ -91,7 +96,7 @@ export function createCouncilService({ store, orch, studio, emit = () => {}, que
       const provider = providersNow()[q.providerId];
       if (!provider) throw new Error("Queen Bee's own model is not available");
       if (bytes > cliPromptMaxBytes({ runner: provider.runner, providerId: provider.id }) - 6000) throw new Error("the answers are too long for one turn, so read them below");
-      return turn({ ...rest, prompt, provider, model: q.model || null, effort: orch().queenSlot?.()?.effort || "high", strictEffort: false, task: "Summary of the council", name: "Queen's summary" });
+      return turn({ ...rest, prompt, provider, model: q.model || null, effort: orch().queenSlot?.()?.effort || "high", strictEffort: false, task: "Summary of the council", name: "Queen's summary", seatRole: "head" });
     },
   });
   const needProject = (id) => store.getProject(id) || (() => { throw httpError(404, "unknown project"); })();

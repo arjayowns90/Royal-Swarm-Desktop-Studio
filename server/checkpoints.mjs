@@ -13,6 +13,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DIFF_CONFIG, DIFF_FLAGS, HIDDEN_NOTE, maskSecretParts } from "./diff_parts.mjs";
+import { writeFileAtomic } from "./state_store.mjs";
 import { execHiddenAsync, findGitRoot } from "./subprocess.mjs";
 
 export const CHECKPOINTS_MAX = 50;
@@ -131,20 +132,36 @@ export function withinReal(rootReal, real) {
 }
 
 /**
- * Symlink / junction containment for Undo: resolve the real path of the nearest EXISTING folder above `abs` and require
- * it to stay inside the real repo root. A parent folder that is (or passes through) a symlink or junction pointing
- * outside the repo makes the path unsafe, so Undo never deletes or rewrites a file outside the repo.
+ * Symlink / junction containment for Undo and Discard. v1.1.11: EVERY existing folder between `abs` and the project folder is looked at, and none of
+ * them may be a link, wherever it leads: a link to another folder of the same project would let Undo delete the real files over there. A folder that
+ * cannot be read counts as unsafe too; one that is not there is skipped. The project folder itself may be reached through a link.
+ * cache: a Map that remembers the folders of one pass over many files. Without it everything is looked up again.
  */
-export function parentInsideRepo(rootReal, abs) {
-  let d = path.dirname(abs);
-  for (;;) {
-    try { return withinReal(rootReal, realOf(d)); } catch (e) {
-      if (e?.code !== "ENOENT" && e?.code !== "ENOTDIR") return false;
-      const up = path.dirname(d);
-      if (up === d) return false;
-      d = up;
+export function parentInsideRepo(rootReal, abs, cache = new Map()) {
+  const look = (d) => {
+    const up = path.dirname(d); let st; let real;
+    try { st = fs.lstatSync(d); } catch (e) { return (e?.code === "ENOENT" || e?.code === "ENOTDIR") && up !== d && inside(up); }
+    try { real = realOf(d); } catch { return false; }
+    if (samePath(real, rootReal)) { // the project folder, unless the way there comes out of the project itself (a link to its own top or to a folder above)
+      for (let a = up, last = d; a !== last; last = a, a = path.dirname(a)) { try { if (withinReal(rootReal, realOf(a))) return false; } catch { /* above the project: not ours to judge */ } }
+      return true;
     }
+    return !st.isSymbolicLink() && withinReal(rootReal, real) && up !== d && inside(up);
+  };
+  const inside = (d) => { let ok = cache.get(d); if (ok === undefined) { ok = look(d); cache.set(d, ok); } return ok; };
+  return inside(path.dirname(abs));
+}
+/** Why parentInsideRepo() says no: { path, why } of the first folder on the way (repo-relative), or null. Links are looked at, never followed. */
+function obstacleOn(rootAbs, rootReal, rel) {
+  const parts = rel.split("/");
+  for (let i = 1; i < parts.length; i++) {
+    const up = parts.slice(0, i).join("/"); const dir = path.join(rootAbs, up); let st;
+    try { st = fs.lstatSync(dir); } catch (e) { return e?.code === "ENOENT" || e?.code === "ENOTDIR" ? null : { path: up, why: "folder_unreadable" }; }
+    if (!st.isSymbolicLink()) continue;
+    let real = null; try { real = realOf(dir); } catch { /* it leads nowhere */ }
+    return { path: up, why: real && !withinReal(rootReal, real) ? "outside_link" : "folder_link" };
   }
+  return null;
 }
 
 // ---- v1.1.10 (HST-35): what Undo has to know before it touches a file
@@ -176,40 +193,114 @@ export async function checkpointTree(dir) {
 }
 
 const EOL_SAMPLE = 64 * 1024;
-const eolSeen = new Map(); // absolute path -> { size, mtimeMs, lf }: a file that did not change is not read again
+const eolSeen = new Map(); // absolute path -> { size, mtimeMs, kind }: a file that did not change is not read again
 const EOL_SEEN_MAX = 200_000;
-/** Would Git write CRLF where the saved content has LF? Only then the line endings on disk have to be remembered. */
-async function gitWritesCrlf(root) {
-  const r = await git(["config", "--get-regexp", "^core\\.(autocrlf|eol)$"], { cwd: root }); const c = {};
-  for (const line of r.ok ? r.stdout.split(/\r?\n/) : []) { const m = /^core\.(\w+)\s+(.*)$/i.exec(line); if (m) c[m[1].toLowerCase()] = m[2].trim().toLowerCase(); }
-  if (["true", "yes", "on", "1"].includes(c.autocrlf)) return true;
-  return c.autocrlf !== "input" && (c.eol === "crlf" || (process.platform === "win32" && c.eol !== "lf" && fs.existsSync(path.join(root, ".gitattributes"))));
-}
-/** Text with LF line ends only, by its first 64 KB. A file that cannot be read, a binary one and one without a line end are not. */
-async function hasOnlyLf(abs) {
-  let st; try { st = await fs.promises.lstat(abs); } catch { return false; }
-  if (!st.isFile() || !st.size) return false;
-  const was = eolSeen.get(abs); if (was && was.size === st.size && was.mtimeMs === st.mtimeMs) return was.lf;
-  let lf = false; let fh = null;
-  try {
-    fh = await fs.promises.open(abs, "r"); const buf = Buffer.allocUnsafe(Math.min(st.size, EOL_SAMPLE)); const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
-    const part = buf.subarray(0, bytesRead); lf = part.includes(10) && !part.includes("\r\n") && !part.includes(0);
-  } catch { return false; } finally { await fh?.close().catch(() => {}); }
-  if (eolSeen.size >= EOL_SEEN_MAX) eolSeen.clear();
-  eolSeen.set(abs, { size: st.size, mtimeMs: st.mtimeMs, lf });
-  return lf;
+/** Is there any file with Git attributes: at the top, in a folder, for this copy only, or the user's own one? list: the files of the project when they are known. */
+async function hasEolRules(root, own, list) {
+  if (own || fs.existsSync(path.join(root, ".gitattributes"))) return true;
+  if (!list) { const r = await git(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ":(top,glob)**/.gitattributes"], { cwd: root }); list = r.ok ? r.stdout.split("\0") : []; }
+  if (list.some((p) => /(?:^|\/)\.gitattributes$/i.test(p))) return true;
+  const info = await git(["rev-parse", "--git-path", "info/attributes"], { cwd: root });
+  return info.ok && fs.existsSync(path.resolve(root, info.stdout.trim()));
 }
 /**
- * The files (repo-relative) that have LF on disk although Git would write CRLF, or null when Git would not: then nothing has to be
- * remembered. paths: only these. Read here and not by "git ls-files --eol", which reads every big asset of a game project to its end.
+ * What does Git do with line ends here, as far as its settings go? "crlf": it writes CRLF where the saved content has LF. "lf": it saves LF for a CRLF
+ * file and gives LF back (core.autocrlf = input, or .gitattributes without CRLF). A rule in .gitattributes can say something else for single files.
+ * null: every file comes back as it was, and nothing has to be remembered.
  */
-export async function lfFilesOf(root, paths = null) {
-  if (!(await gitWritesCrlf(root))) return null;
+async function eolModeOf(root, list = null) {
+  const r = await git(["config", "--get-regexp", "^core\\.(autocrlf|eol|attributesfile)$"], { cwd: root }); const c = {};
+  for (const line of r.ok ? r.stdout.split(/\r?\n/) : []) { const m = /^core\.(\w+)\s+(.*)$/i.exec(line); if (m) c[m[1].toLowerCase()] = m[2].trim().toLowerCase(); }
+  if (["true", "yes", "on", "1"].includes(c.autocrlf)) return "crlf";
+  const rules = c.autocrlf === "input" || await hasEolRules(root, c.attributesfile, list);
+  if (c.autocrlf !== "input" && (c.eol === "crlf" || (process.platform === "win32" && c.eol !== "lf" && rules))) return "crlf";
+  return c.autocrlf === "input" || rules ? "lf" : null;
+}
+/** The line ends of a text file: "lf", "crlf" or "mixed". "" = it cannot be read, is binary or has no line end. Scans past 64 KB when the first line is long. */
+async function eolKindOf(abs) {
+  let st; try { st = await fs.promises.lstat(abs); } catch { return ""; }
+  if (!st.isFile() || !st.size) return "";
+  const was = eolSeen.get(abs); if (was && was.size === st.size && was.mtimeMs === st.mtimeMs) return was.kind;
+  let kind = ""; let fh = null;
+  try {
+    fh = await fs.promises.open(abs, "r");
+    const cap = Math.min(st.size, 8 * 1024 * 1024);
+    const buf = Buffer.allocUnsafe(Math.min(cap, EOL_SAMPLE));
+    let pos = 0; let prev = 0; let sawCrLf = false; let sawLf = false;
+    while (pos < cap) {
+      const { bytesRead } = await fh.read(buf, 0, Math.min(buf.length, cap - pos), pos);
+      if (!bytesRead) break;
+      const part = buf.subarray(0, bytesRead);
+      if (part.includes(0)) { sawCrLf = sawLf = false; break; }
+      for (let i = 0; i < bytesRead; i++) {
+        if (part[i] === 10) {
+          if ((i === 0 ? prev : part[i - 1]) === 13) sawCrLf = true; else sawLf = true;
+          if (sawCrLf && sawLf) break;
+        }
+      }
+      prev = part[bytesRead - 1]; pos += bytesRead;
+      if (sawCrLf || sawLf) break;
+    }
+    kind = sawCrLf && sawLf ? "mixed" : sawCrLf ? "crlf" : sawLf ? "lf" : "";
+  } catch { return ""; } finally { await fh?.close().catch(() => {}); }
+  if (eolSeen.size >= EOL_SEEN_MAX) eolSeen.clear();
+  eolSeen.set(abs, { size: st.size, mtimeMs: st.mtimeMs, kind });
+  return kind;
+}
+/** Git gave a file the other kind of line end (a rule in .gitattributes beats every setting): puts the kind it had back. latin1 keeps every other byte. Throws when it cannot. */
+async function putEolBack(abs, kind) {
+  const now = await eolKindOf(abs);
+  if (now === kind) return;
+  const buf = fs.readFileSync(abs);
+  if (buf.includes(0)) throw new Error("it is not a text file");
+  if (!buf.includes(10)) return;
+  const raw = buf.toString("latin1");
+  const hasCrLf = raw.includes("\r\n");
+  const hasLf = /(?:^|[^\r])\n/.test(raw);
+  const full = hasCrLf && hasLf ? "mixed" : hasCrLf ? "crlf" : "lf";
+  if (full === kind || full === "mixed") return;
+  writeFileAtomic(abs, Buffer.from(raw.replace(/\r?\n/g, kind === "crlf" ? "\r\n" : "\n"), "latin1"), { mode: fs.lstatSync(abs).mode & 0o777 });
+}
+/**
+ * The line ends the files (repo-relative) really have on disk: { mode, lf, crlf, mixed }. The last three are Sets, or null when Git changes no line ends here.
+ * v1.1.11: both kinds are named, whatever core.autocrlf says, because a rule in .gitattributes can turn either one around. mixed: no setting of Git brings
+ * those back. mode: see eolModeOf().
+ * paths: only these. Read here and not by "git ls-files --eol", which reads every big asset of a game project to its end.
+ */
+export async function eolFilesOf(root, paths = null) {
+  const none = { mode: null, lf: null, crlf: null, mixed: null };
   let list = paths;
-  if (!list) { const r = await git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: root }); if (!r.ok) return null; list = [...new Set(r.stdout.split("\0").filter(safeRelPath))]; }
-  const out = new Set(); let next = 0;
-  await Promise.all(Array.from({ length: 16 }, async () => { while (next < list.length) { const rel = list[next++]; if (await hasOnlyLf(path.join(root, rel))) out.add(rel); } }));
+  if (!list) { const r = await git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: root }); if (!r.ok) return none; list = [...new Set(r.stdout.split("\0").filter(safeRelPath))]; }
+  const mode = await eolModeOf(root, paths ? null : list);
+  if (!mode) return none;
+  const out = { mode, lf: new Set(), crlf: new Set(), mixed: new Set() }; let next = 0;
+  await Promise.all(Array.from({ length: 16 }, async () => { while (next < list.length) { const rel = list[next++]; const kind = await eolKindOf(path.join(root, rel)); if (kind) out[kind].add(rel); } }));
   return out;
+}
+/** Only the files that have LF, or null. */
+export const lfFilesOf = async (root, paths = null) => (await eolFilesOf(root, paths)).lf;
+
+/** At most this much is remembered of the ignored files while a turn runs. Only what the turn's own new files need goes into the record. */
+export const IGNORED_MAX = Object.freeze({ entries: 20_000, chars: 2_000_000 });
+/**
+ * v1.1.11: what Git ignores right now: { paths, over }. A folder that is ignored as a whole is one entry with "/" at its end. An ignore file that ignores
+ * itself (the cache folders of Python tools have one) is in no tree, so only this list knows what it covered. over = there was more, or Git did not answer.
+ */
+export async function ignoredNow(root, max = IGNORED_MAX) {
+  const r = await git(["ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory"], { cwd: root });
+  if (!r.ok) return { paths: [], over: true };
+  const paths = []; let chars = 0;
+  for (const p of r.stdout.split("\0")) {
+    if (!p) continue;
+    if (paths.length >= max.entries || (chars += p.length) > max.chars) return { paths, over: true };
+    paths.push(p);
+  }
+  return { paths, over: false };
+}
+/** Does one of these entries name the file, or a folder it lies in? */
+function coveredBy(entries) {
+  const known = new Set(entries.map((p) => foldCase(p.replace(/\/$/, ""))));
+  return (rel) => { const parts = foldCase(rel).split("/"); for (let i = 1; i <= parts.length; i++) if (known.has(parts.slice(0, i).join("/"))) return true; return false; };
 }
 
 /** Entries of a tree: [{ mode, path }]. */
@@ -260,6 +351,8 @@ function spellAsBefore(rootAbs, now, before) {
     try { fs.renameSync(between, path.join(dir, b[i])); } catch (e) { fs.renameSync(between, path.join(dir, n[i])); throw e; }
   }
 }
+/** Takes away a folder link itself. Never recursive, so nothing behind it can go. */
+function removeLink(at) { try { fs.unlinkSync(at); } catch (e) { if (e?.code === "ENOENT") return; fs.rmdirSync(at); } }
 /** The first file below a folder that may not go with it (repo-relative), or null. Links are looked at, never followed. */
 function strangerIn(rootAbs, rel, mayGo) {
   for (const ent of fs.readdirSync(path.join(rootAbs, rel), { withFileTypes: true })) {
@@ -273,8 +366,11 @@ function strangerIn(rootAbs, rel, mayGo) {
 /** Files Undo leaves alone, as sentences for the chat ("" = none). */
 export function keptSentence(kept = []) {
   const names = (why) => { const l = kept.filter((k) => k.reason === why).map((k) => k.path); return l.length ? `${l.slice(0, 5).join(", ")}${l.length > 5 ? ` (+${l.length - 5} more)` : ""}` : ""; };
-  const ignored = names("ignored_before"); const repos = names("nested_repo");
-  return `${ignored ? ` Kept, because your ignore rules already covered them before this turn: ${ignored}.` : ""}${repos ? ` Kept, because they are Git projects of their own: ${repos}.` : ""}`;
+  return [
+    ["ignored_before", "Kept, because your ignore rules already covered them before this turn"], ["nested_repo", "Kept, because they are Git projects of their own"],
+    ["folder_link", "Kept, because these are folder links, and links are never followed"], ["folder_unreadable", "Kept, because these folders could not be checked"],
+    ["ignored_unknown", "Kept, because it is not sure that this turn made them"], ["line_endings", "Put back, but with one kind of line end, because these files had two kinds mixed"],
+  ].map(([why, text]) => { const list = names(why); return list ? ` ${text}: ${list}.` : ""; }).join("");
 }
 
 /**
@@ -282,16 +378,19 @@ export function keptSentence(kept = []) {
  *   - files modified / deleted / type-changed during the turn are rewritten from `from`
  *   - files ADDED during the turn are deleted (and now-empty parent folders removed)
  * Anything else in the working tree is never touched. Uses a throwaway index (real index untouched).
- * Paths whose parent folder resolves (through a symlink / junction) outside the real repo root are skipped.
+ * v1.1.11: a path with a symlink / junction on its way is skipped, wherever the link leads, and the link stays. dropNewLinks (only for a folder nobody
+ * else edits) removes the link itself, never what it leads to, when it is surely the turn's: made after beganAt, and nothing at its place before.
  * Returns { restored: [...], removed: [...], skipped: [...], failed: [{ path, error }], kept: [{ path, reason }], partial }.
- * v1.1.10 (HST-35): kept = left alone on purpose ("ignored_before", "nested_repo"); only failed files make the Undo partial.
+ * v1.1.10 (HST-35): kept = left alone on purpose, or worth a word (the reasons are in keptSentence()); only failed files make the Undo partial.
+ * crlfPaths, mixedPaths: the files that had CRLF, or both kinds, before the turn (eolFilesOf()). lfPaths and crlfPaths also win over .gitattributes.
+ * ignoredAtStart: what Git ignored when the turn began (ignoredNow()), with ignoredOver when that list was not complete.
  * lfPaths: the files that had LF line ends before the turn (lfFilesOf()); without it the file on disk decides.
  * beganAt: when the turn began. An empty folder that is older stays; without it every folder that becomes empty is removed.
  * nested: folders with a Git project of their own that were left out of a checkpoint (`omitted` of both checkpoints and of the safety
  * snapshot). No tree says what is in them, so they and everything below them are left alone, and named in `kept`.
  * opts (tests): runGit (git runner), chunkSize.
  */
-export async function restoreFiles(root, from, to, { runGit = git, chunkSize = 100, onlyPaths = null, lfPaths = null, beganAt = null, nested = [] } = {}) {
+export async function restoreFiles(root, from, to, { runGit = git, chunkSize = 100, onlyPaths = null, lfPaths = null, crlfPaths = null, mixedPaths = null, beganAt = null, ignoredAtStart = null, ignoredOver = false, dropNewLinks = false, nested = [] } = {}) {
   if (!isTreeId(from) || !isTreeId(to)) throw Object.assign(new Error("invalid checkpoint tree"), { status: 400 });
   const onlySet = Array.isArray(onlyPaths) && onlyPaths.length ? new Set(onlyPaths.filter(safeRelPath)) : null;
   const all = (await changedFiles(root, from, to)).filter((f) => safeRelPath(f.path));
@@ -299,8 +398,14 @@ export async function restoreFiles(root, from, to, { runGit = git, chunkSize = 1
   const rootAbs = path.resolve(root);
   let rootReal;
   try { rootReal = realOf(rootAbs); } catch { throw Object.assign(new Error("project folder not found"), { status: 404 }); }
-  const contained = (rel) => { const abs = path.resolve(rootAbs, rel); return abs.startsWith(rootAbs + path.sep) && parentInsideRepo(rootReal, abs); };
+  /** seen: a Map for one pass over many files. Without it, right before a file is deleted, every folder on the way is looked at again. */
+  const contained = (rel, seen = null) => { const abs = path.resolve(rootAbs, rel); return abs.startsWith(rootAbs + path.sep) && (seen ? parentInsideRepo(rootReal, abs, seen) : parentInsideRepo(rootReal, abs)); };
   const skipped = [];
+  const skip = (rel) => {
+    skipped.push(rel);
+    const o = obstacleOn(rootAbs, rootReal, rel); // a link that leads outside is named by the chat already
+    if (o && o.why !== "outside_link" && !kept.some((k) => k.path === o.path && k.reason === o.why)) kept.push({ path: o.path, reason: o.why });
+  };
   const removed = [];
   const failed = [];
   const kept = [];
@@ -326,12 +431,17 @@ export async function restoreFiles(root, from, to, { runGit = git, chunkSize = 1
   const added = new Set(all.filter((f) => f.status === "A").map((f) => f.path));
   let ignored = new Set(); let unsure = null;
   if (added.size) { try { ignored = await ignoredBefore(root, from, entries, [...added]); } catch (e) { unsure = String(e?.message || e).slice(0, 200); } }
-  const mayGo = (rel) => !unsure && added.has(rel) && !ignored.has(rel);
+  if (ignoredAtStart?.length) { const covered = coveredBy(ignoredAtStart); for (const rel of added) if (covered(rel)) ignored.add(rel); }
+  /** The list of ignored files was not complete: then only a file that is younger than the turn is surely the turn's. */
+  const unproven = (rel) => { if (!ignoredOver) return false; const st = lstatOf(path.join(rootAbs, rel)); return Boolean(st) && !(Number.isFinite(beganAt) && Number(st.birthtimeMs) >= beganAt); };
+  const mayGo = (rel) => !unsure && added.has(rel) && !ignored.has(rel) && !unproven(rel);
+  const linksAfter = new Set(toEntries.filter((e) => e.mode === "120000").map((e) => e.path));
   /** Why this file cannot be put back without deleting something that is not the turn's, or null. */
   const blockedBy = (rel) => {
     const parts = rel.split("/");
     for (let i = 1; i < parts.length; i++) { const up = parts.slice(0, i).join("/"); const st = lstatOf(path.join(rootAbs, up)); if (!st) break; if (st.isFile() && !mayGo(up)) return `the file ${up} is in the way and is not part of this turn`; }
     const st = lstatOf(path.join(rootAbs, rel));
+    if (st?.isSymbolicLink() && !linksAfter.has(rel)) return "a link with this name is in its place now, and links are never followed"; // Git could empty the folder it leads to
     if (!st?.isDirectory()) return null;
     try { const p = strangerIn(rootAbs, rel, mayGo); return p && `a folder with this name now holds ${p}, which is not part of this turn`; } catch (e) { return `the folder with this name could not be checked (${e?.code || e?.message})`; }
   };
@@ -339,8 +449,9 @@ export async function restoreFiles(root, from, to, { runGit = git, chunkSize = 1
   // threw a 500 with the tree half-undone and no report. A failed chunk is now retried file by file and whatever still
   // fails is reported in `failed` (partial: true) instead of throwing.
   const restored = [];
+  const ways = new Map();
   const restoreSafe = restore.filter((rel) => {
-    if (!contained(rel)) { skipped.push(rel); return false; }
+    if (!contained(rel, ways)) { skip(rel); return false; }
     const why = blockedBy(rel); if (why) failed.push({ path: rel, error: why.slice(0, 200) });
     return !why;
   });
@@ -351,12 +462,20 @@ export async function restoreFiles(root, from, to, { runGit = git, chunkSize = 1
       const rt = await runGit(["read-tree", from], { cwd: root, env });
       if (!rt.ok) throw Object.assign(new Error((rt.stderr || rt.error || "git read-tree failed").trim().slice(0, 400)), { status: 500 }); // nothing changed yet
       const step = Math.max(1, chunkSize | 0);
-      // files that had LF get LF back, whatever Git would write on this PC; .gitattributes still counts
-      const lf = lfPaths ? new Set(lfPaths) : await lfFilesOf(root, restoreSafe);
-      for (const [asLf, group] of [[false, restoreSafe.filter((rel) => !lf?.has(rel))], [true, restoreSafe.filter((rel) => lf?.has(rel))]]) {
-        const checkout = (paths) => runGit([...(asLf ? ["-c", "core.autocrlf=false", "-c", "core.eol=lf"] : []), "checkout-index", "-f", "--", ...paths], { cwd: root, env });
+      // files that had LF get LF back and files that had CRLF get CRLF back, whatever Git would write on this PC
+      const disk = lfPaths || crlfPaths ? null : await eolFilesOf(root, restoreSafe);
+      // an old record without lists: the file on disk decides, and only where the setting of Git would turn it around
+      const lf = new Set(lfPaths || (disk?.mode === "crlf" && disk.lf) || []); const crlf = new Set(crlfPaths || (disk?.mode === "lf" && disk.crlf) || []);
+      for (const [asItWas, group] of [
+        [[], restoreSafe.filter((rel) => !lf.has(rel) && !crlf.has(rel))],
+        [["-c", "core.autocrlf=false", "-c", "core.eol=lf"], restoreSafe.filter((rel) => lf.has(rel))],
+        [["-c", "core.autocrlf=true"], restoreSafe.filter((rel) => crlf.has(rel) && !lf.has(rel))],
+      ]) {
+        const checkout = (paths) => runGit([...asItWas, "checkout-index", "-f", "--", ...paths], { cwd: root, env });
         for (let i = 0; i < group.length; i += step) {
-          const chunk = group.slice(i, i + step);
+          const now = new Map(); // a link that appeared meanwhile counts as well
+          const chunk = group.slice(i, i + step).filter((rel) => { if (contained(rel, now)) return true; skip(rel); return false; });
+          if (!chunk.length) continue;
           const co = await checkout(chunk);
           if (co.ok) { restored.push(...chunk); continue; }
           for (const rel of chunk) {
@@ -367,12 +486,33 @@ export async function restoreFiles(root, from, to, { runGit = git, chunkSize = 1
         }
       }
     } finally { rmQuiet(tmp); }
+    // v1.1.11: a rule in .gitattributes beats the settings above, so every file is looked at once more. Only what the record says counts here.
+    const had = new Map([...[...(crlfPaths || [])].map((rel) => [rel, "crlf"]), ...[...(lfPaths || [])].map((rel) => [rel, "lf"])]);
+    for (const rel of restored.filter((p) => had.has(p))) {
+      try {
+        if (!contained(rel)) throw new Error("a folder link is on its way now");
+        await putEolBack(path.join(rootAbs, rel), had.get(rel));
+      } catch (e) { restored.splice(restored.indexOf(rel), 1); failed.push({ path: rel, error: `its line ends could not be put back (${e?.code || e?.message})`.slice(0, 200) }); }
+    }
+    const back = new Set(restored); // both kinds of line ends in one file: Git knows only one. Named, unless the file did come back as it was
+    for (const rel of mixedPaths || []) if (back.has(rel) && (await eolKindOf(path.join(rootAbs, rel))) !== "mixed") kept.push({ path: rel, reason: "line_endings" });
+  }
+  if (dropNewLinks && Number.isFinite(beganAt)) {
+    const before = entries.map((e) => foldCase(e.path)); const asked = new Set();
+    for (const rel of remove) {
+      const link = obstacleOn(rootAbs, rootReal, rel)?.path;
+      if (!link || asked.has(link)) continue;
+      asked.add(link);
+      const key = foldCase(link); const at = path.join(rootAbs, link); const st = lstatOf(at);
+      if (!st?.isSymbolicLink() || !(Number(st.birthtimeMs) >= beganAt) || before.some((p) => p === key || p.startsWith(`${key}/`))) continue;
+      try { removeLink(at); removed.push(link); } catch (e) { failed.push({ path: link, error: `the folder link could not be removed (${e?.code || e?.message})` }); }
+    }
   }
   const twins = new Map(); // the turn only changed the letter case: both names are one file on this disk
   for (const f of all) if (f.status !== "A") twins.set(f.path.toLowerCase(), f.path);
   for (const rel of remove) {
     const abs = path.resolve(rootAbs, rel);
-    if (!contained(rel)) { skipped.push(rel); continue; } // parent is a symlink / junction leading outside the repo
+    if (!contained(rel)) { skip(rel); continue; } // behind a symlink / junction
     const twin = twins.get(rel.toLowerCase());
     if (twin && twin !== rel && sameFile(lstatOf(abs), lstatOf(path.resolve(rootAbs, twin)))) {
       if (failed.some((f) => f.path === twin)) { failed.push({ path: rel, error: `this is the same file as ${twin}, which could not be restored` }); continue; }
@@ -381,6 +521,7 @@ export async function restoreFiles(root, from, to, { runGit = git, chunkSize = 1
     }
     if (ignored.has(rel)) { if (lstatOf(abs)) kept.push({ path: rel, reason: "ignored_before" }); continue; }
     if (unsure) { if (lstatOf(abs)) failed.push({ path: rel, error: `not deleted: the ignore rules from before this turn could not be checked (${unsure})`.slice(0, 200) }); continue; }
+    if (unproven(rel)) { kept.push({ path: rel, reason: "ignored_unknown" }); continue; }
     try {
       const st = fs.lstatSync(abs);
       if (st.isDirectory()) { if (fs.existsSync(path.join(abs, ".git"))) kept.push({ path: rel, reason: "nested_repo" }); continue; }
@@ -429,12 +570,24 @@ export function findCheckpoint(thread, checkpointId) {
   return (Array.isArray(thread?.checkpoints) ? thread.checkpoints : []).find((c) => c.checkpointId === checkpointId) || null;
 }
 
-/** What a record keeps for a later Undo: when the turn began, which changed files had LF, which folders are not in the trees. */
-export const checkpointFacts = ({ beganAt = null, lf = null, files = [], omitted = [] }) => ({
-  ...(Number.isFinite(beganAt) ? { beganAt } : {}),
-  ...(lf ? { lfPaths: files.filter((f) => f.status !== "A" && lf.has(f.path)).map((f) => f.path) } : {}),
-  ...(omitted.length ? { omitted: [...new Set(omitted)].slice(0, 100) } : {}), // at most 50 of each of the two checkpoints
-});
+/**
+ * What a record keeps for a later Undo: when the turn began, the line ends of the changed files, which of the new files Git ignored before the turn, and
+ * which folders are not in the trees. eol = eolFilesOf(), ignored = ignoredNow(), both from before the turn.
+ */
+export const checkpointFacts = ({ beganAt = null, eol = null, ignored = null, files = [], omitted = [] }) => {
+  const changed = (set) => files.filter((f) => f.status !== "A" && set.has(f.path)).map((f) => f.path);
+  const covered = ignored?.paths.length ? files.filter((f) => f.status === "A").map((f) => f.path).filter(coveredBy(ignored.paths)) : [];
+  const mixed = eol?.mixed ? changed(eol.mixed) : [];
+  return {
+    ...(Number.isFinite(beganAt) ? { beganAt } : {}),
+    ...(eol?.lf ? { lfPaths: changed(eol.lf) } : {}),
+    ...(eol?.crlf ? { crlfPaths: changed(eol.crlf) } : {}),
+    ...(mixed.length ? { mixedPaths: mixed } : {}),
+    ...(covered.length ? { ignoredAtStart: covered } : {}),
+    ...(ignored?.over ? { ignoredOver: true } : {}),
+    ...(omitted.length ? { omitted: [...new Set(omitted)].slice(0, 100) } : {}), // at most 50 of each of the two checkpoints
+  };
+};
 
 /**
  * Service used by the orchestrator: begin(dir) snapshots before a writable turn, end(begin) snapshots after it and
@@ -445,7 +598,9 @@ export function createCheckpointService() {
     async begin(dir) {
       try {
         const beganAt = Date.now(); const s = await checkpointTree(dir);
-        return s.ok ? { root: s.root, beforeTree: s.tree, at: Date.now(), beganAt, omitted: s.omitted, lf: await lfFilesOf(s.root) } : null;
+        if (!s.ok) return null;
+        const [eol, ignored] = await Promise.all([eolFilesOf(s.root), ignoredNow(s.root)]);
+        return { root: s.root, beforeTree: s.tree, at: Date.now(), beganAt, omitted: s.omitted, eol, ignored };
       } catch { return null; }
     },
     async end(begun, { turnIndex = null, projectId = null } = {}) {
@@ -458,7 +613,7 @@ export function createCheckpointService() {
         return {
           checkpointId: newCheckpointId(), kind: "turn", turnIndex, msgId: null, projectId, root: begun.root,
           beforeTree: begun.beforeTree, afterTree: s.tree, at: Date.now(), filesChanged: files.length, files: files.slice(0, 200),
-          ...checkpointFacts({ beganAt: begun.beganAt, lf: begun.lf, files, omitted: [...(begun.omitted || []), ...s.omitted] }),
+          ...checkpointFacts({ beganAt: begun.beganAt, eol: begun.eol, ignored: begun.ignored, files, omitted: [...(begun.omitted || []), ...s.omitted] }),
         };
       } catch { return null; }
     },

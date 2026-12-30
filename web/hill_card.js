@@ -185,7 +185,7 @@ export function pausedJobCardHtml({ job, busy = false, error = "" } = {}) {
 }
 
 export const isBuzzPaused = (r) => Boolean(r) && PAUSED.has(r.status);
-const BUZZ_PAUSE_TEXT = { quota: "It reached its quota limit.", update_hold: "Royal-Swarm was updated while it was running.", shutdown: "Royal-Swarm was closed while it was running.", wind_down: "Wind Down was switched on, so nothing new was started." };
+const BUZZ_PAUSE_TEXT = { quota: "It reached its quota limit.", update_hold: "Royal-Swarm was updated while it was running.", shutdown: "Royal-Swarm was closed while it was running.", wind_down: "Wind Down was switched on, so nothing new was started.", seat_save: "Its AI seat is on SAVE or may not run right now, so nothing new was started. Take it off SAVE, or press Resume to use another free seat." };
 /** A paused climb, with or without a Studio job around it. Only this button starts it again (PST-01). */
 export function pausedClimbCardHtml({ climb: c, dept = null, busy = false, error = "" } = {}) {
   const why = BUZZ_PAUSE_TEXT[c?.reason] || (c?.status === "paused_on_restart" ? "Royal-Swarm was restarted while it was running." : c?.reason && /\s/.test(c.reason) ? c.reason : "It is parked."); const id = esc(c?.runId); const b = val(c?.best);

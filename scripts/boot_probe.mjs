@@ -16,6 +16,9 @@ import path from "node:path";
 import { spawn, execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+// Never a word through the speakers from a scripted run (server/voice.mjs silentTts()).
+process.env.ROYALSWARM_SILENT_TTS ??= "1";
+
 const isWin = process.platform === "win32";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

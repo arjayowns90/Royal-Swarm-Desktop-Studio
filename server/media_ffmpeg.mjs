@@ -4,6 +4,7 @@
 // One job at a time, a time limit that follows the clip length, a 60 second silence watchdog, and the whole process tree
 // ends on cancel. The result appears in the library only when FFmpeg finished and the file is playable.
 import fs from "node:fs";
+import { safeSlice } from "./context_meter.mjs"; // v1.1.11 (M2b): a cut never leaves half an emoji
 import { findFfmpeg } from "./hill_verify.mjs";
 import { treeKiller } from "./runners.mjs";
 import { spawnHidden } from "./subprocess.mjs";
@@ -103,7 +104,7 @@ export function createMediaFfmpeg({ getSavedPath = () => null, find = findFfmpeg
     return { ok: true, ...known };
   }
   const need = async (signal = null) => { const p = await probe({ signal }); if (!p.ok) throw err(409, p.reason, p.code); return p.path; };
-  const why = (r) => (r.reason === "stopped" ? "stopped" : r.reason === "stalled" ? "FFmpeg gave no sign of life for a minute and was ended" : r.reason === "timeout" ? "the export took too long and was ended" : r.reason === "too_large" ? "the finished file got too large and was removed" : `FFmpeg could not finish: ${String(r.stderr).trim().split("\n").at(-1)?.replace(/(?:[A-Za-z]:|(?<![\w.]))[\\/](?:[^\\/:*?"'<>|\r\n]+[\\/])*/g, "").slice(0, 200) || "unknown error"}`);
+  const why = (r) => (r.reason === "stopped" ? "stopped" : r.reason === "stalled" ? "FFmpeg gave no sign of life for a minute and was ended" : r.reason === "timeout" ? "the export took too long and was ended" : r.reason === "too_large" ? "the finished file got too large and was removed" : `FFmpeg could not finish: ${safeSlice(String(r.stderr).trim().split("\n").at(-1)?.replace(/(?:[A-Za-z]:|(?<![\w.]))[\\/](?:[^\\/:*?"'<>|\r\n]+[\\/])*/g, ""), 0, 200) || "unknown error"}`);
 
   /** A very short run without an output file: did FFmpeg end without an error? The caller owns the slot. */
   const trial = async (args, { signal = null, limitMs = 20_000 } = {}) => (await run(await need(signal), ["-nostdin", "-hide_banner", ...args], { limitMs, signal })).ok;

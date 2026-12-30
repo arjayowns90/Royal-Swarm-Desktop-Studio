@@ -174,7 +174,7 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
       const r = await held(mine, post("queue/next", { auto }));
       if (!auto) paused = false;
       if (r.control === "point") { aim = r.at; paused = true; }
-      if (r.spoken && S.speakBack) voice?.speak(r.spoken);
+      if (r.spoken && S.speakBack && !S.silentTts) voice?.speak(r.spoken);
     });
   }
 
@@ -198,7 +198,7 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
       if (shell && !S.stopped && (!shot || S.lookNeeded || now() - shot.at > PICTURE_MAX_AGE_MS)) { try { await look(true, mine); } catch (e) { if (e === GONE) throw e; oops(e); } }
       const r = await held(mine, post("command", { text, source })); if (r.kind === "echo") return; clear();
       if (r.control === "point") aim = r.at;
-      if (r.spoken && S.speakBack) voice?.speak(r.spoken);
+      if (r.spoken && S.speakBack && !S.silentTts) voice?.speak(r.spoken);
       if (r.control === "capture") { if (!shell) return toast("Pictures need the desktop window."); await look(true, mine); }
     });
   }

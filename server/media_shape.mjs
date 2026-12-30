@@ -4,6 +4,7 @@
 // written, an MP4 whose first box is not "ftyp". Not fine is a file that was cut off or holds no picture, sound or index.
 // No imports from other server modules, so everybody can use it.
 import fs from "node:fs";
+import zlib from "node:zlib";
 
 const WINDOW = 64 * 1024;
 const MAX_PARTS = 1_000_000; // a file made of nothing but tiny parts never blocks the server
@@ -27,10 +28,39 @@ function sourceOf(input) {
   };
 }
 
-/** IHDR first, whole chunks, picture data that starts like a zlib stream, and IEND. */
+// ---- v1.1.11 (M1b): the pixels of a PNG are unpacked once, inside fixed limits, because a file can be whole and its picture still garbage
+const PNG_DEPTHS = Object.freeze({ 0: [1, 2, 4, 8, 16], 2: [8, 16], 3: [1, 2, 4, 8], 4: [8, 16], 6: [8, 16] });
+const PNG_CHANNELS = Object.freeze({ 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 });
+const MAX_IDAT = 40 * 1024 * 1024; const MAX_PIXELS = 128 * 1024 * 1024; // an 8K picture with transparency still fits
+const PREFIX = 64 * 1024; // all that is looked at above these limits; unpacked it can never get larger than about 66 MB
+const DEFLATE_MAX = 1040; // no zlib stream grows more than about 1032 times
+const ADAM7 = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]]; // x, y, step x, step y
+/** The rows of the unpacked data as [bytes per row with its filter byte, number of rows], one entry per pass. */
+function pngRows(d) {
+  const w = d.readUInt32BE(0); const h = d.readUInt32BE(4); const bits = d[8] * PNG_CHANNELS[d[9]];
+  const passes = d[12] ? ADAM7.map(([x, y, sx, sy]) => [Math.ceil((w - x) / sx), Math.ceil((h - y) / sy)]) : [[w, h]];
+  return passes.filter(([pw, ph]) => pw > 0 && ph > 0).map(([pw, ph]) => [1 + Math.ceil((pw * bits) / 8), ph]);
+}
+function pngPixels(head, parts, total) {
+  const damaged = "its picture data is damaged";
+  const rows = pngRows(head); const expected = rows.reduce((sum, [bytes, n]) => sum + bytes * n, 0);
+  if (expected > total * DEFLATE_MAX) return damaged;
+  const whole = total <= MAX_IDAT && expected <= MAX_PIXELS;
+  let out;
+  try {
+    out = whole ? zlib.inflateSync(Buffer.concat(parts), { maxOutputLength: expected + 1 })
+      : zlib.inflateSync(Buffer.concat(parts, Math.min(total, PREFIX)), { finishFlush: zlib.constants.Z_SYNC_FLUSH });
+  } catch { return damaged; } // also when it holds more than its own size allows
+  if (whole ? out.length !== expected : !out.length) return damaged;
+  let at = 0;
+  for (const [bytes, n] of rows) for (let i = 0; i < n && at < out.length; i++, at += bytes) if (out[at] > 4) return damaged; // each row starts with its filter, 0 to 4
+  return null;
+}
+
+/** IHDR first, whole chunks, picture data that unpacks to the size IHDR promises, and IEND. */
 function png(s) {
   if (!s.at(0, 8).equals(PNG_HEAD)) return "it is damaged";
-  let data = 0;
+  let data = 0; let head = null; const parts = [];
   for (let pos = 8, first = true, n = 0; ; first = false, n++) {
     if (n > MAX_PARTS) return "it is damaged";
     const h = s.at(pos, 12); if (h.length < 12) return "it ends too early";
@@ -39,13 +69,15 @@ function png(s) {
     if (next > s.size) return "it ends too early";
     if (first) {
       const d = s.at(pos + 8, 13);
-      if (type !== "IHDR" || len !== 13 || !d.readUInt32BE(0) || !d.readUInt32BE(4) || ![0, 2, 3, 4, 6].includes(d[9])) return "it is damaged";
+      if (type !== "IHDR" || len !== 13 || !d.readUInt32BE(0) || !d.readUInt32BE(4) || !PNG_DEPTHS[d[9]]?.includes(d[8]) || d[10] || d[11] || d[12] > 1) return "it is damaged";
+      head = Buffer.from(d);
     }
     if (type === "IDAT") {
       if (!data && len >= 2) { const z = s.at(pos + 8, 2); if ((z[0] & 15) !== 8 || z.readUInt16BE(0) % 31) return "its picture data is damaged"; }
+      if (data < PREFIX || data + len <= MAX_IDAT) parts.push(s.at(pos + 8, data + len <= MAX_IDAT ? len : Math.min(len, PREFIX))); // never more in memory than the limit
       data += len;
     }
-    if (type === "IEND") return data ? null : "it holds no picture data";
+    if (type === "IEND") return data ? pngPixels(head, parts, data) : "it holds no picture data";
     pos = next;
   }
 }

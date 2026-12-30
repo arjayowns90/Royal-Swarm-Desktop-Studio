@@ -10,7 +10,7 @@ import { createLiveHarness } from "./live_harness.mjs";
 import { createMessyPack } from "./messy_test_pack.mjs";
 import { FINDINGS_ASK, parseFindings } from "./parallel_qa.mjs";
 import { sawNoPictures } from "./council_stages.mjs";
-import { createPreviewManager, detectPreviewCommand } from "./worktree_preview.mjs";
+import { createPreviewManager, detectPreviewCommand, safePreviewEnv } from "./worktree_preview.mjs";
 
 /** Things the driver may try after the start page. */
 export const LIVE_MAX_STEPS = 6;
@@ -83,7 +83,7 @@ export function createLiveLane({ root, seats, topic, heavySlot, browserShot, sea
     try {
       if (how.cmd) {
         end.push(() => previews.stop(id));
-        const p = await previews.start({ id, worktreePath: copy.dir, cmd: how.cmd, args: how.args, env: pack.env, readyTimeoutMs });
+        const p = await previews.start({ id, worktreePath: copy.dir, cmd: how.cmd, args: how.args, env: safePreviewEnv(pack.env).env, readyTimeoutMs });
         if (p.status !== "ready") throw new Error(`the test copy did not start: ${oneLine(p.reason || "no answer")}`);
         source = { origin: p.url };
       }

@@ -6,6 +6,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { safeSlice } from "./context_meter.mjs"; // v1.1.11 (M2b): a cut never leaves half an emoji
 import { insideWithoutLinks } from "./local_open.mjs";
 import { DIRECTOR, normalizeBibleEntry, normalizeShot } from "./media_prompt.mjs";
 import { projectFiles } from "./project_files.mjs";
@@ -106,8 +107,8 @@ export function findEntries(text, { json = false } = {}) {
 
 /** "Mara" -> "Mara (2)" when the name is taken. `taken` holds lower-case names and learns the new one. */
 export function freeName(name, taken, max) {
-  const base = String(name || "").trim() || "Untitled"; let out = base.slice(0, max);
-  for (let n = 2; taken.has(out.toLowerCase()); n++) { const tail = ` (${n})`; out = `${base.slice(0, max - tail.length).trim()}${tail}`; }
+  const base = String(name || "").trim() || "Untitled"; let out = safeSlice(base, 0, max);
+  for (let n = 2; taken.has(out.toLowerCase()); n++) { const tail = ` (${n})`; out = `${safeSlice(base, 0, max - tail.length).trim()}${tail}`; }
   taken.add(out.toLowerCase()); return out;
 }
 
@@ -120,7 +121,7 @@ export function createMediaImport({ store, lib, isVisible = isUserVisibleThread,
   /** What the two lists of the panel offer. */
   function sources({ projectId }) {
     lib.project(projectId);
-    return { projects: (store.state?.projects || []).map((p) => ({ id: p.id, name: String(p.name || "Project").slice(0, 80), current: p.id === projectId })), chats: chatsOf().sort((a, b) => Number(b.projectId === projectId) - Number(a.projectId === projectId) || (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 200).map((t) => ({ id: t.id, title: String(t.title || "Chat").slice(0, 80), here: t.projectId === projectId })) };
+    return { projects: (store.state?.projects || []).map((p) => ({ id: p.id, name: safeSlice(p.name || "Project", 0, 80), current: p.id === projectId })), chats: chatsOf().sort((a, b) => Number(b.projectId === projectId) - Number(a.projectId === projectId) || (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 200).map((t) => ({ id: t.id, title: safeSlice(t.title || "Chat", 0, 80), here: t.projectId === projectId })) };
   }
   async function readProject(p, projectId) {
     const found = []; const skipped = []; let files = 0; let bytes = 0;
@@ -143,7 +144,7 @@ export function createMediaImport({ store, lib, isVisible = isUserVisibleThread,
   }
   function readChat(t) {
     const all = store.getMessages(t.id) || []; const list = all.slice(-IMPORT_LIMITS.messages); const found = []; const skipped = all.length > list.length ? [`${all.length - list.length} older messages`] : [];
-    list.forEach((m, i) => { const at = Number(m.ts ?? m.createdAt ?? m.at) || null; const who = ROLE[m.role]; if (!who || typeof m.text !== "string") return; if (m.text.length > IMPORT_LIMITS.messageChars) skipped.push(`the end of message ${all.length - list.length + i + 1} (only its first ${IMPORT_LIMITS.messageChars.toLocaleString("en-US")} characters were read)`); for (const x of findEntries(m.text.slice(0, IMPORT_LIMITS.messageChars))) found.push({ ...x, source: { type: "message", threadId: t.id, messageId: m.id, role: m.role, at, label: `Chat "${String(t.title || "Chat").slice(0, 60)}", message ${all.length - list.length + i + 1} from ${who}` } }); });
+    list.forEach((m, i) => { const at = Number(m.ts ?? m.createdAt ?? m.at) || null; const who = ROLE[m.role]; if (!who || typeof m.text !== "string") return; if (m.text.length > IMPORT_LIMITS.messageChars) skipped.push(`the end of message ${all.length - list.length + i + 1} (only its first ${IMPORT_LIMITS.messageChars.toLocaleString("en-US")} characters were read)`); for (const x of findEntries(safeSlice(m.text, 0, IMPORT_LIMITS.messageChars))) found.push({ ...x, source: { type: "message", threadId: t.id, messageId: m.id, role: m.role, at, label: `Chat "${safeSlice(t.title || "Chat", 0, 60)}", message ${all.length - list.length + i + 1} from ${who}` } }); });
     return { found, scanned: { messages: list.length }, skipped };
   }
   /** Reads only. The answer lists every candidate with the exact place it comes from. */
@@ -154,7 +155,7 @@ export function createMediaImport({ store, lib, isVisible = isUserVisibleThread,
     for (const x of r.found) { const key = JSON.stringify([x.kind, x.entry]); if (seen.has(key)) continue; seen.add(key); if (items.length >= IMPORT_LIMITS.items) { r.skipped.push("more entries than one import can show"); break; } items.push({ id: `c${items.length + 1}`, ...x }); }
     const at = now(); for (const [k, v] of previews) if (at - v.at > IMPORT_LIMITS.ttlMs) previews.delete(k); while (previews.size >= IMPORT_LIMITS.previews) previews.delete(previews.keys().next().value);
     const previewId = crypto.randomBytes(16).toString("hex"); previews.set(previewId, { at, projectId, items }); const have = taken(projectId);
-    return { previewId, from, name: String(name || "").slice(0, 80), scanned: r.scanned, skipped: r.skipped.length > 20 ? [...r.skipped.slice(0, 19), `${r.skipped.length - 19} more`] : r.skipped, items: items.map((x) => { const title = x.kind === "character" ? x.entry.name : x.entry.title || x.entry.action.slice(0, 60); return { id: x.id, kind: x.kind, name: title, detail: (x.kind === "character" ? [x.entry.look, x.entry.outfit] : [x.entry.setting, x.entry.action]).filter(Boolean).join(". ").slice(0, 300), exists: have[x.kind].has(title.toLowerCase()), source: x.source }; }) };
+    return { previewId, from, name: safeSlice(name || "", 0, 80), scanned: r.scanned, skipped: r.skipped.length > 20 ? [...r.skipped.slice(0, 19), `${r.skipped.length - 19} more`] : r.skipped, items: items.map((x) => { const title = x.kind === "character" ? x.entry.name : x.entry.title || safeSlice(x.entry.action, 0, 60); return { id: x.id, kind: x.kind, name: title, detail: safeSlice((x.kind === "character" ? [x.entry.look, x.entry.outfit] : [x.entry.setting, x.entry.action]).filter(Boolean).join(". "), 0, 300), exists: have[x.kind].has(title.toLowerCase()), source: x.source }; }) };
   }
   /** The click on Import. Saves the ticked entries of this one preview, all or none, and only adds. */
   function confirm({ projectId, previewId, itemIds, boardId = null }) {

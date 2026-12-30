@@ -83,6 +83,8 @@ export function isVoicePttBlocked({
   return false;
 }
 
+/** Until the first status answer nobody speaks, so a failed one is asked for again after these waits. */
+const STATUS_RETRY_WAITS_MS = Object.freeze([1000, 2000, 4000, 8000, 15_000]);
 // ==== The voice controller — elements, live handles and state ====
 export function createVoice({ getState = () => ({}), getActiveThreadId = () => null, ensureThread = null, isBlocked = () => false, openSettings = () => {}, onActivity = () => {}, onSpeechState = () => {}, onReadAloudChange = () => {}, composer = null } = {}) {
   const bar = $("#voiceBar");
@@ -96,6 +98,10 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
   const bars = [...waveEl.children];
 
   let cfg = { mode: "realtime", realtimeModel: "gpt-realtime-mini", autoMuteSec: 20, pushToTalkKey: "Space", pushToTalk: true, hasOpenAiKey: false, ttsEngine: "gpt", readAloudEngine: "match", sttEngine: "windows", inputDeviceId: "", autoReadAloud: false, singleAudioAutoPause: true, modelsReady: {} };
+  // v1.1.11: a test run, a scripted picture run and a hidden browser never talk through the speakers, and nobody does before the
+  // first real status answer says which of them this is. The reply still runs to its end, only without sound.
+  let cfgSettled = false; let statusTries = 0; let statusTimer = 0;
+  const isSilentTts = () => !cfgSettled || cfg.silentTts === true || /Headless(?:Chrome|Edg)/i.test(globalThis.navigator?.userAgent || "");
   let state = "ready";
   let held = false;
   let heldAt = 0;
@@ -339,7 +345,14 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
   async function refresh() {
     const before = `${cfg.mode}|${cfg.hasOpenAiKey}|${cfg.realtimeModel}`;
     const prevMic = cfg.inputDeviceId || "";
-    try { cfg = { ...cfg, ...(await api("/api/voice/status")) }; } catch { /* server offline: keep defaults */ }
+    clearTimeout(statusTimer);
+    try {
+      const status = await api("/api/voice/status");
+      cfg = { ...cfg, ...status };
+      if (typeof status?.silentTts === "boolean") cfgSettled = true; // only a real answer: without one it stays quiet
+    } catch { // server offline: keep defaults, stay quiet, and ask again a few times so one lost answer does not mute the whole session
+      if (!cfgSettled && statusTries < STATUS_RETRY_WAITS_MS.length) { statusTimer = setTimeout(() => void refresh(), STATUS_RETRY_WAITS_MS[statusTries++]); statusTimer?.unref?.(); }
+    }
     shownNotices.clear(); // a new engine / download state may change what the notices say
     if (`${cfg.mode}|${cfg.hasOpenAiKey}|${cfg.realtimeModel}` !== before)
       realtimeFailedAt = 0; // new key / model: retry GPT Voice
@@ -959,10 +972,12 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
   function speakWindows(text) {
     if (!window.speechSynthesis || !window.SpeechSynthesisUtterance)
       return Promise.reject(new Error("no Windows voice"));
+    if (isSilentTts()) { markPlaying(); return Promise.resolve(); }
     return winSpeaker.speak(text, speakGen);
   }
   async function playUrl(url) {
     const gen = speakGen;
+    if (isSilentTts()) { markPlaying(); return; }
     // bounded, and shared with the prepare() started when the reply began (concurrent with sentence 1 synthesis); a
     // cached no-gesture verdict answers at once, so Auto-Read never stalls per sentence
     await outLevel.prepare();

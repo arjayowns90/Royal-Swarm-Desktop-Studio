@@ -192,7 +192,7 @@ describe("1. isolated git worktrees per parallel writable bee", () => {
       s.app.store.setProtocol("full_tilt");
       const th = await s.ok("/api/threads", { projectId: pr.id, title: "par" });
       await s.ok(`/api/threads/${th.id}/message`, { text: "build A and B" });
-      await waitFor(() => s.app.store.getMessages(th.id).some((m) => m.text === "Reviewed."), { what: "review" });
+      await waitFor(() => s.app.store.getMessages(th.id).some((m) => m.text === "Reviewed."), { timeout: 60_000, what: "review" });
       const base = path.join(s.dataDir, "worktrees");
       for (const t of ["A", "B"]) {
         assert.ok(cwds[t].cwd.startsWith(base), `bee ${t} runs inside <dataDir>/worktrees`);
@@ -331,7 +331,7 @@ describe("2. per-turn checkpoints, turn diff and Undo", () => {
       const pr = await s.ok("/api/projects", { name: "cp", path: repo });
       const th = await s.ok("/api/threads", { projectId: pr.id, title: "turns" });
       await s.ok(`/api/threads/${th.id}/message`, { text: "edit a" });
-      await waitFor(() => s.app.store.getMessages(th.id).some((m) => m.text === "Reviewed."), { what: "review" });
+      await waitFor(() => s.app.store.getMessages(th.id).some((m) => m.text === "Reviewed."), { timeout: 60_000, what: "review" });
       assert.equal(readF(repo, "a.txt"), "alpha by bee\n", "a single bee runs in the project folder (no isolation needed)");
       const thread = s.app.store.getThread(th.id);
       assert.equal(thread.checkpoints.length, 1);

@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
-import { KEY_SHAPES_ALL, KEY_SHAPE_STARTS, SERVICE_TOKENS_ALL, SERVICE_TOKEN_STARTS, createKeyBlockFilter, maskKeyBlocks } from "./secret_patterns.mjs";
+import { ESCAPE_END, ESCAPE_HALF, ESCAPE_MAX, KEY_SHAPES_ALL, KEY_SHAPE_STARTS, SERVICE_TOKENS_ALL, SERVICE_TOKEN_STARTS, createKeyBlockFilter, maskKeyBlocks, withTokenBoundaries } from "./secret_patterns.mjs";
 import { backupFile } from "./data_layout.mjs";
 import { createSafeJson, isPlainObject, isStoreUnavailable, STORE_UNAVAILABLE, wrongShape } from "./safe_json_store.mjs";
 import { writeFileAtomic } from "./state_store.mjs";
@@ -46,14 +46,17 @@ function assertBlobName(name) {
 // the case classes must stay strict; "Bearer" itself is matched in any case).
 const BEARER_WORD = "\\b([Bb][Ee][Aa][Rr][Ee][Rr]\\s+)";
 const tokenShape = (cls, min) => `(?=${cls}*[0-9]|(?=${cls}*[a-z])(?=${cls}*[A-Z])${cls}{20,})${cls}{${min},}`;
-const BEARER_TOKEN = new RegExp(`${BEARER_WORD}${tokenShape("[A-Za-z0-9._~+/-]", 16)}=*`, "g");
-const BEARER_TOKEN_SHORT = new RegExp(`${BEARER_WORD}${tokenShape("[A-Za-z0-9_.-]", 8)}`, "g");
+const BEARER_TOKEN = withTokenBoundaries(new RegExp(`${BEARER_WORD}${tokenShape("[A-Za-z0-9._~+/-]", 16)}=*`));
+const BEARER_TOKEN_SHORT = withTokenBoundaries(new RegExp(`${BEARER_WORD}${tokenShape("[A-Za-z0-9_.-]", 8)}`));
+const SHORT_KEY = withTokenBoundaries(/\b(sk|ek|rk|pk)-[A-Za-z0-9_\-*.]{6,}/);
+/** v1.1.11: OpenAI (two forms), GitHub and Google keys, behind a colour code or an escaped line end too. */
+const WORKER_KEYS = [/\bsk-(?:proj-|svcacct-|admin-)[A-Za-z0-9_-]{20,}/, /\bsk-[A-Za-z0-9]{32,}\b/, /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})/, /\bAIza[0-9A-Za-z_-]{35}/].map((re) => withTokenBoundaries(re));
 
 /** Remove any occurrence of secrets from a message (defence in depth for upstream error texts). */
 export function redactSecrets(text, secrets = []) {
   let s = String(text ?? "");
   for (const k of secrets) if (k && k.length >= 8) s = s.split(k).join("[redacted]");
-  return s.replace(/\b(sk|ek|rk|pk)-[A-Za-z0-9_\-*.]{6,}/g, "[redacted]").replace(BEARER_TOKEN_SHORT, "$1[redacted]");
+  return s.replace(SHORT_KEY, "[redacted]").replace(BEARER_TOKEN_SHORT, "$1[redacted]");
 }
 
 /**
@@ -70,12 +73,9 @@ export function scrubWorkerText(text, secrets = []) {
   for (const re of SERVICE_TOKENS_ALL) s = s.replace(re, "[redacted]"); // GitLab, Slack, npm, Hugging Face (DAT-16)
   s = maskKeyBlocks(s); // v1.1.10: a private key, from its first line to its last
   for (const [re, as] of KEY_SHAPES_ALL) s = s.replace(re, as); // v1.1.10: AWS, Stripe, OpenAI, sign-in tokens, passwords in addresses and npm lines
+  s = s.replace(/sk-ant-[A-Za-z0-9_-]{8,}/gi, "[redacted]");
+  for (const re of WORKER_KEYS) s = s.replace(re, "[redacted]");
   return s
-    .replace(/sk-ant-[A-Za-z0-9_-]{8,}/gi, "[redacted]")
-    .replace(/\bsk-(?:proj-|svcacct-|admin-)[A-Za-z0-9_-]{20,}/g, "[redacted]")
-    .replace(/\bsk-[A-Za-z0-9]{32,}\b/g, "[redacted]")
-    .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})/g, "[redacted]")
-    .replace(/\bAIza[0-9A-Za-z_-]{35}/g, "[redacted]")
     // v1.2.26 audit R3: a Bearer token needs a digit, or >= 20 chars in MIXED case, so prose ("Bearer
     // token-based-authentication") and paths ("bearer src/auth/middleware.js") are left alone
     .replace(BEARER_TOKEN, "$1[redacted]")
@@ -98,7 +98,8 @@ const CRED_CHAR = /[A-Za-z0-9._~+/=\-?&:%]/;
 /** Well-known credential prefixes (lower-case; compared case-insensitively). */
 const CRED_PREFIXES = Object.freeze(["bearer", "sk-", "xsk-", "ek-", "rk-", "pk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "aiza", ...KEY_SHAPE_STARTS, ...SERVICE_TOKEN_STARTS]);
 /** v1.1.10: these two may hold signs that end a run of credential characters: a password in an address, and an npm line. */
-const OPEN_VALUE = /(?::\/\/[^\s/@"'<>${}]{1,1024}|(?<![.\w])_auth(?:Token)?(?:\s{0,8}|\s{0,8}=\s{0,8}["']?[^\s"']{0,1024}))$/;
+const OPEN_VALUE = withTokenBoundaries(/(?::\/\/[^\s/@"'<>${}]{1,1024}|(?<![.\w])_auth(?:Token)?(?:\s{0,8}|\s{0,8}=\s{0,8}["']?[^\s"']{0,1024}))$/, "");
+const OPEN_BEARER = withTokenBoundaries(/\bbearer\s+$/, "i");
 /** The same before a stop: the first half of "://" too, behind the name of a protocol. */
 const OPEN_ADDRESS = /\b(?:(?:https?|wss?|ftps?|sftp|ssh|git|smtps?|imaps?|ldaps?|amqps?|rediss?|mysql|mariadb|mssql|postgres(?:ql)?|mongodb(?:\+srv)?):|[A-Za-z][\w+.-]{1,20}:\/{1,2})$/i;
 const URL_SECRET_PARAM = /[?&](?:key|api_key|apikey|access_token|token)=?$|[?&](?:key|api_key|apikey|access_token|token)=[^&\s"'<>#]*$/i;
@@ -111,11 +112,12 @@ export function looksLikeCredentialStart(tail, secrets = []) {
   const t = String(tail || "");
   if (!t) return false;
   if (/^\s*bearer\b/i.test(t) || /\bbearer\s*$/i.test(t)) return true;
-  if (URL_SECRET_PARAM.test(t) || OPEN_VALUE.test(t) || OPEN_ADDRESS.test(t)) return true;
+  if (URL_SECRET_PARAM.test(t) || OPEN_VALUE.test(t) || OPEN_ADDRESS.test(t) || OPEN_BEARER.test(t) || ESCAPE_HALF.test(t.slice(-ESCAPE_MAX))) return true;
+  const escapes = /[\u001b\\]/.test(t); // v1.1.11: a key can start right behind a colour code or an escaped line end
   const low = t.toLowerCase();
   const secs = (Array.isArray(secrets) ? secrets : []).filter((k) => typeof k === "string" && k.length >= 8);
   for (let k = 0; k < t.length; k++) {
-    if (k > 0 && /[A-Za-z0-9]/.test(t[k - 1])) {
+    if (k > 0 && /[A-Za-z0-9]/.test(t[k - 1]) && !(escapes && ESCAPE_END.test(t.slice(Math.max(0, k - ESCAPE_MAX), k)))) {
       // stored secrets can start anywhere (no word boundary needed)
       const piece = t.slice(k);
       if (secs.some((sec) => sec.startsWith(piece) || piece.startsWith(sec))) return true;
@@ -138,10 +140,13 @@ export function createStreamScrubber(scrub = (s) => s, { maxHold = 8192, overflo
     let i = s.length;
     while (i > 0 && CRED_CHAR.test(s[i - 1])) i--;
     // ... and a "Bearer " right before it, so the Bearer pattern still sees its token in the same piece
-    const m = /\bbearer\s+$/i.exec(s.slice(0, i));
+    const m = OPEN_BEARER.exec(s.slice(0, i));
     if (m) i = m.index;
     const open = OPEN_VALUE.exec(s.slice(-2100));
     if (open) i = Math.min(i, s.length - open[0].length);
+    // v1.1.11: ... and the colour code or backslash right before it, whole or half: without it nobody sees that a key starts there
+    const code = ESCAPE_HALF.exec(s.slice(Math.max(0, i - ESCAPE_MAX), i));
+    if (code) i -= code[0].length;
     if (s.length - i > maxHold) {
       // giant credential-character run: release all but <= maxHold chars, preferably at a non-credential character
       const floor = s.length - maxHold; const limit = s.length - overflowKeep;

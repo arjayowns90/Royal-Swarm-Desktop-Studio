@@ -32,7 +32,7 @@ const sidecars = (p) => ["", ...DB_LOGS].map((s) => p + s);
 function writeMarkerAtomic(markerPath) {
   const tmp = `${markerPath}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
   const fd = fs.openSync(tmp, "w");
-  try { fs.writeSync(fd, V2_MARKER_CONTENT); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  try { fs.writeFileSync(fd, V2_MARKER_CONTENT); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   try { withRetry(() => fs.renameSync(tmp, markerPath)); } catch (e) { rmIfExists(tmp); throw e; }
 }
 

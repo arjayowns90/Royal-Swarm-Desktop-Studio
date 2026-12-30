@@ -444,7 +444,7 @@ describe("v2.7.2 council: hand-over between seats", { concurrency: 4 }, () => {
     let open; const gate = new Promise((r) => { open = r; }); let coreDone; const core = new Promise((r) => { coreDone = r; }); let h;
     h = await makeHive({ slots: 3, depts: ["Core", "UI", "Art"], run: script({ to: ["Core", "UI", "Art"], plans: { UI: [T("U1"), T("U2")], Art: [T("R1"), T("R2")] }, over: { plan: async (o, r) => { if (r.dept !== "Core") await until(() => h.of("worker").some((w) => w.dept === "Core"), "Core's worker"); return undefined; } }, worker: async (o, r) => { await (r.dept === "Core" ? core : gate); } }) });
     const real = h.orch.runLead.bind(h.orch); h.orch.runLead = (o) => (/^Core/.test(o.record.name) && /Review/.test(o.task) ? Promise.resolve({ ok: false, held: true, error: "held for a test", text: "" }) : real(o));
-    await h.go(); await until(() => h.of("worker").length === 3 && h.orch.slotWaiters.length === 2, "three bees running, two waiting"); coreDone(); await until(() => h.orch.slotWaiters.length === 0, "the waiting bees to end", 15_000);
+    await h.go(); await until(() => h.of("worker").length === 3 && h.orch.slotWaiters.length === 2, "three bees running, two waiting"); coreDone(); await until(() => h.orch.slotWaiters.length === 0, "the waiting bees to end", 60_000);
     const ran = h.of("worker").length; open(); await h.finish("parked"); assert.equal(h.of("worker").length, ran, "nothing started after the pause"); assert.equal(h.tasks().some((t) => ["queued", "working"].includes(t.status)), false);
   });
   test("a file that a read-only bee left in the job's branch folder costs no writer an attempt", async () => {

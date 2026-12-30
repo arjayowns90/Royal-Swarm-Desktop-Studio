@@ -34,7 +34,7 @@ import { productionGateOf } from "./production_gate.mjs";
 import { hashFiles } from "./proof_capture.mjs";
 import { seatModels } from "./discovery.mjs";
 import { hungRunFeedback } from "./run_watch.mjs";
-import { isScoutItem, isToollessQueenRunner, pickForTask, pickLead, withRoutingPrefs, workerSeatBlock } from "./router.mjs";
+import { isScoutItem, isToollessQueenRunner, pickedSeatBlock, pickForTask, pickLead, seatOnSave, withRoutingPrefs, workerSeatBlock } from "./router.mjs";
 import { effectiveSpecialty, normalizeSpecialty, specialtyChoices } from "./specialties.mjs";
 import { applyPlannedOps, normalizeProjectStudio } from "./state_store.mjs";
 import { coveredByGrant, detectGameEngine, effectiveAuditChanges, fencedChanges, insideGitFolder, normalizeDeptPath, ownedInside, resolveOwner, scanRepoForSuggestions, settleFence, toProjectRel } from "./studio_ownership.mjs";
@@ -3629,8 +3629,18 @@ const needOpenGate = (store, projectId, kind, paths) => {
 const holdReason = (store, orch, gated = null) => (store.getProtocol() === "wind_down" ? "wind_down" : orch().updateHold ? "update_hold" : gated && gateRefusal(store, ...gated) ? "production_gate" : null);
 /** A seat that was refused before it started never counts as an attempt or a cycle. */
 const orHeld = (r) => {
+  if (r?.held && r.holdReason === "seat_save") throw heldError("seat_save", r.error);
   if (r?.held) throw heldError(/wind_down/.test(r.error || "") ? "wind_down" : "update_hold", r.error);
   return r;
+};
+
+/** v1.1.11 (WRK-42): a climb or marathon keeps its seats for hours. Is one of them on SAVE by now? Asked without waiting. */
+const saveHold = (store, seats) => (seats.some((s) => s && seatOnSave(store.state?.priorities, s, s.model)) ? "seat_save" : null);
+/** The same question on a fresh router state, right before a run and before anything is written for it. Never swaps the seat: Resume picks new ones. */
+const needFreeSeat = async (store, orch, seat) => {
+  const state = await Promise.resolve().then(() => orch().routerState()).catch(() => null);
+  const why = pickedSeatBlock(store.state?.priorities, state, seat, seat.model);
+  if (why) throw heldError("seat_save", `${seat.label || seat.id} may not run now: ${why}`);
 };
 
 /** Why a paused climb or marathon cannot go on yet (cycle_engine.mjs quota reasons). */
@@ -3818,6 +3828,7 @@ export function createHoneyClimbService({ store, orchestrator, registry, worktre
     const { spec } = run;
     const usage = (seat, r) => store.recordDetachedUsage({ projectId: run.projectId, workerId: r.workerId, provider: seat.id, model: seat.model, taskType: "climb", durationMs: r.durationMs, usage: r.usage });
     const worker = async ({ attempt, feedback, trackRun }) => { // the engine itself has already counted this launch
+      await needFreeSeat(store, orch, seats.worker);
       const r = await orch().runJobSeat({
         provider: seats.worker, readOnly: false, cwd: wt.cwd, projectId: run.projectId, threadId: run.threadId, role: "climb", task: `🍯 ${oneLine(spec.title || spec.goal, 120)}`, record: { name: "Climb bee", deptId: run.deptId, climbRunId: run.id, attempt },
         prompt: [`Improve one measured result. Goal: ${spec.goal}`, `Edit only: ${spec.owns.join(", ")}. Never touch the check, the reference or anything else. Do not use git and do not start other agents.`, spec.verifier ? `Royal-Swarm measures it with: ${[spec.verifier.cmd, ...(spec.verifier.args || [])].join(" ")} (${spec.verifier.direction || "higher"} is better${spec.verifier.target != null ? `, target ${spec.verifier.target}` : ""}).` : "", NO_POPUP_RULES, missingFilesNote(wt.missingFiles), `Attempt ${attempt}. Make one focused change.`, feedback ? `Last attempt: ${JSON.stringify(feedback).slice(0, 3000)}` : ""].filter(Boolean).join("\n"),
@@ -3828,6 +3839,7 @@ export function createHoneyClimbService({ store, orchestrator, registry, worktre
       return climbWorkerResult(r);
     };
     const critic = seats.critic && (async ({ goal, reference, A, B, trackRun }) => {
+      await needFreeSeat(store, orch, seats.critic);
       const dir = path.join(dataDir, "climbs", run.id, newId("critic"));
       fs.mkdirSync(dir, { recursive: true });
       try {
@@ -3850,7 +3862,7 @@ export function createHoneyClimbService({ store, orchestrator, registry, worktre
     const p = runClimb({
       armory, registry, workspace: createGitWorkspace({ root: wt.path, isolated: true }), cwd: wt.cwd, worker, workerProvider: seats.worker.id, ...(critic ? { critic, criticProvider: seats.critic.id } : {}),
       getUsage, quotaPools: [seats.worker.id, seats.critic?.id].filter(Boolean), jobId: run.id, ...(armToken ? { armToken } : {}), ...(resume ? { resume } : {}),
-      launchHold: () => holdReason(store, orch, [run.projectId, "honey_climb", spec.owns]),
+      launchHold: () => holdReason(store, orch, [run.projectId, "honey_climb", spec.owns]) || saveHold(store, [seats.worker, seats.critic]),
       onEvent: (e) => {
         if (e.type === "rendered" && !need(run.id).spent?.state?.firstRenderReviewed) saveCapture(run.id, e);
         if (e.type === "decision") patchSpent(run.id, { guardsOk: e.reason !== "guard_failed" });
@@ -4215,6 +4227,7 @@ export function createEverBuzzService({ store, orchestrator, registry, worktrees
     let lastSnapshot = null;
     let changes = Number(/changes:(\d+)/.exec(resumeFrom?.state.mark || "")?.[1]) || 0;
     const runCycle = async ({ cycle, feedback, charge, trackRun }) => {
+      await needFreeSeat(store, orch, seats.worker);
       const before = workspace ? await workspace.checkpoint() : null;
       if (!workspace) {
         const snap = await studio.takeSnapshot(project, { owns: dept?.owns, runId: run.id, attempt: cycle });
@@ -4247,7 +4260,7 @@ export function createEverBuzzService({ store, orchestrator, registry, worktrees
     const p = runBuzz({
       registry, cwd, runCycle, spec: run.spec, jobId: run.id, userInitiated: true, launchesPerCycle: 1, quotaPools: [seats.worker.id],
       measureProgress: async () => plannedMark() ?? (workspace ? workspace.checkpoint() : `changes:${changes}`),
-      getUsage: usageFor(run), launchHold: () => holdReason(store, orch, [run.projectId, "ever_buzz", dept?.owns]), ...(resumeFrom ? { resume: resumeFrom } : {}), onEvent: () => push(run.id),
+      getUsage: usageFor(run), launchHold: () => holdReason(store, orch, [run.projectId, "ever_buzz", dept?.owns]) || saveHold(store, [seats.worker]), ...(resumeFrom ? { resume: resumeFrom } : {}), onEvent: () => push(run.id),
     }).then(async (r) => {
       patchSpent(run.id, { state: r.state }, { status: r.status, reason: r.outcome || null });
       if (r.status !== "parked") await settle(run, r);

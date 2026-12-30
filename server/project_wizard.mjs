@@ -572,11 +572,11 @@ export function createProjectWizardService({ store, orchestrator, studio, dataDi
     return questions.length ? { ok: true, source: "ai", questions, providerId: pick.provider.id } : builtin("The AI's answer could not be read.");
   }
 
-  async function conceptFromSeat({ provider, slotId, prompt, signal }) {
+  async function conceptFromSeat({ provider, slotId, prompt, signal, overrideSave = false }) {
     return withStage(async (stage) => {
       const startedAt = Date.now();
       const text = [buildCapabilityPromptPrefix("image_gen", { optionId: "gemini" }), "", `Save the finished picture in your current working folder as ${slotId}.png. Create no other files and change nothing outside that folder.`, "", prompt].join("\n");
-      const r = await runSeat({ provider, prompt: text, cwd: stage, readOnly: false, task: "Guided Creator: concept art" }, { timeoutMs: conceptTimeoutMs, signal });
+      const r = await runSeat({ provider, prompt: text, cwd: stage, readOnly: false, task: "Guided Creator: concept art", overrideSave }, { timeoutMs: conceptTimeoutMs, signal });
       const note = (imageProduced) => { try { onImageRun?.({ providerId: provider.id, res: r, imageProduced, runId: r.workerId || null, workerId: r.workerId || null, startedAt }); } catch { /* the picture matters more */ } };
       if (!r.ok) { note(false); return { ok: false, error: oneLine(r.error, 300) || "the image run failed" }; }
       const own = []; // the working folder first, then a file Antigravity kept in its own artifact folder
@@ -625,7 +625,7 @@ export function createProjectWizardService({ store, orchestrator, studio, dataDi
     for (const id of order) {
       if (signal?.aborted) throw httpError(409, "Cancelled.");
       refuseIfPaused();
-      const r = id === "gemini" ? await conceptFromSeat({ provider: b.provider, slotId, prompt, signal }) : await conceptFromApi({ optionId: id, prompt, signal });
+      const r = id === "gemini" ? await conceptFromSeat({ provider: b.provider, slotId, prompt, signal, overrideSave: wanted === "gemini" }) : await conceptFromApi({ optionId: id, prompt, signal });
       if (r.ok) return { ok: true, slotId, name: r.name, url: `/api/attachments/${r.name}`, prompt, backend: id, ...(errors.length ? { notice: `${errors.join(" ")} Another image service was used.` } : {}) };
       errors.push(`${id === "gemini" ? "Gemini" : imageToolOption(id).label}: ${r.error}.`);
       if (r.cancelled) { stopped = true; break; } // a stopped picture never moves on to another (maybe paid) service

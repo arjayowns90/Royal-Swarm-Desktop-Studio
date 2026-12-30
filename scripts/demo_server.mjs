@@ -11,6 +11,9 @@ import { pathToFileURL } from "node:url";
 import { startServer } from "../server/index.mjs";
 import * as runners from "../server/runners.mjs";
 
+// Never a word through the speakers from a scripted run (server/voice.mjs silentTts()).
+process.env.ROYALSWARM_SILENT_TTS ??= "1";
+
 const H = 3.6e6;
 const WEEK = 168 * H;
 

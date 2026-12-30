@@ -6,6 +6,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { safeSlice } from "./context_meter.mjs";
 import { backupFile } from "./data_layout.mjs";
+import { STORE_UNAVAILABLE, markWriteFailure } from "./safe_json_store.mjs";
 import { writeFileAtomic } from "./state_store.mjs";
 import { DEFAULT_HOMEPAGE } from "../web/address_bar.js";
 
@@ -17,6 +18,8 @@ export const DOWNLOADS_MAX = 500;
 export const BROWSER_SAVE_DEBOUNCE_MS = 500;
 /** Download states that reach disk; live "progress" ticks stay in memory only. */
 export const DOWNLOAD_PERSIST_STATES = Object.freeze(["started", "paused", "resumed", "done", "failed", "canceled"]);
+/** The answer to an edit that would put one page into one folder twice (409). Trying again does not help, unlike with STORE_UNAVAILABLE. */
+export const BOOKMARK_DUPLICATE = "BOOKMARK_DUPLICATE";
 const DOWNLOAD_STATES = Object.freeze(["started", "progress", "paused", "resumed", "done", "failed", "canceled"]);
 export const SEARCH_ENGINE_IDS = Object.freeze(["google", "duckduckgo", "bing", "brave", "perplexity", "custom"]);
 export const TRACKING_LEVELS = Object.freeze(["none", "basic", "balanced", "strict"]);
@@ -300,8 +303,9 @@ export function deleteSelector(query, body = {}) {
   if (!body || typeof body !== "object" || Array.isArray(body)) throw httpErr("a JSON object is required");
   const picked = {};
   for (const name of ["id", "sinceMs", "all"]) {
-    const asked = query.getAll(name); const inBody = Object.hasOwn(body, name) && body[name] !== null && !(name === "all" && body.all === false);
-    if (asked.length + (inBody ? 1 : 0) > 1) throw httpErr(`${name} was given more than once`);
+    const asked = query.getAll(name); const stated = Object.hasOwn(body, name) && body[name] !== null;
+    const inBody = stated && !(name === "all" && body.all === false); // "all": false next to an id says nothing, but next to ?all=1 it contradicts it
+    if (asked.length + (stated ? 1 : 0) > 1) throw httpErr(`${name} was given more than once`);
     if (!asked.length && !inBody) continue;
     const raw = inBody ? body[name] : asked[0];
     if (name === "id") { if (typeof raw !== "string" || !raw.trim()) throw httpErr("id must be the id of one entry"); picked.id = raw; }
@@ -319,6 +323,48 @@ export function deleteSelector(query, body = {}) {
 function removedBy({ id = null, sinceMs = null, all = false } = {}, when) {
   if ((id !== null) + (sinceMs !== null) + (all !== false) !== 1 || (id !== null && (typeof id !== "string" || !id)) || (sinceMs !== null && !(Number.isFinite(sinceMs) && sinceMs > 0)) || (all !== false && all !== true)) throw httpErr("name exactly one of id, sinceMs or all");
   return (row) => all || (id !== null ? row.id === id : (row[when] || 0) >= sinceMs);
+}
+
+/** Takes the matching rows out of one list. The counts are those of the same list, before and after. */
+function dropRows(d, list, gone) {
+  const before = d[list].length;
+  d[list] = d[list].filter((row) => !gone(row));
+  return { removed: before - d[list].length, remaining: d[list].length };
+}
+/** One visit: the same page within 10 s is the same visit, otherwise it counts up. The page goes to the front of the list. */
+function applyHistoryVisit(d, { id, url, title, favicon, now }) {
+  const at = d.history.findIndex((h) => h.url === url);
+  const prev = at >= 0 ? d.history.splice(at, 1)[0] : null;
+  const item = prev
+    ? { ...prev, title: title || prev.title, favicon: favicon || prev.favicon, visitedAt: now, visitCount: (prev.visitCount || 1) + (now - (prev.visitedAt || 0) > 10_000 ? 1 : 0) }
+    : { id, url, title, favicon, visitedAt: now, visitCount: 1 };
+  d.history.unshift(item);
+  if (d.history.length > HISTORY_MAX) d.history.length = HISTORY_MAX;
+  return item;
+}
+/** One report about a download. idx: where it was in the list, -1 = it is new. */
+function applyDownload(d, { id, name, url, path: filePath, state, receivedBytes, totalBytes, dangerous, now }) {
+  const idx = d.downloads.findIndex((x) => x.id === id);
+  if (idx < 0) {
+    const item = { id, name, url, path: filePath, state, receivedBytes, totalBytes, dangerous, startedAt: now, finishedAt: null };
+    d.downloads.unshift(item);
+    if (d.downloads.length > DOWNLOADS_MAX) d.downloads.length = DOWNLOADS_MAX;
+    return { item, idx, prevState: null };
+  }
+  const prev = d.downloads[idx];
+  const item = {
+    ...prev,
+    name: name || prev.name,
+    url: url || prev.url,
+    path: filePath || prev.path,
+    state,
+    receivedBytes: receivedBytes || prev.receivedBytes,
+    totalBytes: totalBytes || prev.totalBytes,
+    dangerous: dangerous || prev.dangerous,
+    finishedAt: ["done", "failed", "canceled"].includes(state) ? now : prev.finishedAt,
+  };
+  d.downloads[idx] = item;
+  return { item, idx, prevState: prev.state };
 }
 
 const RESERVED_NAME_RE = /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9]|lpt[0-9]) *(?:\.|$)/i;
@@ -378,9 +424,19 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
   // nothing is written over it until then. A damaged file is copied to the backups first, and only then replaced.
   let data = defaultData();
   let unread = false;
-  const later = []; // while the file could not be read: each single change of the user, as a function that makes it in what the file held
-  /** A change that must reach the saved data too. What was only added is found by comparing (joined()). */
-  const change = (make) => { if (unread) later.push(make); make(data); };
+  // v1.1.11: while the file could not be read, only what happens by itself waits here: visits and downloads, as { key, apply(data, row), row }. They are played
+  // back on what the file held. A change the user asked for never waits: it is refused with 409, and what was refused never happens later.
+  const later = [];
+  // An entry is { key, apply, row }. A newer report of the same download takes the place of the older one, but what only the older one knew (its
+  // size, its name, when it began) stays. Never more than HISTORY_MAX entries: the oldest visit goes first, a download only when there is no visit.
+  const record = (key, apply, row, { replace = false } = {}) => {
+    if (!unread) return apply(data, row);
+    const last = replace ? later.findLastIndex((x) => x.key === key) : -1;
+    if (last >= 0) later[last] = { key, apply, row: { ...row, ...Object.fromEntries(Object.entries(later[last].row).filter(([k, v]) => v && (k === "now" || !row[k]))) } };
+    else later.push({ key, apply, row });
+    if (later.length > HISTORY_MAX) later.splice(Math.max(0, later.findIndex((x) => x.key === "visit")), 1);
+    return apply(data, row);
+  };
   let damaged = false;
   try {
     let text = "";
@@ -400,23 +456,21 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
     if (unread) {
       const text = readSaved();
       const saved = text.trim() ? parse(text) : defaultData();
-      if (saved) { for (const make of later) make(saved); data = joined(data, saved); }
+      if (saved) { for (const { apply, row } of later) apply(saved, row); data = saved; } // a visit finds its saved row, with its id and its count
       if (!saved || repaired) damaged = true;
       later.length = 0;
       unread = false;
     }
     if (damaged) keepDamaged();
   }
-  /** An entry is looked up by its id: when the file can be read by now, the saved ones count already. */
-  function catchUp() { if (unread) { try { settleSaved(); } catch { /* still not readable: the save says so */ } } }
-  /** What the user added since the start, on top of what the file held. Settings, the profile and what was deleted are in `saved` already (later). */
-  function joined(mine, saved) {
-    const plus = (key, id, max) => [...mine[key], ...saved[key].filter((x) => !mine[key].some((y) => id(y) === id(x)))].slice(0, max);
-    return {
-      ...saved,
-      history: plus("history", (h) => h.url, HISTORY_MAX), bookmarks: plus("bookmarks", (b) => `${b.folder}\0${b.url}`, BOOKMARKS_MAX), downloads: plus("downloads", (d) => d.id ?? d.name, DOWNLOADS_MAX),
-    };
-  }
+  const WHAT = "Your browser data";
+  const busy = (cause) => Object.assign(new Error(`${WHAT} cannot be read right now, so nothing was changed. Another program may be using browser_data.json. Try again in a moment.`, { cause }), { status: 409, code: STORE_UNAVAILABLE });
+  /** Before a list is shown: the saved one, never the empty stand-in from a start with a locked file. A damaged file that cannot be copied yet can still be shown. */
+  function readable() { if (unread) { try { settleSaved(); } catch (e) { if (unread) throw busy(e); } } }
+  /** Before a change: the saved data is in memory, and a damaged original is copied. */
+  function writable() { try { settleSaved(); } catch (e) { throw busy(e); } }
+  /** Before something is only noted down: read it if that works by now. */
+  function catchUp() { try { readable(); } catch { /* it waits in `later` */ } }
 
   // v2.4.2 (DAT-07): compact JSON (no pretty-print), explicit user actions write at once, routine updates are debounced
   // (.unref()'d timer) and flush() (server close / POST /api/shutdown) writes anything pending synchronously.
@@ -424,19 +478,35 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
   let dirty = false;
   let writes = 0;
   const waitMs = Number.isFinite(debounceMs) && debounceMs >= 0 ? debounceMs : BROWSER_SAVE_DEBOUNCE_MS;
-  function save() {
-    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
-    dirty = false;
+  /** The one place that writes the file. Everything noted down before is in `data` as well, so nothing is pending after it. */
+  function persist(data) {
     try {
       fs.mkdirSync(dir, { recursive: true });
-      settleSaved();
       writeFileAtomic(dataPath, JSON.stringify(data));
-      writes++;
-    } catch (e) { dirty = true; throw e; } // kept pending: the next save / flush() retries it
+    } catch (e) { throw markWriteFailure(e, WHAT, "browser_data.json"); }
+    writes++;
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    dirty = false;
+  }
+  function save() {
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    try { writable(); persist(data); } catch (e) { dirty = true; throw e; } // kept pending: the next save / flush() retries it
+  }
+  /**
+   * v1.1.11: one change the user asked for, all or nothing. make() works on a copy and may refuse (400, 404, 409); the copy counts only when it is on the
+   * disk. A change that failed leaves no trace: not in memory, not in what is still to be written. worth(): false = there is nothing to write.
+   */
+  function commit(make, worth = () => true) {
+    writable();
+    const next = structuredClone(data);
+    const out = make(next);
+    if (worth(out)) persist(next);
+    data = next;
+    return out;
   }
   function scheduleSave() {
     dirty = true;
-    if (waitMs <= 0) { save(); return; }
+    if (waitMs <= 0) { try { save(); } catch { /* retried by flush() */ } return; }
     if (saveTimer) return;
     saveTimer = setTimeout(() => { saveTimer = null; if (dirty) { try { save(); } catch { /* retried by flush() */ } } }, waitMs);
     saveTimer.unref?.();
@@ -454,6 +524,7 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
 
     // ---- History
     getHistory({ q = "", limit = 200 } = {}) {
+      readable();
       const needle = cleanText(q, 200).toLowerCase();
       const cap = Math.max(1, Math.min(1000, Number(limit) || 200));
       const rows = needle
@@ -468,39 +539,21 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
       if (!url) return null;
       const title = cleanText(entry?.title || "", 240);
       const favicon = cleanHttpUrl(entry?.favicon || "", 2048);
-      const now = Number(entry?.visitedAt) || Date.now();
-      // Merge consecutive duplicate visit within 10s, otherwise insert newest-first while tracking visitCount
-      const existingIdx = data.history.findIndex((h) => h.url === url);
-      let item;
-      if (existingIdx >= 0) {
-        const prev = data.history[existingIdx];
-        item = {
-          ...prev,
-          title: title || prev.title,
-          favicon: favicon || prev.favicon,
-          visitedAt: now,
-          visitCount: (prev.visitCount || 1) + (now - (prev.visitedAt || 0) > 10_000 ? 1 : 0),
-        };
-        data.history.splice(existingIdx, 1);
-      } else {
-        item = { id: newId("h"), url, title, favicon, visitedAt: now, visitCount: 1 };
-      }
-      data.history.unshift(item);
-      if (data.history.length > HISTORY_MAX) data.history.length = HISTORY_MAX;
+      const visit = { id: newId("h"), url, title, favicon, now: Number(entry?.visitedAt) || Date.now() };
+      catchUp();
+      const item = record("visit", applyHistoryVisit, visit);
       scheduleSave(); // a page load's title + loaded visits coalesce into one write
       return item;
     },
 
     deleteHistory(which) {
       const gone = removedBy(which, "visitedAt");
-      const before = data.history.length;
-      change((d) => { d.history = d.history.filter((h) => !gone(h)); });
-      if (data.history.length !== before || unread) save();
-      return { removed: before - data.history.length, remaining: data.history.length };
+      return commit((d) => dropRows(d, "history", gone), (r) => r.removed > 0);
     },
 
     // ---- Bookmarks
     getBookmarks() {
+      readable();
       const folders = [...new Set(data.bookmarks.map((b) => b.folder).filter(Boolean))].sort((a, b) => a.localeCompare(b));
       return { bookmarks: data.bookmarks.slice(), folders };
     },
@@ -511,169 +564,173 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
       const title = cleanText(entry?.title || url, 200) || url;
       const folder = cleanText(entry?.folder || "", 120);
       const favicon = cleanHttpUrl(entry?.favicon || "", 2048);
-      // Update existing bookmark with same URL & folder rather than duplicating
-      const existing = data.bookmarks.find((b) => b.url === url && b.folder === folder);
-      if (existing) {
-        existing.title = title;
-        if (favicon) existing.favicon = favicon;
-        save();
-        return existing;
-      }
-      if (data.bookmarks.length >= BOOKMARKS_MAX) throw httpErr(`at most ${BOOKMARKS_MAX} bookmarks can be saved`);
-      const item = { id: newId("bm"), title, url, folder, favicon, createdAt: Date.now() };
-      data.bookmarks.push(item);
-      save();
-      return item;
+      return commit((d) => {
+        // Update existing bookmark with same URL & folder rather than duplicating
+        const existing = d.bookmarks.find((b) => b.url === url && b.folder === folder);
+        if (existing) {
+          existing.title = title;
+          if (favicon) existing.favicon = favicon;
+          return existing;
+        }
+        if (d.bookmarks.length >= BOOKMARKS_MAX) throw httpErr(`at most ${BOOKMARKS_MAX} bookmarks can be saved`);
+        const item = { id: newId("bm"), title, url, folder, favicon, createdAt: Date.now() };
+        d.bookmarks.push(item);
+        return item;
+      });
     },
 
     updateBookmark(id, patch = {}) {
-      catchUp();
-      const item = data.bookmarks.find((b) => b.id === id);
-      if (!item) throw httpErr("bookmark not found", 404);
-      if ("url" in patch) {
-        const u = cleanHttpUrl(patch.url);
-        if (!u) throw httpErr("bookmark URL must be http:// or https://");
-        item.url = u;
-      }
-      if ("title" in patch) item.title = cleanText(patch.title, 200) || item.url;
-      if ("folder" in patch) item.folder = cleanText(patch.folder, 120);
-      if ("favicon" in patch) item.favicon = cleanHttpUrl(patch.favicon, 2048);
-      save();
-      return item;
+      return commit((d) => {
+        const item = d.bookmarks.find((b) => b.id === id);
+        if (!item) throw httpErr("bookmark not found", 404);
+        const url = "url" in patch ? cleanHttpUrl(patch.url) : item.url;
+        if (!url) throw httpErr("bookmark URL must be http:// or https://");
+        const folder = "folder" in patch ? cleanText(patch.folder, 120) : item.folder;
+        // v1.1.11: a move onto another bookmark is refused. Two equal ones that an older version made can still be renamed and moved apart.
+        const moved = url !== item.url || folder !== item.folder;
+        if (moved && d.bookmarks.some((b) => b.id !== id && b.url === url && b.folder === folder))
+          throw Object.assign(httpErr(`This page is already saved in ${folder ? `the folder "${folder}"` : "the bookmarks bar"}. Nothing was changed.`, 409), { code: BOOKMARK_DUPLICATE });
+        item.url = url;
+        item.folder = folder;
+        if ("title" in patch) item.title = cleanText(patch.title, 200) || item.url;
+        if ("favicon" in patch) item.favicon = cleanHttpUrl(patch.favicon, 2048);
+        return item;
+      });
     },
 
     deleteBookmark(id) {
-      catchUp();
-      const before = data.bookmarks.length;
-      change((d) => { d.bookmarks = d.bookmarks.filter((b) => b.id !== id); });
-      if (data.bookmarks.length === before) throw httpErr("bookmark not found", 404);
-      save();
-      return { ok: true, id };
+      return commit((d) => {
+        if (!dropRows(d, "bookmarks", (b) => b.id === id).removed) throw httpErr("bookmark not found", 404);
+        return { ok: true, id };
+      });
     },
 
     importBookmarks(content) {
       const parsed = parseBookmarksImport(content);
-      const seen = new Set(data.bookmarks.map((b) => `${b.folder}\0${b.url}`));
-      let added = 0; let skipped = 0;
-      for (const b of parsed) {
-        const key = `${b.folder}\0${b.url}`;
-        if (seen.has(key) || data.bookmarks.length >= BOOKMARKS_MAX) { skipped++; continue; }
-        seen.add(key);
-        data.bookmarks.push({ id: newId("bm"), title: b.title, url: b.url, folder: b.folder, favicon: "", createdAt: b.createdAt });
-        added++;
-      }
-      if (added) save();
-      return { added, skipped, total: data.bookmarks.length, bookmarks: data.bookmarks.slice() };
+      return commit((d) => {
+        const seen = new Set(d.bookmarks.map((b) => `${b.folder}\0${b.url}`));
+        let added = 0; let skipped = 0;
+        for (const b of parsed) {
+          const key = `${b.folder}\0${b.url}`;
+          if (seen.has(key) || d.bookmarks.length >= BOOKMARKS_MAX) { skipped++; continue; }
+          seen.add(key);
+          d.bookmarks.push({ id: newId("bm"), title: b.title, url: b.url, folder: b.folder, favicon: "", createdAt: b.createdAt });
+          added++;
+        }
+        return { added, skipped, total: d.bookmarks.length, bookmarks: d.bookmarks.slice() };
+      }, (r) => r.added > 0);
     },
 
     // ---- v1.3.16 Unified Multi-Browser Merge (single seamless experience + duplicate conflict labels)
     mergeUnifiedImport({ bookmarks = [], history = [] } = {}) {
-      let bookmarksAdded = 0;
-      let bookmarksSkipped = 0;
-      let bookmarksConflicts = 0;
-      let historyAdded = 0;
-      let historyMerged = 0;
-      let historySkipped = 0;
-      let dirty = false;
+      let touched = false;
+      return commit((d) => {
+        let bookmarksAdded = 0;
+        let bookmarksSkipped = 0;
+        let bookmarksConflicts = 0;
+        let historyAdded = 0;
+        let historyMerged = 0;
+        let historySkipped = 0;
 
-      // Bookmarks: exact (url + title) deduplicates silently; same URL w/ different title or same title in same folder w/ different URL is kept & tagged
-      for (const raw of Array.isArray(bookmarks) ? bookmarks : []) {
-        const url = cleanHttpUrl(raw?.url);
-        if (!url) { bookmarksSkipped++; continue; }
-        const title = cleanText(raw?.title || url, 200) || url;
-        const folder = cleanText(raw?.folder || "", 120);
-        const sourceLabel = cleanText(raw?.sourceLabel || "", 60);
-        const titleKey = title.toLowerCase();
+        // Bookmarks: exact (url + title) deduplicates silently; same URL w/ different title or same title in same folder w/ different URL is kept & tagged
+        for (const raw of Array.isArray(bookmarks) ? bookmarks : []) {
+          const url = cleanHttpUrl(raw?.url);
+          if (!url) { bookmarksSkipped++; continue; }
+          const title = cleanText(raw?.title || url, 200) || url;
+          const folder = cleanText(raw?.folder || "", 120);
+          const sourceLabel = cleanText(raw?.sourceLabel || "", 60);
+          const titleKey = title.toLowerCase();
 
-        const exact = data.bookmarks.find((b) => b.url === url && (b.title || "").toLowerCase() === titleKey);
-        if (exact) {
-          bookmarksSkipped++;
-          continue;
+          const exact = d.bookmarks.find((b) => b.url === url && (b.title || "").toLowerCase() === titleKey);
+          if (exact) {
+            bookmarksSkipped++;
+            continue;
+          }
+          if (d.bookmarks.length >= BOOKMARKS_MAX) {
+            bookmarksSkipped++;
+            continue;
+          }
+          const sameUrl = d.bookmarks.find((b) => b.url === url);
+          const sameTitle = !sameUrl && title !== url
+            ? d.bookmarks.find((b) => (b.folder || "") === folder && (b.title || "").toLowerCase() === titleKey && b.url !== url)
+            : null;
+
+          let conflict = "";
+          if (sameUrl) {
+            conflict = "Duplicate · different title";
+            bookmarksConflicts++;
+          } else if (sameTitle) {
+            conflict = "Duplicate · different URL";
+            bookmarksConflicts++;
+          }
+
+          const item = {
+            id: newId("bm"),
+            title,
+            url,
+            folder,
+            favicon: cleanHttpUrl(raw?.favicon || "", 2048),
+            createdAt: Number(raw?.createdAt) || Date.now(),
+            ...(conflict ? { conflict, conflictSource: sourceLabel } : {}),
+          };
+          d.bookmarks.push(item);
+          bookmarksAdded++;
+          touched = true;
         }
-        if (data.bookmarks.length >= BOOKMARKS_MAX) {
-          bookmarksSkipped++;
-          continue;
-        }
-        const sameUrl = data.bookmarks.find((b) => b.url === url);
-        const sameTitle = !sameUrl && title !== url
-          ? data.bookmarks.find((b) => (b.folder || "") === folder && (b.title || "").toLowerCase() === titleKey && b.url !== url)
-          : null;
 
-        let conflict = "";
-        if (sameUrl) {
-          conflict = "Duplicate · different title";
-          bookmarksConflicts++;
-        } else if (sameTitle) {
-          conflict = "Duplicate · different URL";
-          bookmarksConflicts++;
+        // History: merge by exact URL (keep newest visit timestamp & best title)
+        const histByUrl = new Map(d.history.map((h) => [h.url, h]));
+        for (const raw of Array.isArray(history) ? history : []) {
+          const url = cleanHttpUrl(raw?.url);
+          if (!url) { historySkipped++; continue; }
+          const title = cleanText(raw?.title || "", 240);
+          const visitedAt = Number(raw?.visitedAt) || Date.now();
+          const visitCount = Math.max(1, Number(raw?.visitCount) || 1);
+          const existing = histByUrl.get(url);
+          if (existing) {
+            let changed = false;
+            if (!existing.title && title) { existing.title = title; changed = true; }
+            if (visitedAt > (existing.visitedAt || 0)) {
+              existing.visitedAt = visitedAt;
+              if (title) existing.title = title;
+              changed = true;
+            }
+            if (visitCount > (existing.visitCount || 1)) {
+              existing.visitCount = visitCount;
+              changed = true;
+            }
+            if (changed) { historyMerged++; touched = true; }
+            else historySkipped++;
+          } else {
+            const item = { id: newId("h"), url, title, favicon: "", visitedAt, visitCount };
+            d.history.push(item);
+            histByUrl.set(url, item);
+            historyAdded++;
+            touched = true;
+          }
         }
 
-        const item = {
-          id: newId("bm"),
-          title,
-          url,
-          folder,
-          favicon: cleanHttpUrl(raw?.favicon || "", 2048),
-          createdAt: Number(raw?.createdAt) || Date.now(),
-          ...(conflict ? { conflict, conflictSource: sourceLabel } : {}),
+        if (historyAdded > 0 || historyMerged > 0) {
+          d.history.sort((a, b) => (b.visitedAt || 0) - (a.visitedAt || 0));
+          if (d.history.length > HISTORY_MAX) d.history.length = HISTORY_MAX;
+        }
+
+        return {
+          bookmarksAdded,
+          bookmarksSkipped,
+          bookmarksConflicts,
+          historyAdded,
+          historyMerged,
+          historySkipped,
+          totalBookmarks: d.bookmarks.length,
+          totalHistory: d.history.length,
         };
-        data.bookmarks.push(item);
-        bookmarksAdded++;
-        dirty = true;
-      }
-
-      // History: merge by exact URL (keep newest visit timestamp & best title)
-      const histByUrl = new Map(data.history.map((h) => [h.url, h]));
-      for (const raw of Array.isArray(history) ? history : []) {
-        const url = cleanHttpUrl(raw?.url);
-        if (!url) { historySkipped++; continue; }
-        const title = cleanText(raw?.title || "", 240);
-        const visitedAt = Number(raw?.visitedAt) || Date.now();
-        const visitCount = Math.max(1, Number(raw?.visitCount) || 1);
-        const existing = histByUrl.get(url);
-        if (existing) {
-          let changed = false;
-          if (!existing.title && title) { existing.title = title; changed = true; }
-          if (visitedAt > (existing.visitedAt || 0)) {
-            existing.visitedAt = visitedAt;
-            if (title) existing.title = title;
-            changed = true;
-          }
-          if (visitCount > (existing.visitCount || 1)) {
-            existing.visitCount = visitCount;
-            changed = true;
-          }
-          if (changed) { historyMerged++; dirty = true; }
-          else historySkipped++;
-        } else {
-          const item = { id: newId("h"), url, title, favicon: "", visitedAt, visitCount };
-          data.history.push(item);
-          histByUrl.set(url, item);
-          historyAdded++;
-          dirty = true;
-        }
-      }
-
-      if (historyAdded > 0 || historyMerged > 0) {
-        data.history.sort((a, b) => (b.visitedAt || 0) - (a.visitedAt || 0));
-        if (data.history.length > HISTORY_MAX) data.history.length = HISTORY_MAX;
-      }
-
-      if (dirty) save();
-      return {
-        bookmarksAdded,
-        bookmarksSkipped,
-        bookmarksConflicts,
-        historyAdded,
-        historyMerged,
-        historySkipped,
-        totalBookmarks: data.bookmarks.length,
-        totalHistory: data.history.length,
-      };
+      }, () => touched);
     },
 
     // ---- v1.3.16 Cached Google Profile Badge (public avatar/name/email detected from live Google/YouTube pages)
     getGoogleProfile() {
+      readable();
       return { ...data.googleProfile };
     },
 
@@ -682,18 +739,21 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
         ...(patch && typeof patch === "object" ? patch : {}),
         updatedAt: Date.now(),
       });
-      const prev = data.googleProfile || normalizeGoogleProfile(null);
-      const changed = prev.signedIn !== next.signedIn
-        || prev.name !== next.name
-        || prev.email !== next.email
-        || prev.avatarUrl !== next.avatarUrl;
-      change((d) => { d.googleProfile = { ...next }; });
-      if (changed || unread) save(); // rare (sign-in / sign-out), so it stays an immediate write
-      return { ...data.googleProfile };
+      let changed = false;
+      return commit((d) => {
+        const prev = d.googleProfile || normalizeGoogleProfile(null);
+        changed = prev.signedIn !== next.signedIn
+          || prev.name !== next.name
+          || prev.email !== next.email
+          || prev.avatarUrl !== next.avatarUrl;
+        d.googleProfile = next;
+        return { ...next };
+      }, () => changed); // rare (sign-in / sign-out), so it stays an immediate write
     },
 
     // ---- Downloads
     getDownloads() {
+      readable();
       return { items: data.downloads.slice() };
     },
 
@@ -709,46 +769,26 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
       const totalBytes = Math.max(0, Number(entry?.totalBytes) || 0);
       const dangerous = Boolean(entry?.dangerous);
       const now = Date.now();
-      const idx = data.downloads.findIndex((d) => d.id === id);
-      let item;
-      let prevState = null;
-      if (idx >= 0) {
-        const prev = data.downloads[idx];
-        prevState = prev.state;
-        item = {
-          ...prev,
-          name: name || prev.name,
-          url: url || prev.url,
-          path: filePath || prev.path,
-          state,
-          receivedBytes: receivedBytes || prev.receivedBytes,
-          totalBytes: totalBytes || prev.totalBytes,
-          dangerous: dangerous || prev.dangerous,
-          finishedAt: ["done", "failed", "canceled"].includes(state) ? now : prev.finishedAt,
-        };
-        data.downloads[idx] = item;
-      } else {
-        item = { id, name, url, path: filePath, state, receivedBytes, totalBytes, dangerous, startedAt: now, finishedAt: null };
-        data.downloads.unshift(item);
-        if (data.downloads.length > DOWNLOADS_MAX) data.downloads.length = DOWNLOADS_MAX;
-      }
+      const row = { id, name, url, path: filePath, state, receivedBytes, totalBytes, dangerous, now };
+      catchUp();
+      const { item, idx, prevState } = record(`download ${id}`, applyDownload, row, { replace: state === "progress" && data.downloads.some((d) => d.id === id && d.state === "progress") });
       // v2.4.2 (DAT-07): only a new download or a state change (paused / resumed / done / failed / canceled) is written;
       // progress ticks stay in memory (the next real write or flush() carries the latest bytes)
-      if (idx < 0 || (state !== prevState && DOWNLOAD_PERSIST_STATES.includes(state))) save();
-      else dirty = true;
+      try {
+        if (idx < 0 || (state !== prevState && DOWNLOAD_PERSIST_STATES.includes(state))) save();
+        else dirty = true;
+      } catch { /* the file is in use: the row stays pending, and the next save or flush() writes it */ }
       return item;
     },
 
     deleteDownloads(which) {
       const gone = removedBy(which, "startedAt");
-      const before = data.downloads.length;
-      change((x) => { x.downloads = x.downloads.filter((d) => !gone(d)); });
-      if (data.downloads.length !== before || unread) save();
-      return { removed: before - data.downloads.length, remaining: data.downloads.length };
+      return commit((d) => dropRows(d, "downloads", gone), (r) => r.removed > 0);
     },
 
     // ---- Settings, Per-Site Zoom & Site Permissions
     getSettings() {
+      readable();
       return {
         settings: { ...data.settings },
         siteZoom: { ...data.siteZoom },
@@ -759,15 +799,11 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
     updateSettings(patch = {}) {
       if (!patch || typeof patch !== "object") throw httpErr("settings patch must be an object");
       const rawSettings = patch.settings && typeof patch.settings === "object" ? patch.settings : patch;
-      normalizeBrowserSettings(rawSettings, data.settings); // a bad value throws here, before anything is changed
-      const mine = structuredClone(patch); // each of the three only touches the names that are in the patch
-      const raw = mine.settings && typeof mine.settings === "object" ? mine.settings : mine;
-      change((d) => {
-        d.settings = normalizeBrowserSettings(raw, d.settings);
-        if ("siteZoom" in mine) d.siteZoom = normalizeSiteZoom(mine.siteZoom, d.siteZoom);
-        if ("sitePermissions" in mine) d.sitePermissions = normalizeSitePermissions(mine.sitePermissions, d.sitePermissions);
+      commit((d) => { // each of the three only touches the names that are in the patch
+        d.settings = normalizeBrowserSettings(rawSettings, d.settings);
+        if ("siteZoom" in patch) d.siteZoom = normalizeSiteZoom(patch.siteZoom, d.siteZoom);
+        if ("sitePermissions" in patch) d.sitePermissions = normalizeSitePermissions(patch.sitePermissions, d.sitePermissions);
       });
-      save();
       return this.getSettings();
     },
   };

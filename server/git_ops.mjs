@@ -7,7 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { execHiddenAsync } from "./subprocess.mjs";
-import { git, repoRoot, headCommit, safeRelPath, isSafeRef, resolveBaseBranch, parseNameStatusZ } from "./checkpoints.mjs";
+import { git, repoRoot, headCommit, parentInsideRepo, safeRelPath, isSafeRef, resolveBaseBranch, parseNameStatusZ } from "./checkpoints.mjs";
 import { TOO_LARGE_CODE, heavyStaged } from "./uncommitted_files.mjs";
 
 export const COMMIT_MESSAGE_MAX = 5000;
@@ -220,6 +220,8 @@ export async function revertFiles(projectPath, { paths } = {}) {
   const root = await needRoot(projectPath);
   const realRoot = fs.realpathSync(root);
   if (!(await headCommit(root))) throw fail(`There is no earlier version of ${clean.length === 1 ? clean[0] : "these files"} to go back to, because this project has no commit yet. Nothing was changed.`, 409);
+  /** v1.1.11: a file is deleted only at its own place. Behind a folder link it is another file, which nobody asked to discard. */
+  const noLink = (rel, target) => { if (!parentInsideRepo(realRoot, target)) throw fail(`${rel} was not deleted, because a folder on the way to it is a link or cannot be read, and links are never followed. Nothing was changed for this file.`, 409); };
   const reverted = [];
   for (const rel of clean) {
     const st = await gitOnPaths(root, ["status", "--porcelain=v1", "-z"], [rel], "revert");
@@ -244,6 +246,7 @@ export async function revertFiles(projectPath, { paths } = {}) {
           const tRel = path.relative(realRoot, tReal);
           if (!tRel || tRel.startsWith("..") || path.isAbsolute(tRel)) throw fail(`path escapes repository root: ${rel}`, 403);
         }
+        noLink(rel, target);
         fs.rmSync(target, { recursive: false, force: true });
       }
       reverted.push(rel);
@@ -259,14 +262,11 @@ export async function revertFiles(projectPath, { paths } = {}) {
       continue;
     }
     if (code.startsWith("A")) {
-      // Newly staged file not in HEAD: unstage first, then remove working-tree copy inside repo
-      await gitOnPaths(root, ["reset", "--quiet", "HEAD"], [rel], "revert");
+      // Newly staged file not in HEAD: unstage first, then remove working-tree copy inside repo. The place is checked before anything is unstaged
       const target = path.resolve(realRoot, rel);
-      if (fs.existsSync(target)) {
-        const parentReal = fs.realpathSync(path.dirname(target));
-        const pRel = path.relative(realRoot, parentReal);
-        if (!pRel.startsWith("..") && !path.isAbsolute(pRel)) fs.rmSync(target, { recursive: false, force: true });
-      }
+      noLink(rel, target);
+      await gitOnPaths(root, ["reset", "--quiet", "HEAD"], [rel], "revert");
+      if (fs.existsSync(target)) { noLink(rel, target); fs.rmSync(target, { recursive: false, force: true }); }
       reverted.push(rel);
       continue;
     }

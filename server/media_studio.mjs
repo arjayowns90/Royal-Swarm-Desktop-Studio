@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { AMD_NOTICE, CUSTOM_NODE_WARNING, EXPERIMENTAL_VIDEO_NOTICE, STARTER_IMAGE, createComfyBridge, fillWorkflow, normalizeComfyUrl, parseWorkflow } from "./comfy_bridge.mjs";
+import { safeSlice } from "./context_meter.mjs"; // v1.1.11 (M2b): a cut never leaves half an emoji
 import { checkWorkflow, templateById, templateList, templatesReady } from "./comfy_templates.mjs";
 import { paidServerReport } from "./extensions.mjs";
 import { createGpuExport, exportCodec, CODEC_NAMES } from "./ffmpeg_gpu_export.mjs"; // v2.16.0 (MED-10)
@@ -33,7 +34,7 @@ const UNCERTAIN = "Refused or uncertain \u2014 check the Higgsfield website befo
 const NOT_STARTED = "The generation was not started.";
 export const PAID_POLL = Object.freeze({ firstMs: 5000, maxMs: 20_000, totalMs: 45 * 60_000 });
 const err = (status, message, code, extra = {}) => Object.assign(new Error(message), { status, code, ...extra });
-const short = (e) => (e?.status ? String(e.message).split("\n")[0].slice(0, 300) : "something went wrong");
+const short = (e) => (e?.status ? safeSlice(String(e.message).split("\n")[0], 0, 300) : "something went wrong");
 
 export function createMediaStudio({
   store, dataDir, homeDir, keystore, orchestrator, listRuns, checkHardware, getProtocol, emit = () => {}, refreshSecrets = async () => {}, voice = () => null, localImage = () => null,
@@ -298,7 +299,7 @@ export function createMediaStudio({
     const run = lib.runs.create({ projectId, shotId, provider: "local_image", status: "running", label: localState().label, outputKind: "image" }); changed(projectId); let end;
     try {
       const r = await lease.lend(held.id, () => service.generate({ prompt: c.prompt, ...megapixel(c) }, { signal, workerId: held.id }));
-      if (r.ok && !signal.aborted) { const a = await lib.assets.intake([Buffer.from(r.base64, "base64")], { projectId, group: "render", name: `${shot.title || "Picture"}.png`, origin: "Local picture generator", kinds: ["image"], signal }); joinShot(shotId, a.id); end = { status: "done", assetIds: [a.id] }; } else end = r.cancelled || signal.aborted ? { status: "stopped", message: "Stopped." } : { status: "failed", message: String(r.error || "it did not work").slice(0, 300) };
+      if (r.ok && !signal.aborted) { const a = await lib.assets.intake([Buffer.from(r.base64, "base64")], { projectId, group: "render", name: `${shot.title || "Picture"}.png`, origin: "Local picture generator", kinds: ["image"], signal }); joinShot(shotId, a.id); end = { status: "done", assetIds: [a.id] }; } else end = r.cancelled || signal.aborted ? { status: "stopped", message: "Stopped." } : { status: "failed", message: safeSlice(r.error || "it did not work", 0, 300) };
     } catch (e) { end = signal.aborted ? { status: "stopped", message: "Stopped." } : { status: "failed", message: short(e) }; }
     while (signal.aborted && service.running && !closed) await new Promise((r) => setTimeout(r, 100)); // a stopped generator still holds the video memory until its process is gone
     setRun(run.id, end); return end;
@@ -332,7 +333,7 @@ export function createMediaStudio({
    */
   function unknownOpen(price) {
     const r = lib.runs.open().find((x) => x.provider === "higgsfield" && store.getProject?.(x.projectId) && (x.status === "unknown" || (price.kind !== "known" && x.price?.kind !== "known"))); if (!r) return;
-    throw err(409, `one Higgsfield run in the project "${String(store.getProject(r.projectId).name || "").slice(0, 80)}" is still open and may have used credits; check or close it there first`, "unknown_open");
+    throw err(409, `one Higgsfield run in the project "${safeSlice(store.getProject(r.projectId).name || "", 0, 80)}" is still open and may have used credits; check or close it there first`, "unknown_open");
   }
   /** Exactly what one click would send, rebuilt from the saved shot every time. Read-only. */
   async function paidRequest({ projectId, shotId, kind = "video", model = "" }) {
@@ -414,7 +415,7 @@ export function createMediaStudio({
 
   // ==== Shot drafts from the chat ====
   const lastQueen = (threadId) => { const t = store.getThread?.(threadId); return t ? { thread: t, msg: (store.getMessages(threadId) || []).filter((m) => m.role === "queen" || m.role === "assistant").at(-1) || null } : null; };
-  function drafts({ projectId, threadId }) { lib.project(projectId); const q = lastQueen(String(threadId || "")); if (!q || q.thread.projectId !== projectId || !q.msg) return { count: 0, messageId: null, shots: [] }; const shots = parseShotDrafts(q.msg.text); return { count: shots.length, messageId: q.msg.id, shots: shots.map((s) => ({ title: s.title, action: s.action.slice(0, 200) })) }; }
+  function drafts({ projectId, threadId }) { lib.project(projectId); const q = lastQueen(String(threadId || "")); if (!q || q.thread.projectId !== projectId || !q.msg) return { count: 0, messageId: null, shots: [] }; const shots = parseShotDrafts(q.msg.text); return { count: shots.length, messageId: q.msg.id, shots: shots.map((s) => ({ title: s.title, action: safeSlice(s.action, 0, 200) })) }; }
   function importDrafts({ projectId, boardId, threadId, messageId }) { const q = lastQueen(String(threadId || "")); if (!q || q.thread.projectId !== projectId || !q.msg || q.msg.id !== messageId) throw err(409, "the Queen has answered again since; look at the new drafts", "stale"); const list = parseShotDrafts(q.msg.text); if (!list.length) throw err(409, "there are no shots in her last answer", "no_drafts"); const out = lib.shots.createMany({ projectId, boardId, list }); changed(projectId); return out; }
 
   // ==== Stopping ====

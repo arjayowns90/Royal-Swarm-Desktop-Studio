@@ -266,8 +266,10 @@ export function savedCopyPath({ dataDir, snapshotId, relPath }) {
 function writeJsonDurable(fp, value) {
   const tmp = `${fp}.${rand(6)}.tmp`;
   const fd = fs.openSync(tmp, "wx");
-  try { fs.writeFileSync(fd, JSON.stringify(value)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-  fs.renameSync(tmp, fp);
+  try {
+    try { fs.writeFileSync(fd, JSON.stringify(value)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.renameSync(tmp, fp);
+  } catch (e) { try { fs.unlinkSync(tmp); } catch { /* the first error counts */ } throw e; }
 }
 
 /** Load a snapshot manifest by id. Throws an Error with `code` when it is missing or damaged. */
@@ -459,7 +461,7 @@ function openJournal(fp) {
   fs.mkdirSync(path.dirname(fp), { recursive: true });
   return (entry) => {
     const fd = fs.openSync(fp, "a");
-    try { fs.writeSync(fd, `${JSON.stringify({ at: Date.now(), ...entry })}\n`); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    try { fs.writeFileSync(fd, Buffer.from(`${JSON.stringify({ at: Date.now(), ...entry })}\n`, "utf8")); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   };
 }
 

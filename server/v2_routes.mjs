@@ -12,8 +12,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { createSafeJson, isPlainObject, isStoreUnavailable, wrongShape } from "./safe_json_store.mjs";
-import { isUserVisibleThread } from "./state_store.mjs";
+import { STORE_UNAVAILABLE, createSafeJson, isPlainObject, isStoreUnavailable, publicMessageOf, wrongShape } from "./safe_json_store.mjs";
+import { isUserVisibleThread, writeFileAtomic } from "./state_store.mjs";
 import { SEAT_TO_CLI, seatToCli, cliIdsFromWorkers, createCliLock } from "./cli_lock.mjs";
 import { MAX_FOCUSED_FIXES, MAX_PIVOTS, productionGateOf } from "./production_gate.mjs";
 import { PREDICATES, validateGlob } from "./methods.mjs";
@@ -225,12 +225,7 @@ export function createWebPushConfig(dataDir) {
       };
     },
     adopt: (v) => { Object.assign(cfg, v || { ...OFF, subscriptions: [] }); },
-    write(doc) {
-      fs.mkdirSync(dataDir, { recursive: true });
-      const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify({ version: 1, ...doc }, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
-      fs.renameSync(tmp, file);
-    },
+    write: (doc) => writeFileAtomic(file, JSON.stringify({ version: 1, ...doc }, null, 2) + "\n", { mode: 0o600, retries: 2 }), // it holds the private push key
   });
   const save = () => disk.save(cfg);
   /** Public view: never the private key, never subscription endpoints / keys. */
@@ -407,12 +402,7 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
     try { engine.load(fs.readFileSync(adblockFile, "utf8")); } catch { /* first run: built-in defaults */ }
     return engine;
   });
-  const saveAdblock = (engine) => {
-    fs.mkdirSync(dataDir, { recursive: true });
-    const tmp = `${adblockFile}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(engine.toJSON(), null, 2) + "\n", "utf8");
-    fs.renameSync(tmp, adblockFile);
-  };
+  const saveAdblock = (engine) => writeFileAtomic(adblockFile, JSON.stringify(engine.toJSON(), null, 2) + "\n");
   // Remote Companion: stores are created on first use; the standalone listener is created only on POST /remote/start.
   let remoteGateway = null; // createRemoteGatewayServer instance once started (close() stops it without importing)
   const remote = lazy(async () => {
@@ -1709,8 +1699,8 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
     try {
       return await route(req, res, url);
     } catch (e) {
-      const status = [400, 401, 404, 409, 413, 415].includes(e?.status) ? e.status : 400;
-      if (!res.headersSent) send(res, status, { error: String(e?.message || e).split("\n")[0].slice(0, 500), ...(isStoreUnavailable(e) ? { code: e.code } : {}) });
+      const locked = isStoreUnavailable(e); const status = locked ? 409 : [400, 401, 404, 409, 413, 415].includes(e?.status) ? e.status : 400;
+      if (!res.headersSent) send(res, status, { error: publicMessageOf(e).split("\n")[0].slice(0, 500), ...(locked ? { code: STORE_UNAVAILABLE } : {}) });
       return true;
     }
   }

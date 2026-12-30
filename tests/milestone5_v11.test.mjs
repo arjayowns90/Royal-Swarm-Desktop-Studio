@@ -446,7 +446,7 @@ describe("TASK 4: FlexLayout tree model", () => {
 });
 
 // ============================================================ customizer: appearance validation + background upload
-const PNG_1PX = Buffer.from("89504e470d0a1a0a0000000d4948445200000001000000010806000000" + "1f15c4890000000d49444154789c6360f8cf000000030101006be2c8b90000000049454e44ae426082", "hex");
+const PNG_1PX = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"); // v1.1.11 (M1b): a whole picture; the old one was a byte short
 const dataUrl = (mime, buf) => `data:${mime};base64,${buf.toString("base64")}`;
 
 describe("visual & surface customizer: settings.appearance validation", () => {

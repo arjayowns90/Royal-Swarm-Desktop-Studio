@@ -143,7 +143,7 @@ export async function run(ctx) {
     if (!cap || Number(cap[1]) > 1000) p.push(`${F}: settled tickets must be capped (MAX_TERMINAL_TICKETS <= 1000)`);
     for (const [name, re] of [["create", /\n\s+create\(\{ command/], ["decide", /\n\s+decide\(id, \{/], ["listPending", /\n\s+listPending\(\)/]]) if (!/prune\(\)/.test(fnBody(gw, re))) p.push(`${F}: ${name}() must prune expired / excess tickets`);
     const verify = fnBody(gw, /\n\s+verify\(token\)/);
-    if (!/DEVICE_LAST_SEEN_SAVE_MS/.test(verify) || /match\.lastSeenAt = t;\s*save\(\);/.test(verify)) p.push(`${F}: verify() must coalesce lastSeenAt writes (>= DEVICE_LAST_SEEN_SAVE_MS)`);
+    if (!/t - onDisk >= DEVICE_LAST_SEEN_SAVE_MS\)\) save\(\);/.test(verify) || /match\.lastSeenAt = t;\s*save\(\);/.test(verify)) p.push(`${F}: verify() must coalesce lastSeenAt writes (>= DEVICE_LAST_SEEN_SAVE_MS)`);
     if (!/handleRemoteApprovals\(\{ devices, approvals, device \}\)/.test(gw)) p.push(`${F}: the listener must pass its already-verified device into handleRemoteApprovals()`);
     if (!/devices\.flush\?\.\(\)/.test(fnBody(gw, /\n\s+async function stop\(\)/))) p.push(`${F}: stop() must flush coalesced device writes`);
     out.push(verdict("v2_modules:remote-approvals-bounded", p));

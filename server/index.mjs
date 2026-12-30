@@ -74,7 +74,7 @@ import { PROOF_LIMITS } from "./methods.mjs";
 import { createFreshStart } from "./fresh_start.mjs"; // v2.12.0 (CTX-05)
 import { proofSeats } from "./studio.mjs";
 import { createStudioServices } from "./studio_services.mjs"; // v2.6.0 Hive Studio, Honey Climb, Ever-Buzz, Council
-import { createCheckpointService, checkpointTree as snapshotTree, checkpointFacts, keptSentence, lfFilesOf, restoreFiles, changedFiles, diffTrees, uncommittedDiff, branchDiff, resolveBaseBranch, repoRoot, findCheckpoint, pushCheckpoint, patchCheckpoint, newCheckpointId, safeRelPath } from "./checkpoints.mjs";
+import { createCheckpointService, checkpointTree as snapshotTree, checkpointFacts, eolFilesOf, ignoredNow, keptSentence, restoreFiles, changedFiles, diffTrees, uncommittedDiff, branchDiff, resolveBaseBranch, repoRoot, findCheckpoint, pushCheckpoint, patchCheckpoint, newCheckpointId, safeRelPath } from "./checkpoints.mjs";
 import * as gitOps from "./git_ops.mjs";
 import { extensionsSnapshot, writeClaudeMcpConfig, discoverMcpServers, toggleExtension, upsertCustomMcp, installPluginFromDir, installPluginFromGithub, uninstallPlugin, loadPluginCss, previewBridge, applyBridge, isPortableSkill, computeReach, BRIDGE_TARGETS, discoverSkills, discoverRules, extensionsSummary, findSkillForSlash, loadSkillBody, PLUGIN_ID_RE, loadRulesText, readGlobalRules, writeGlobalRules, buildRulesImport, globalRuleSources, GLOBAL_RULES_MAX, HMD_RULES_FILE, RULES_TEXT_CAP } from "./extensions.mjs";
 import { scanImportableChats, loadChat, importedKey, importChatIntoStore, autoImportChats, importRootLists, IMPORT_SOURCES, ALL_IMPORT_SOURCES } from "./chat_import.mjs";
@@ -87,10 +87,10 @@ import { createLocalImageService, LOCAL_IMAGE_BODY_MAX, LOCAL_IMAGE_ROUTE, LOCAL
 import { createToolCooldowns, isImageToolLimit } from "./tool_cooldowns.mjs"; // v2.8.4 (HST-12)
 import { createAgentBrowser, isScopedBrowserPath, BROWSER_TOKEN_HEADER } from "./agent_browser.mjs"; // v2.3 (BRW-03/04) one signed-in native Browser
 import { applyPermissionsPatch } from "./browser_approvals.mjs"; // v2.4.4 (BRW-04) revocable approval scopes
-import { createBrowserStore, deleteSelector, savePageFile } from "./browser_store.mjs";
+import { BOOKMARK_DUPLICATE, createBrowserStore, deleteSelector, savePageFile } from "./browser_store.mjs";
 import { detectInstalledBrowsers, importFromBrowsers } from "./browser_import.mjs";
 import { createPasswordVault, isVaultUnreadable } from "./password_vault.mjs";
-import { isStoreUnavailable } from "./safe_json_store.mjs";
+import { STORE_UNAVAILABLE, isStoreUnavailable, publicMessageOf } from "./safe_json_store.mjs";
 import { createEncryptedBackup, inspectEncryptedBackup, stageEncryptedRestore, applyStagedRestore, publishSyncForDataDir, syncStatusForDataDir } from "./backup_sync.mjs"; // v2.0 Pass 1B
 import { createWorkTimerEngine, applyWorkTimersPatch, clearWorkTimers, workTimersView, hhmmOf } from "./work_timers.mjs";
 import { fixGrammar } from "./grammar.mjs";
@@ -1684,19 +1684,24 @@ async function runServer({
       const retryPaths = cp.partialRevertAt && Array.isArray(cp.failedFiles) && cp.failedFiles.length
         ? cp.failedFiles.map((f) => (typeof f === "string" ? f : f?.path)).filter(Boolean)
         : null;
-      const lf = await lfFilesOf(root, (await changedFiles(root, cp.beforeTree, cp.afterTree)).map((f) => f.path).filter(safeRelPath)); // for "Undo again"
-      const out = await restoreFiles(root, cp.beforeTree, cp.afterTree, { onlyPaths: retryPaths?.length ? retryPaths : null, lfPaths: Array.isArray(cp.lfPaths) ? cp.lfPaths : null, beganAt: cp.beganAt ?? null, nested: [...(cp.omitted || []), ...(safety.omitted || [])] });
+      const touched = (await changedFiles(root, cp.beforeTree, cp.afterTree)).map((f) => f.path).filter(safeRelPath);
+      const [eol, ignored] = await Promise.all([eolFilesOf(root, touched), ignoredNow(root)]); // for "Undo again"
+      const listOf = (key) => (Array.isArray(cp[key]) ? cp[key] : null);
+      const out = await restoreFiles(root, cp.beforeTree, cp.afterTree, { onlyPaths: retryPaths?.length ? retryPaths : null, lfPaths: listOf("lfPaths"), crlfPaths: listOf("crlfPaths"), mixedPaths: listOf("mixedPaths"), beganAt: cp.beganAt ?? null, ignoredAtStart: listOf("ignoredAtStart"), ignoredOver: cp.ignoredOver === true, nested: [...(cp.omitted || []), ...(safety.omitted || [])] });
+      // the kept sentence names a link that stays inside the project, and a folder that could not be read
+      const named = out.kept.filter((k) => k.reason === "folder_link" || k.reason === "folder_unreadable");
+      const outside = out.skipped.filter((p) => !named.some((k) => p.startsWith(`${k.path}/`))).length;
       const after = await snapshotTree(root);
       let undo = null;
       if (after.ok && after.tree !== safety.tree) {
         const files = await changedFiles(root, safety.tree, after.tree);
-        undo = { checkpointId: newCheckpointId(), kind: "undo", undoOf: cp.checkpointId, turnIndex: cp.turnIndex ?? null, msgId: null, projectId: cp.projectId || null, root, beforeTree: safety.tree, afterTree: after.tree, at: Date.now(), filesChanged: files.length, files: files.slice(0, 200), ...checkpointFacts({ beganAt, lf, files, omitted: [...(safety.omitted || []), ...(after.omitted || [])] }) };
+        undo = { checkpointId: newCheckpointId(), kind: "undo", undoOf: cp.checkpointId, turnIndex: cp.turnIndex ?? null, msgId: null, projectId: cp.projectId || null, root, beforeTree: safety.tree, afterTree: after.tree, at: Date.now(), filesChanged: files.length, files: files.slice(0, 200), ...checkpointFacts({ beganAt, eol, ignored, files, omitted: [...(safety.omitted || []), ...(after.omitted || [])] }) };
         pushCheckpoint(store, threadId, undo);
         const undoNames = [...(out.restored || []), ...(out.removed || [])].map((x) => (typeof x === "string" ? x : x?.path)).filter(Boolean);
         const undoList = undoNames.length ? ` [${undoNames.slice(0, 8).join(", ")}${undoNames.length > 8 ? ` (+${undoNames.length - 8} more)` : ""}]` : "";
-        const msg = store.addMessage(threadId, { role: "system", text: `↩ Undid this turn's file changes: ${out.restored.length} restored, ${out.removed.length} removed${undoList}${out.skipped?.length ? `, ${out.skipped.length} skipped (folder links outside the project)` : ""}${out.failed?.length ? `, ${out.failed.length} could not be restored (in use or locked?)` : ""}.${keptSentence(out.kept)} (Undo again to bring them back.)`, meta: { checkpoint: { id: undo.checkpointId, filesChanged: undo.filesChanged, undo: true } } });
+        const msg = store.addMessage(threadId, { role: "system", text: `↩ Undid this turn's file changes: ${out.restored.length} restored, ${out.removed.length} removed${undoList}${outside ? `, ${outside} skipped (folder links outside the project)` : ""}${out.failed?.length ? `, ${out.failed.length} could not be restored (in use or locked?)` : ""}.${keptSentence(out.kept)} (Undo again to bring them back.)`, meta: { checkpoint: { id: undo.checkpointId, filesChanged: undo.filesChanged, undo: true } } });
         patchCheckpoint(store, threadId, undo.checkpointId, { msgId: msg.id });
-      } else if (out.kept.length) store.addMessage(threadId, { role: "system", text: `Nothing had to be changed for this Undo.${keptSentence(out.kept)}` });
+      } else if (out.kept.length || outside) store.addMessage(threadId, { role: "system", text: `Nothing ${outside ? "was" : "had to be"} changed for this Undo.${outside ? ` ${outside} skipped (folder links outside the project).` : ""}${keptSentence(out.kept)}` });
       if (out.partial) {
         // v2.2.1: partial undo leaves failed files retryable instead of marking the checkpoint fully reverted.
         patchCheckpoint(store, threadId, cp.checkpointId, { partialRevertAt: Date.now(), failedFiles: out.failed || [], undoCheckpointId: undo?.checkpointId || null });
@@ -2843,7 +2848,7 @@ async function runServer({
         if (!task) return send(res, 404, { error: "Unknown scheduled task" });
         await readBody(req);
         const running = scheduler.run(mm[1]);
-        running.catch((e) => broadcast("error", { error: String(e?.message || e) }));
+        running.catch((e) => broadcast("error", { error: publicMessageOf(e) }));
         // Surface synchronous rejections (e.g. 409 already running) to the caller; otherwise accept and run in background.
         const early = await Promise.race([running.then(() => null, (e) => e), new Promise((r) => setImmediate(() => r(null)))]);
         if (early) throw early;
@@ -3610,7 +3615,7 @@ async function runServer({
           const body = await readBody(req, 16 * 1024 * 1024);
           const mhtml = typeof body?.mhtml === "string" ? body.mhtml : "";
           if (!mhtml) return send(res, 400, { error: "mhtml snapshot is empty" });
-          const cfgDir = browserStore.getSettings().settings.downloadsDir;
+          let cfgDir = ""; try { cfgDir = browserStore.getSettings().settings.downloadsDir; } catch (e) { if (!isStoreUnavailable(e)) throw e; } // the settings cannot be read right now: the page is saved all the same
           const outDir = cfgDir && fs.existsSync(cfgDir) && fs.statSync(cfgDir).isDirectory() ? cfgDir : path.join(dataDir, "saved-pages");
           fs.mkdirSync(outDir, { recursive: true });
           const { name: fileName, path: dest } = savePageFile(outDir, body?.name, mhtml);
@@ -3761,7 +3766,8 @@ async function runServer({
       if (m === "HEAD" && /^\/assets\/bee_buzz\.(?:ogg|mp3|wav)$/.test(rel) && !fs.existsSync(full)) { res.writeHead(204, { "cache-control": "no-cache" }); return res.end(); }
       return await sendFileStream(req, res, full, { headers: { "content-type": MIME[path.extname(full).toLowerCase()] || "application/octet-stream", "cache-control": "no-cache", "x-content-type-options": "nosniff" } });
     } catch (e) {
-      send(res, e.status || 400, { error: String(e?.message || e), ...(isVaultUnreadable(e) || isStoreUnavailable(e) ? { code: e.code } : {}) });
+      const locked = isStoreUnavailable(e); // v1.1.11: a file that cannot be written gets the same answer as one that cannot be read, without its path
+      send(res, locked ? 409 : e.status || 400, { error: publicMessageOf(e), ...(locked ? { code: STORE_UNAVAILABLE } : isVaultUnreadable(e) || e?.code === BOOKMARK_DUPLICATE ? { code: e.code } : {}) });
     }
   });
 

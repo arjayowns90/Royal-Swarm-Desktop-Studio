@@ -15,7 +15,19 @@ import path from "node:path";
 import { backupFile } from "./data_layout.mjs";
 
 export const STORE_UNAVAILABLE = "STORE_UNAVAILABLE";
-export const isStoreUnavailable = (e) => e?.code === STORE_UNAVAILABLE;
+/** A file that cannot be read or written right now: 409 and STORE_UNAVAILABLE in every answer, also when the error kept the code of the system. */
+export const isStoreUnavailable = (e) => e?.code === STORE_UNAVAILABLE || e?.storeUnavailable === true;
+/** What the user may read about an error. The message of a failed write holds the full path, and with it the name of the Windows account. */
+export const publicMessageOf = (e) => String(e?.publicMessage || e?.message || e);
+/**
+ * v1.1.11: a write that failed (locked, full, read-only) gets the same answer as a read that failed. The error itself stays what it was, with its
+ * code (ENOSPC, EPERM). Anything that is no error of the file system is a bug and stays untouched.
+ */
+export function markWriteFailure(e, what, name) {
+  if (!(e instanceof Error) || isStoreUnavailable(e) || !/^E[A-Z0-9]+$/.test(String(e.code ?? ""))) return e;
+  const full = e.code === "ENOSPC" || e.code === "EDQUOT";
+  return Object.assign(e, { status: 409, storeUnavailable: true, publicMessage: `${what} cannot be saved right now, so nothing was changed. ${full ? "The disk is full: free some space" : `Another program may be using ${name}. Wait a moment`}, then try again.` });
+}
 const BUSY_CODES = Object.freeze(["EBUSY", "EACCES", "EPERM"]);
 const WAITS_MS = Object.freeze([20, 40, 80]);
 const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
@@ -99,7 +111,7 @@ export function createSafeJson({ file, dataDir = path.dirname(file), what, decod
     /** Write the new content. A write that fails leaves the old file, and the next look takes it from there. */
     save(payload) {
       if (status === "busy" || (original && !copied)) throw unavailable(`${what} cannot be saved right now, so nothing was changed. Try again in a moment.`, cause);
-      try { write(payload); } catch (e) { stale = true; throw e; }
+      try { write(payload); } catch (e) { stale = true; throw markWriteFailure(e, what, name); }
       status = "ok"; original = null; stale = false;
     },
   };

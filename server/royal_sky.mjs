@@ -12,6 +12,7 @@ import { computeUiaDelta, formatAction, indexBadges, instantMatch, linkRequest, 
 import { createEchoGuard, DEFAULT_MODE, MODES, resolveOpenUrl, SafetyGate, validateOpenUrl } from "./royal_sky_safety.mjs";
 import { createSafeJson, isPlainObject, wrongShape } from "./safe_json_store.mjs";
 import { writeJsonAtomic } from "./state_store.mjs";
+import { silentTts } from "./voice.mjs";
 
 export const ROYAL_SKY_FILE = "royal_sky.json";
 export const TICKET_TTL_MS = 20_000;
@@ -53,6 +54,7 @@ function bindLine(line, values, opts) {
   const valueOf = (name) => {
     if (!Object.hasOwn(values, name) || !String(values[name] ?? "").trim()) throw err(400, `Please fill in "${name}"`, "missing_field");
     const v = String(values[name]); if (v.length > 2000) throw err(400, `"${name}" is too long`);
+    if (!v.isWellFormed()) throw err(400, `"${name}" contains characters that are not allowed`); // half of an emoji
     if (/\{\{|\}\}|[\uE000\uE001\u0000-\u0008\u000b-\u001f\u007f-\u009f]/.test(v) || (/[\n\t]/.test(v) && verb !== "type")) throw err(400, `"${name}" contains characters that are not allowed`);
     if (!asText && !/^#?[\w+.-]{1,40}$/.test(v)) throw err(400, `"${name}" may only hold a number or a key here`);
     return v;
@@ -145,7 +147,8 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
   };
   /** What the log and the spoken text may say about a step: never the typed words, a question, or more of a link than its host. */
   const label = (a) => (a.type === "type" ? `type ${a.text.length} characters` : a.type === "open_url" ? `open ${validateOpenUrl(a.url).host || "a link"}` : a.type === "ask" || a.type === "done" ? a.type : a.type === "click" && a.label ? `click "${a.label}"` : formatAction(a));
-  const say = (s) => { if (s && saved.speakBack) ears.spoke(s); return s; };
+  /** v1.1.11: the switch as it is on disk now, so the first words after a locked start are guarded too. fresh() never throws: Stop always answers. */
+  const say = (s) => { if (s) { disk.fresh(); if (saved.speakBack) ears.spoke(s); } return s; };
 
   // ==== Classify ====
   const windowById = (id) => look?.windows.find((w) => w.hwnd === id) || null;
@@ -258,7 +261,9 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
   function ticket(kind, body) { const t = now(); const payload = JSON.stringify({ v: 1, kind, nonce: crypto.randomBytes(16).toString("hex"), iat: t, exp: t + TICKET_TTL_MS, ...body }); return { payload, sig: signTicket(key, payload) }; }
   /** Signs the step that is due now. Links are opened here and need no ticket. */
   async function issue(s) {
-    const a = s.action; const mine = epoch; const planId = plan.id; s.state = "running"; s.at = now();
+    const a = s.action; const mine = epoch; const planId = plan.id;
+    if (Object.values(a).some((v) => typeof v === "string" && !v.isWellFormed())) throw err(400, "This step contains a character that cannot be typed"); // v1.1.11: what is signed is exactly what was shown
+    s.state = "running"; s.at = now();
     /** After every wait: a stop, another mode or a newer plan ends this step for good. */
     const still = () => { if (mine === epoch && plan?.id === planId && s.state === "running") return; throw stopped ? err(409, "Stopped.", "stopped") : err(409, "This plan is not open any more.", "cancelled"); };
     if (a.type === "open_url") {
@@ -295,7 +300,7 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
   const view = (s) => ({ id: s.id, content: s.action.text ?? s.action.url ?? null, points: s.action.points?.map((p) => [...p]), effect: s.effect || null, hint: s.hint || null, line: s.broken ? s.line : s.badge && !s.pin ? formatAction(s.badge) : formatAction(s.action) || s.line, type: s.action.type, label: s.action.label || null, badge: s.badge?.n ?? null, state: s.state, risk: s.risk, lock: s.lock, reasons: s.reasons || [], codes: s.codes || [], window: s.window ? { title: s.window.title, process: s.window.process } : null, at: s.action.x === undefined ? null : { x: s.action.x, y: s.action.y, x2: s.action.x2, y2: s.action.y2 }, error: s.error || null, sig: s.sig });
   const snapshot = () => (expire(), disk.fresh(), {
     queue: waiting.map((item) => ({ ...item })),
-    mode, stopped, executor: Boolean(key), speakBack: saved.speakBack, showNumbers: saved.showNumbers, planning: planning ? { text: planning.text, steps: planning.steps } : null, lookNeeded: stale || !look,
+    mode, stopped, executor: Boolean(key), speakBack: saved.speakBack, silentTts: silentTts(), showNumbers: saved.showNumbers, planning: planning ? { text: planning.text, steps: planning.steps } : null, lookNeeded: stale || !look,
     plan: plan && { id: plan.id, title: plan.title, source: plan.source, by: plan.by, question: plan.question, summary: plan.summary, steps: plan.steps.map(view), currentId: current()?.id || null },
     look: look && { captureId: look.captureId, width: look.width, height: look.height, at: look.at, window: targetWindow() && { title: targetWindow().title, process: targetWindow().process, elevated: targetWindow().elevated }, elements: look.elements.length, elementsOk: look.elementsOk, redacted: look.redacted }, zoom,
     badges: badges.map(({ n, name, role, x, y, rect }) => ({ n, name, role, x, y, rect })), delta, log: log.slice(0, 60), workflows: saved.workflows.map(({ id, name, lines, fields }) => ({ id, name, lines, fields })),

@@ -99,6 +99,9 @@ export function parseToolArgs(a) {
  */
 export const FULL_TILT_CONFIRM_TTL_MS = 60_000;
 
+/** v1.1.11: a test or a scripted picture run never talks through the speakers. The page asks for this and plays nothing. */
+export const silentTts = (env = process.env) => Boolean(env.ROYALSWARM_SILENT_TTS === "1" || "NODE_TEST_CONTEXT" in env);
+
 export function createVoiceService({ store, keystore, orchestrator, endNow, getUsage = async () => [], getHardware = () => null, onSecretsChanged = () => {}, fetchImpl = (...a) => globalThis.fetch(...a), emit = () => {}, pollMs = 250, now = () => Date.now(), confirmTtlMs = FULL_TILT_CONFIRM_TTL_MS, models = null, sherpa = null, edgeSynth = edgeSynthesize, onSpoken = () => {}, sttSweepMs = STT_SESSION_TTL_MS / 2 } = {}) {
   const voiceSettings = () => migrateVoice(store.state.settings.voice);
   // Server-side confirmation gate for full_tilt: { expiresAt } after the user was asked, else null. A client cannot
@@ -116,7 +119,7 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
       mode: v.mode, realtimeModel: v.realtimeModel, autoMuteSec: v.autoMuteSec, pushToTalkKey: v.pushToTalkKey, pushToTalk: v.pushToTalk, hasOpenAiKey: k.hasOpenAiKey, hasAnthropicKey: k.hasAnthropicKey, toolNames: [...VOICE_TOOL_NAMES], realtimeModels: [...REALTIME_MODELS], keyProtector: keystore.protector,
       // v1.2.34 / v2.2.1 engine switchers + dedicated Read Aloud voice + which offline engines are downloaded and ready
       ttsEngine: v.ttsEngine, readAloudEngine: v.readAloudEngine, sttEngine: v.sttEngine, edgeVoice: v.edgeVoice, inputDeviceId: v.inputDeviceId || "", autoReadAloud: Boolean(v.autoReadAloud), singleAudioAutoPause: v.singleAudioAutoPause !== false, ttsEngines: [...TTS_ENGINES], readAloudEngines: [...READ_ALOUD_ENGINES], sttEngines: [...STT_ENGINES], edgeVoices: [...EDGE_VOICES],
-      streamingStt: [...STREAMING_STT], modelsReady: models ? models.readyMap() : {},
+      streamingStt: [...STREAMING_STT], modelsReady: models ? models.readyMap() : {}, silentTts: silentTts(),
     };
   }
 

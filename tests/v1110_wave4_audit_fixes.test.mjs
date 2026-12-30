@@ -211,7 +211,7 @@ describe("10: long lines without an end cost time by their length, not by its sq
   });
   test("the answers are what they were", () => {
     const W = (...p) => p.join("\\");
-    for (const [t, want] of [[`open "${W("C:", "a b", "c.txt")}" now`, 'open "c.txt" now'], ["'D:/x/y z.gd'", "'y z.gd'"], [`"${W("", "", "?", "C:", "x", "y.txt")}"`, '"y.txt"'], [`"${W("", "", "nas", "share", "f.txt")}"`, '"f.txt"'], ['"C:/"', '""'], ['"C:/one"', '"one"'], ['"C:/dir/"', '""'], [`"C:/a' and "D:/b/c"`, `"C:/a' and "c"`], ['"C:/a\n/b"', '"C:/a\n/b"'], ['"a/b/c"', '"a/b/c"'], ['"C:/a/$&" "C:/b/$1"', '"$&" "$1"']]) assert.equal(withoutPaths(t), want, t);
+    for (const [t, want] of [[`open "${W("C:", "a b", "c.txt")}" now`, 'open "c.txt" now'], [`'${W("D:", "x", "y z.gd").replaceAll("\\", "/")}'`, "'y z.gd'"], [`"${W("", "", "?", "C:", "x", "y.txt")}"`, '"y.txt"'], [`"${W("", "", "nas", "share", "f.txt")}"`, '"f.txt"'], ['"C:/"', '""'], ['"C:/one"', '"one"'], ['"C:/dir/"', '""'], [`"C:/a' and "${W("D:", "b", "c").replaceAll("\\", "/")}"`, `"C:/a' and "c"`], ['"C:/a\n/b"', '"C:/a\n/b"'], ['"a/b/c"', '"a/b/c"'], ['"C:/a/$&" "C:/b/$1"', '"$&" "$1"']]) assert.equal(withoutPaths(t), want, t);
     const pick = (t) => stageOutcome("look_and_design", { finalText: t }).recommendation;
     for (const [t, want] of [["RECOMMENDED: a | b | WHY: c", ["a | b", "c"]], ["RECOMMENDED:  a  |  WHY:  c  |", ["a", "c"]], ["RECOMMENDED: a WHY: c", ["a", "c"]], ["RECOMMENDED: a | COST: 5 | WHY: c | NOTE: d", ["a", "c"]], ["RECOMMENDED: a", ["a", ""]], ["RECOMMENDED: a | WHY:", ["a", ""]]]) assert.deepEqual([pick(t).choice, pick(t).why], want, t); assert.equal(pick("RECOMMENDED: | WHY: c"), null);
   });

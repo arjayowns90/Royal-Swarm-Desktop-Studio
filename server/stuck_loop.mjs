@@ -28,7 +28,7 @@ const SIGNATURE_LINES = 12;
 const LOCATION_LINES = 3;
 const ERROR_LINE_RE = /(?:error|exception)\b|\b(?:fail(?:ed|ure|s)?|assert\w*|expected|panic|fatal|undefined|not ok|cannot|traceback)\b|✖|✗/i;
 /** "app.js:#" in a cleaned line: where it failed. Node's own frames say nothing about the project. */
-const LOCATION_RE = /(?<!node:)\b[\w.-]+\.[a-z]{1,5}(?::#|\(#)/;
+const LOCATION_RE = /\w[.-]{0,200}\.[a-z]{1,5}(?::#|\(#)/; // v1.1.11: finds the same lines, but a long "a.a.a." costs no more than its length
 /** Lines that only count results: they say nothing about which failure it is. */
 const NOISE_LINE_RE = /^(?:[#ℹ]\s*)?(?:tests?|pass(?:ed)?|fail(?:ed)?|suites|skipped|todo|cancelled|duration(?:_ms)?)[\s:=]+[#\d.]+\s*(?:ms|s)?$/i;
 /** Says only THAT something failed ("exit code 1", "npm ERR! errno 1"), or repeats the command ("> node check.mjs"): no evidence of what failed. */
@@ -72,7 +72,7 @@ export function failureSignature({ check = "", text = "" } = {}) {
 /** The end of a failed check's output, without secrets, at most STUCK_TAIL_MAX_CHARS. The error part goes first when both are there. */
 export function failureTail(result, { scrub = scrubWorkerText, max = STUCK_TAIL_MAX_CHARS } = {}) {
   // eslint-disable-next-line no-control-regex
-  const clean = (s) => String(scrub(String(s ?? "")) ?? "").replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim();
+  const clean = (s) => String(scrub(String(s ?? "").replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")) ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim();
   const err = clean(result?.stderr);
   const out = clean(result?.stdout);
   const cut = (s, n) => (s.length > n ? `…${s.slice(-(n - 1))}` : s);

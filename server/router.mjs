@@ -67,6 +67,29 @@ export function fableModelBlock(state, p, model, role = "worker", { exclude = []
   return why ? `the Fable seat is ${why}` : null;
 }
 
+/**
+ * v1.1.11 (WRK-42): is this seat on SAVE right now? `priorities` is the live map (store.state.priorities), read without waiting, so
+ * it also answers for a seat that was picked minutes ago. A seat the map does not name has its own level (prio, or the default of the
+ * catalog). A Fable model on a Claude Code seat follows the Fable seat's SAVE too.
+ */
+export function seatOnSave(priorities, p, model = "") {
+  if (!p) return false;
+  if ((priorities?.[p.id] ?? p.prio ?? p.defaultPrio) === "save") return true;
+  return p.id !== "fable" && (p.id === "claude" || p.runner === "claude") && /fable/i.test(model || p.model || "") && priorities?.fable === "save";
+}
+
+/**
+ * v1.1.11: why a seat that was picked earlier may not start another run (null = it may): SAVE, or a Fable model on Claude Code while
+ * the Fable seat cannot run it. `state` is a fresh router state, or null when it could not be read: then only SAVE decides.
+ * role: "head" for the Queen's own turns, which may use Fable up to the 98 % cap; a worker stops at the reserve before it.
+ */
+export function pickedSeatBlock(priorities, state, p, model = "", role = "worker") {
+  if (!p) return null;
+  const now = state?.providers?.[p.id];
+  if (seatOnSave(priorities, p, model) || now?.prio === "save") return "on SAVE";
+  return state?.providers?.fable ? fableModelBlock(state, { ...p, ...now }, model || p.model, role) : null;
+}
+
 /** v2.5.4 (WRK-19): headless Antigravity (`agy`) seats run without direct Queen tools (`AGY_QUEEN_NO_TOOLS_NOTE`). */
 export const isToollessQueenRunner = (p) => p?.runner === "agy";
 /** v2.8.0: this agy.exe has `--mode plan` (positively detected), so a read-only Lead can read the project's files itself. */

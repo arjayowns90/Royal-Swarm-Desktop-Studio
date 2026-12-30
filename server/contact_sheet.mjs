@@ -1,6 +1,7 @@
 // v2.15.0: contact sheets. All pictures of a live test as one numbered grid. Whoever judges looks at the grid first and opens at
 // most three pictures at full size, so a test with twenty pictures costs one picture and not twenty.
 import crypto from "node:crypto";
+import { safeSlice } from "./context_meter.mjs"; // v1.1.11 (M2b): a cut never leaves half an emoji
 import { mediaProblem } from "./media_shape.mjs";
 
 export const SHEET_MAX_PICTURES = 30;
@@ -26,7 +27,7 @@ export function createContactSheet(shots) {
   const pictures = shots.map((s, i) => {
     const type = pictureType(s.buffer);
     if (!type) throw new Error(`Picture ${i + 1} is not a readable picture`);
-    return { n: i + 1, label: String(s.label || `Picture ${i + 1}`).slice(0, 120), type, buffer: s.buffer, sha256: crypto.createHash("sha256").update(s.buffer).digest("hex") };
+    return { n: i + 1, label: safeSlice(s.label || `Picture ${i + 1}`, 0, 120), type, buffer: s.buffer, sha256: crypto.createHash("sha256").update(s.buffer).digest("hex") };
   });
   const grid = gridOf(pictures.length);
   const opened = new Set();

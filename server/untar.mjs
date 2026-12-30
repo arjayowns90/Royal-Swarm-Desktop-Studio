@@ -163,6 +163,7 @@ export function bunzip2(read, emit, { maxOutputBytes = MAX_EXTRACTED_BYTES } = {
 const octal = (b) => {
   if (b[0] & 0x80) { let v = 0; for (let i = 1; i < b.length; i++) v = v * 256 + b[i]; return v; } // GNU base-256
   const s = b.toString("ascii").replace(/\0.*$/s, "").trim();
+  if (s && !/^[0-7]+$/.test(s)) throw new Error("invalid archive entry size"); // v1.1.11 (A1c): "12x4" is damage, not 12
   return s ? parseInt(s, 8) : 0;
 };
 /** The checksum of a tar header: all 512 bytes, its own field counted as spaces. Old tars added signed bytes, so both sums count. */
@@ -245,7 +246,7 @@ export function createTarSink(destDir, { maxBytes = MAX_EXTRACTED_BYTES, maxFile
           metaBuf.push(Buffer.from(part));
         } else if (fd != null) {
           if (stats.bytes + n > maxBytes) { closeFile(); throw new Error("archive exceeds maximum extracted size"); }
-          fs.writeSync(fd, part); stats.bytes += n;
+          fs.writeFileSync(fd, part); stats.bytes += n;
         }
         left -= n; i += n;
         if (!left) { if (meta) onMetaDone(); else closeFile(); }
@@ -260,10 +261,10 @@ export function createTarSink(destDir, { maxBytes = MAX_EXTRACTED_BYTES, maxFile
   /** The zero blocks at the end, and the padding of the last file, may be missing. A half header or a half file may not. */
   function end() {
     closeFile();
+    if (longName || paxPath) throw new Error("archive ends before the file it announced"); // v1.1.11 (A1b): the end mark does not excuse it
     if (ended) return stats;
     if (left > 0) throw new Error("archive ends in the middle of a file");
     if (head.some((x) => x !== 0)) throw new Error("archive ends in the middle of a header");
-    if (longName || paxPath) throw new Error("archive ends before the file it announced");
     return stats;
   }
   return { feed, end, close: closeFile };

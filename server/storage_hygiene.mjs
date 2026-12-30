@@ -95,8 +95,14 @@ export const OWNED_ATTACHMENT_RE = /^(?:img|imp|gen|brw|wiz)_[\w-]{1,80}\.(?:png
 export const ATTACHMENT_URL_RE = /\/api\/attachments\/([\w-]{1,80}\.(?:png|jpg|gif|webp))/g;
 /** Bare owned file names (paths in bee output / prompts) also count as references: a superset is always safer. */
 const OWNED_NAME_SCAN_RE = /(?<![\w-])((?:img|imp|gen|brw|wiz)_[\w-]{1,80}\.(?:png|jpg|gif|webp))/g;
-/** Temp files our own atomic writers leave behind (state_store, backup_sync, chat import). */
-export const OWNED_TMP_RES = Object.freeze([/\.tmp-\d+-[0-9a-f]{8}$/, /\.\d+\.[0-9a-f]{12}\.tmp$/, /^(?:RoyalSwarm|hivemind)\.db\.(?:backup|restore)-[0-9a-f]{12}\.tmp(?:-wal|-shm|-journal)?$/]);
+/**
+ * Temp files our own atomic writers leave behind (state_store, backup_sync, chat import). The last three are the exact names that older versions
+ * left when a save failed: the Web Push settings (they hold a private key), the plugin list and the ad block lists. Never a bare "*.tmp".
+ */
+export const OWNED_TMP_RES = Object.freeze([
+  /\.tmp-\d+-[0-9a-f]{8}$/, /\.\d+\.[0-9a-f]{12}\.tmp$/, /^(?:RoyalSwarm|hivemind)\.db\.(?:backup|restore)-[0-9a-f]{12}\.tmp(?:-wal|-shm|-journal)?$/,
+  /^remote_web_push\.json\.\d+\.[0-9a-f]{8}\.tmp$/, /^plugins\.json\.\d+\.\d{13}\.tmp$/, /^adblock\.json\.\d+\.tmp$/,
+]);
 /** Working folders of the Guided Project Creator's AI runs and (v2.8.4) of the local image generator; a normal run removes its own, a crash leaves it behind. */
 const WIZARD_STAGE_RE = /^wiz_stage_[\w-]{1,80}$|^limg_stage_[\w-]{1,80}$/;
 const UPDATE_DIR_RE = /^upd-(\d+)\.(\d+)\.(\d+)(?:[-+][\w.]+)?-[\w]{6}$/;
@@ -149,7 +155,7 @@ function writeJsonAtomicSync(fp, obj) {
   fs.mkdirSync(path.dirname(fp), { recursive: true });
   const tmp = `${fp}.tmp-${process.pid}-${rand(4)}`;
   const fd = fs.openSync(tmp, "w");
-  try { fs.writeSync(fd, JSON.stringify(obj, null, 2), null, "utf8"); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  try { fs.writeFileSync(fd, JSON.stringify(obj, null, 2), "utf8"); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   try { fs.renameSync(tmp, fp); } catch (e) { try { fs.unlinkSync(tmp); } catch { /* ignore */ } throw e; }
 }
 

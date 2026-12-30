@@ -9,6 +9,7 @@ export const BLOCKED_OPEN_EXTENSIONS = Object.freeze([
   ".appref-ms", ".settingcontent-ms", ".rdp", ".gadget", ".inf", ".chm", ".dll", ".sys", ".vb", ".appx", ".msix", ".appxbundle", ".msixbundle",
   ".py", ".pyw", ".pyz", ".sh", ".wsc", ".sct", ".xll", ".library-ms", ".search-ms", ".diagcab", ".theme", ".themepack", ".website",
   ".xlsm", ".docm", ".pptm", ".iso", ".img", ".vhd", ".vhdx", ".appinstaller", ".jnlp", ".ps2", ".psc1", ".msh", ".command", ".app", ".pkg", ".desktop", ".appimage",
+  ".pyc", ".pyo", ".pyzw", ".wsb", ".searchconnector-ms", ".xlam", ".xla", ".xltm", ".dotm", ".ppam", ".potm", ".ppsm", ".sldm", ".iqy", ".slk", // v1.1.11
 ]);
 export function blockedForOpen(p) {
   const name = String(p ?? "").replace(/[. ]+$/, "").split(/[\\/]/).pop() || "";

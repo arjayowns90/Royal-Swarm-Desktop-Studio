@@ -2,6 +2,7 @@
 //  - Loopback address only. Nothing is contacted before the user's click, nothing is started or downloaded.
 //  - It only ever stops the job it submitted itself, and only empties ComfyUI's memory while ComfyUI is idle.
 //  - Royal-Swarm cannot stop a job somebody starts on ComfyUI's own page afterwards; the UI says so.
+import { safeSlice } from "./context_meter.mjs"; // v1.1.11 (M2b): a cut never leaves half an emoji
 import { isLoopbackHost } from "./state_store.mjs";
 
 export const COMFY_DEFAULT_URL = "http://127.0.0.1:8188";
@@ -27,7 +28,7 @@ export function normalizeComfyUrl(raw) {
 export function describeDevice(stats) {
   const d = Array.isArray(stats?.devices) ? stats.devices[0] : null;
   if (!d) return { name: "No graphics card reported", vendor: "unknown", vramGb: null, notice: "" };
-  const name = String(d.name || d.type || "").replace(/^(?:cuda|rocm|privateuseone|directml|xpu|mps)(?::\d+)?\s*:?\s*/i, "").replace(/\s*:\s*(?:native|cudaMallocAsync)\s*$/i, "").trim().slice(0, 120);
+  const name = safeSlice(String(d.name || d.type || "").replace(/^(?:cuda|rocm|privateuseone|directml|xpu|mps)(?::\d+)?\s*:?\s*/i, "").replace(/\s*:\s*(?:native|cudaMallocAsync)\s*$/i, "").trim(), 0, 120);
   const vendor = /amd|radeon|instinct/i.test(name) ? "AMD" : /nvidia|geforce|quadro|tesla|\brtx\b|\bgtx\b/i.test(name) ? "NVIDIA" : /intel|arc/i.test(name) ? "Intel" : d.type === "cpu" ? "CPU" : "unknown";
   const vram = Number(d.vram_total);
   return { name: name || "Unknown graphics card", vendor, vramGb: Number.isFinite(vram) && vram > 0 ? Math.round(vram / 1024 ** 3 * 10) / 10 : null, notice: vendor === "AMD" ? AMD_NOTICE : "" };
@@ -120,7 +121,7 @@ export function createComfyBridge({ getUrl, fetchImpl = (...a) => globalThis.fet
     const r = await call(pathName, opts); const text = await r.text().catch(() => { if (opts?.signal?.aborted) throw err(499, "stopped", "stopped"); throw err(502, "ComfyUI does not answer.", "unreachable"); });
     if (text.length > JSON_MAX) throw err(502, "ComfyUI sent an answer that is too large", "bad_answer");
     let j = null; try { j = text ? JSON.parse(text) : {}; } catch { j = null; }
-    if (!r.ok) throw err(502, `ComfyUI refused this${j?.error?.message ? `: ${String(j.error.message).slice(0, 200)}` : ` (HTTP ${r.status})`}`, "refused");
+    if (!r.ok) throw err(502, `ComfyUI refused this${j?.error?.message ? `: ${safeSlice(j.error.message, 0, 200)}` : ` (HTTP ${r.status})`}`, "refused");
     if (j === null) throw err(502, "that address did not answer like ComfyUI", "bad_answer");
     return j;
   }
@@ -133,7 +134,7 @@ export function createComfyBridge({ getUrl, fetchImpl = (...a) => globalThis.fet
     async check({ signal = null } = {}) {
       const stats = await json("/system_stats", { signal }); if (!stats?.system && !stats?.devices) throw err(502, "that address did not answer like ComfyUI", "bad_answer");
       const info = await json("/object_info", { ms: 30_000, signal }); const q = await queue({ signal });
-      return { device: describeDevice(stats), version: String(stats.system?.comfyui_version || "").slice(0, 40), checkpoints: checkpointsOf(info), objectInfo: info, busy: busy(q) };
+      return { device: describeDevice(stats), version: safeSlice(stats.system?.comfyui_version || "", 0, 40), checkpoints: checkpointsOf(info), objectInfo: info, busy: busy(q) };
     },
     objectInfo: ({ signal = null } = {}) => json("/object_info", { ms: 30_000, signal }),
     queue,
@@ -159,7 +160,7 @@ export function createComfyBridge({ getUrl, fetchImpl = (...a) => globalThis.fet
       const h = (await json(`/history/${encodeURIComponent(promptId)}`, { signal }))[promptId];
       if (h) {
         const files = Object.values(h.outputs || {}).flatMap((o) => Object.values(o || {})).flat().filter((f) => f && typeof f === "object" && typeof f.filename === "string");
-        if (h.status?.status_str === "error") { const m = (h.status.messages || []).find((x) => x?.[0] === "execution_error")?.[1]; return { state: "failed", error: String(m?.exception_message || "the workflow failed in ComfyUI").split("\n")[0].slice(0, 300) }; }
+        if (h.status?.status_str === "error") { const m = (h.status.messages || []).find((x) => x?.[0] === "execution_error")?.[1]; return { state: "failed", error: safeSlice(String(m?.exception_message || "the workflow failed in ComfyUI").split("\n")[0], 0, 300) }; }
         return { state: "done", outputs: files.filter((f) => f.type !== "temp").concat(files.filter((f) => f.type === "temp")) };
       }
       const q = await queue({ signal });

@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isObj } from "./shared_utils.mjs";
-import { jsonEnd } from "./json_scan.mjs";
+import { SCAN_WORK_MAX, jsonEnd } from "./json_scan.mjs";
 import { safeParts, skippedNote } from "./diff_parts.mjs";
 import { isSourceCode, secretName, secretText } from "./uncommitted_files.mjs";
 
@@ -154,8 +154,12 @@ function readVerdict(text) {
   const s = String(text ?? "");
   let found = null;
   let after = 0;
-  for (let i = s.indexOf("{"); i >= 0; i = s.indexOf("{", i + 1)) {
+  let work = 0;
+  const last = s.lastIndexOf("}");
+  for (let i = s.indexOf("{"); i >= 0 && i < last; i = s.indexOf("{", i + 1)) {
+    if (work > SCAN_WORK_MAX) return false; // v1.1.11: too much to look through: no verdict, never a "pass"
     const end = jsonEnd(s, i);
+    work += (end < 0 ? s.length : end) - i;
     if (end < 0) continue;
     try {
       const v = JSON.parse(s.slice(i, end));

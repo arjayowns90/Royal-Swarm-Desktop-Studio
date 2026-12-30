@@ -206,6 +206,8 @@ export async function run(ctx) {
     if (/speechSynthesis\??\.(?:pause|resume)\(|getSynth\(\)\??\.(?:pause|resume)\(/.test(src)) ws.push(`${f}: no speechSynthesis pause()/resume() keep-alive hacks`);
   }
   if (!/createWindowsSpeaker\(\{/.test(voice) || !/isCurrent: \(gen\) => gen === speakGen/.test(voice) || !/return winSpeaker\.speak\(text, speakGen\);/.test(voice)) ws.push("web/voice.js: the Windows voice must speak through createWindowsSpeaker() with speakGen generations");
+  // v1.1.11: a test or a hidden browser never talks through the speakers
+  if (!/if \(isSilentTts\(\)\) \{ markPlaying\(\); return Promise\.resolve\(\); \}\s*return winSpeaker\.speak\(/.test(voice) || !/if \(isSilentTts\(\)\) \{ markPlaying\(\); return; \}[\s\S]*?new Audio\(url\)/.test(voice)) ws.push("web/voice.js: both speakers must ask isSilentTts() before they play");
   if (/e\.error === "interrupted" \|\| e\.error === "canceled" \? resolve\(\)/.test(voice)) ws.push("web/voice.js: the unconditional interrupted -> success handler is back");
   out.push(verdict("audio:windows-speech-robust", ws));
 
