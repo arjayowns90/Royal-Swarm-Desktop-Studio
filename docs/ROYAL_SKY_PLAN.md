@@ -1,7 +1,7 @@
 # Royal-Sky design and safety limits
 
 Royal-Sky lets the user talk or type a command and have it carried out in another Windows app, one approved step at a time.
-It adapts ideas from Gerbzz/SkyStrike v0.3.0 through v0.4.9. The ideas were rebuilt for RSDS. No SkyStrike logo or icon is shipped; the credit is in THIRD_PARTY_LICENSES.md.
+It adapts ideas from Gerbzz/SkyStrike v0.3.0 through v0.5.0 (commit c1e98c2). The ideas were rebuilt for RSDS. No SkyStrike logo or icon is shipped; the credit is in THIRD_PARTY_LICENSES.md.
 
 ## 1. One path from words to a click
 

@@ -57,8 +57,13 @@ const KEY_BEGIN_HALF = /(?:-{1,5}|-{0,5}(?:B|BE|BEG|BEGI|BEGIN(?: [A-Z0-9 ]{0,60
 const KEY_END = /-----END [^-\r\n]{0,80}-----/;
 const KEY_BREAK = /\r?\n|(?:\\{1,4}r)?\\{1,4}n/; // a real line end, or the "\n" of JSON and .env files
 const KEY_LINE_MAX = 4096;
-/** Quotes, commas, line numbers and signs of a difference around a line of the key are no text of their own. */
-const KEY_EDGES = /^(?:[\s"'`+,;()[\]>|.-]|\d{1,6}(?=[\s:|\u2192]+[\w+/]{16})|[:\u2192](?=\s*[\w+/]{16}))+/;
+const KEY_HEAD = "(?:Version|Comment|Proc-Type|DEK-Info|Hash|MessageID|Charset): ";
+/**
+ * Quotes, commas, line numbers and signs of a difference around a line of the key are no text of their own.
+ * v1.2.1: a line number goes before a head line and an empty line ("4\u2192", "4 |") of the key too.
+ */
+const KEY_EDGES = new RegExp(String.raw`^(?:[\s"'\x60+,;()[\]>|.-]|\d{1,6}(?=[\s:|\u2192]+(?:[\w+/]{16}|${KEY_HEAD}))|\d{1,6}\s{0,8}[:|\u2192](?=\s*$)|[:\u2192](?=\s*(?:[\w+/]{16}|${KEY_HEAD})))+`);
+const KEY_HEAD_LINE = new RegExp(`^${KEY_HEAD}`);
 const KEY_TAIL = " \t\r\n\v\f\u00a0\"'`+,;()[]\\";
 const COLOUR = new RegExp(CSI, "g");
 const bare = (line) => {
@@ -69,7 +74,7 @@ const bare = (line) => {
 };
 const plainKeyLine = (line) => {
   const t = bare(line);
-  return /^[A-Za-z0-9+/=]*$/.test(t) || (/^[A-Za-z0-9+/= ]+$/.test(t) && /[A-Za-z0-9+/=]{32}/.test(t)) || /^(?:Version|Comment|Proc-Type|DEK-Info|Hash|MessageID|Charset): /.test(t);
+  return /^[A-Za-z0-9+/=]*$/.test(t) || (/^[A-Za-z0-9+/= ]+$/.test(t) && /[A-Za-z0-9+/=]{32}/.test(t)) || KEY_HEAD_LINE.test(t);
 };
 /** v1.1.11: what tools put before each line. Every pattern is bounded and reads from one place only. */
 const LINE_PREFIXES = [
@@ -95,7 +100,7 @@ function prefixEnds(line) {
  * keeps at most one started line, never what it took out.
  */
 export function createKeyBlockFilter() {
-  let held = ""; let inKey = false; let gap = ""; let midLine = false; let before = ""; // before: the last sign that went out
+  let held = ""; let inKey = false; let gap = ""; let midLine = false; let before = ""; // before: the last signs that went out
   let prefixed = false; // a line of this key had a name or a time before it
   /** Behind a prefix a short word proves nothing ("error: failed"): the first such line must be a long one, or a head line of the key. */
   const keyLine = (line) => {
@@ -111,6 +116,9 @@ export function createKeyBlockFilter() {
     for (const from of [line, line.slice(prefixEnds(line).at(-1) ?? 0)]) { const rest = from.replace(/^[\s\d"'`+,;()>|:.\u2192-]*[A-Za-z0-9+/=]{16,}/, ""); if (rest !== from) return rest; }
     return line;
   };
+  const wentOut = (out) => { before = (before + out).slice(-ESCAPE_MAX); return out; };
+  /** Did a letter go out last? The end of a colour code or of a written line end is none. */
+  const inWord = () => /\w$/.test(before) && !ESCAPE_END.test(before);
   const run = (last) => {
     let out = "";
     for (;;) {
@@ -141,10 +149,10 @@ export function createKeyBlockFilter() {
     }
   };
   return {
-    push(text) { held += text; const out = run(false); before = out.slice(-1) || before; return out; },
-    end() { return run(true); },
-    /** Before something that is no text: the dashes of "well-" go out, a half first line and an open key stay. */
-    get open() { return inKey || /-B|BEGIN/.test(held) || (held.startsWith("-") && !/\w/.test(before)); },
+    push(text) { held += text; return wentOut(run(false)); },
+    end() { return wentOut(run(true)); },
+    /** Before something that is no text: the dashes of "well-" and the B of "DB" go out, a half first line and an open key stay. */
+    get open() { return inKey || /-B|BEG/.test(held) || (/^(?:-|BE?$)/.test(held) && !inWord()); },
     get size() { return held.length; },
   };
 }

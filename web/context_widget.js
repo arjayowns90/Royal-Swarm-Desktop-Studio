@@ -200,7 +200,8 @@ export function ringSvg(ring) {
  * modal(html, { onDismiss }), isIdle(threadId), storage }. Returns { refresh(), refreshSoon(), paintNudge(), close(), get snapshot() }.
  */
 export function createContextWidget({ pill, pop, nudge = null, api, getThreadId, toast = () => {}, modal = null, openMemory = null, isIdle = () => false, storage = null }) {
-  let ctx = null; let ctxId = null; let nudgeHtml = ""; let open = false; let busy = false; let seq = 0; let timer = 0;
+  let ctx = null; let ctxId = null; let nudgeHtml = ""; let open = false; let seq = 0; let timer = 0;
+  const compacting = new Set(); // v1.2.1: the chats that are being compacted. The others stay usable
   const paint = () => {
     const st = contextPill(ctx);
     pill.dataset.level = ctx ? st.level : "ok";
@@ -209,7 +210,7 @@ export function createContextWidget({ pill, pop, nudge = null, api, getThreadId,
     pill.innerHTML = st.archive ? `<b class="ctx-pill-pct ctx-pill-synced">Synced</b>` : `${ringSvg(ctx ? st.ring : 0)}<b class="ctx-pill-pct">${ctx ? st.text : "0%"}</b>`;
     pill.dataset.tip = st.archive ? syncedTip(ctx) : st.byteCap ? byteCapNote(ctx) : "Context window usage & auto-compact";
     pill.setAttribute("aria-label", st.archive ? `${syncedTip(ctx)} — auto-compact settings` : `Context window usage ${ctx ? st.text : "0%"} — auto-compact settings`);
-    if (open) pop.innerHTML = contextPopoverHtml(ctx, { busy });
+    if (open) pop.innerHTML = contextPopoverHtml(ctx, { busy: compacting.has(getThreadId()) });
     paintNudge();
   };
   // ---- Fresh Start (v2.12.0, CTX-05)
@@ -271,6 +272,8 @@ export function createContextWidget({ pill, pop, nudge = null, api, getThreadId,
     try { const r = await api(`/api/threads/${encodeURIComponent(id)}/context`); if (mine === seq) ctx = r; } catch { if (mine === seq) ctx = null; }
     if (mine === seq) { ctxId = id; paint(); }
   }
+  /** Do the numbers on screen belong to the open chat? Right after a switch they are still the old chat's. */
+  const measured = () => Boolean(ctxId) && ctxId === getThreadId();
   const refreshSoon = () => { clearTimeout(timer); timer = setTimeout(refresh, 250); };
   const close = () => { open = false; pop.hidden = true; pill.setAttribute("aria-expanded", "false"); };
   const show = () => { open = true; pop.hidden = false; pill.setAttribute("aria-expanded", "true"); paint(); refresh(); };
@@ -281,6 +284,7 @@ export function createContextWidget({ pill, pop, nudge = null, api, getThreadId,
   });
   /** One number per model, for every chat with it. null = back to the model's default. */
   async function saveSize(value, done) {
+    if (!measured()) { paint(); return; } // the list goes back to what is true
     if (!ctx?.modelKey) return;
     try { await api("/api/context/settings", { byModel: { [ctx.modelKey]: value } }); toast(done, { ms: 1600 }); } catch (err) { toast(err.message, { error: true }); }
     refresh();
@@ -288,15 +292,16 @@ export function createContextWidget({ pill, pop, nudge = null, api, getThreadId,
   pop.addEventListener("click", async (e) => {
     if (e.target.closest("[data-fresh=open]")) { openFreshStart(); return; }
     if (e.target.closest("[data-ctx-act=default]")) { await saveSize(null, "Context limit: the model's default"); return; }
-    if (e.target.closest("[data-ctx-act=memory]")) { const id = ctx?.memoryProjectId; close(); openMemory?.(id); return; }
-    if (!e.target.closest("[data-ctx-act=compact]") || busy) return;
-    const id = getThreadId(); if (!id) return;
-    busy = true; paint();
+    if (e.target.closest("[data-ctx-act=memory]")) { if (!measured()) return; const id = ctx?.memoryProjectId; close(); openMemory?.(id); return; }
+    if (!e.target.closest("[data-ctx-act=compact]")) return;
+    const id = getThreadId(); if (!id || compacting.has(id)) return;
+    const asked = seq; compacting.add(id); paint();
     try {
       const r = await api(`/api/threads/${encodeURIComponent(id)}/compact`, {});
-      ctx = r;
+      // this can take a minute: the answer counts only for its own chat, and only when nothing newer was read meanwhile
+      if (getThreadId() === id && asked === seq) { seq++; ctx = r; ctxId = id; } else refresh();
       toast(r.compacted ? `Compacted ${r.compactedCount} earlier messages${compactMemoryText(r.notepad)}` : r.sessionReset ? "Started a new Queen session" : "Nothing to compact yet", { ms: 2000 });
-    } catch (err) { toast(err.message, { error: true }); } finally { busy = false; paint(); }
+    } catch (err) { toast(err.message, { error: true }); } finally { compacting.delete(id); paint(); }
   });
   document.addEventListener("pointerdown", (e) => { if (open && !pop.contains(e.target) && !pill.contains(e.target)) close(); });
   document.addEventListener("keydown", (e) => { if (open && e.key === "Escape") { close(); pill.focus(); } });

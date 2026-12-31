@@ -9,6 +9,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { cleanHttpUrl } from "./browser_store.mjs";
+import { safeSlice } from "./context_meter.mjs"; // v1.2.1 (B2): a cut never leaves half an emoji
 
 const CHROME_EPOCH_OFFSET_MS = 11644473600000; // ms between 1601-01-01 and 1970-01-01
 
@@ -25,7 +26,7 @@ export const BROWSER_CATALOG = Object.freeze([
 export const BROWSER_IDS = Object.freeze(BROWSER_CATALOG.map((b) => b.id));
 
 function cleanText(s, max = 240) {
-  return String(s ?? "").replace(/[\r\n\0\t]+/g, " ").trim().slice(0, max);
+  return safeSlice(String(s ?? "").replace(/[\r\n\0\t]+/g, " ").trim(), 0, max);
 }
 
 /** Convert Chromium 64-bit WebKit timestamp (microseconds since 1601-01-01) to Unix ms (BigInt-safe). */
@@ -155,7 +156,7 @@ export function readChromiumBookmarksFile(filePath, sourceLabel = "", { onProble
       const url = cleanHttpUrl(node.url);
       if (!url) return;
       const title = cleanText(node.name || url, 200) || url;
-      const folder = folderParts.filter(Boolean).join("/").slice(0, 120);
+      const folder = safeSlice(folderParts.filter(Boolean).join("/"), 0, 120);
       out.push({
         title,
         url,
@@ -264,7 +265,7 @@ export function readFirefoxPlacesFile(filePath, sourceLabel = "", { historyLimit
           if (node.title && !SKIP_ROOT_FOLDERS.test(node.title)) parts.unshift(node.title);
           cur = node.parent;
         }
-        return parts.join("/").slice(0, 120);
+        return safeSlice(parts.join("/"), 0, 120);
       };
 
       try {

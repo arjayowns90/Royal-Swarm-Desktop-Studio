@@ -45,6 +45,36 @@ export function cleanFact(raw, { scrub = null } = {}) {
   return t.replace(/ {2,}/g, " ").trim();
 }
 
+/** v1.2.1: does this topic hold a secret? Asked of the text as it was typed and of the topic made from it, because topicKey() leaves signs out. */
+function secretTopic(raw, scrub) {
+  if (!scrub || typeof raw !== "string") return false;
+  const typed = raw.toWellFormed().replace(/\p{Cf}/gu, "");
+  return [typed, topicKey(raw)].some((t) => String(scrub(t) ?? "") !== t);
+}
+const SECRET_TOPIC = "a topic that looks like a password or key"; // said instead of the topic itself
+
+/** A letter or number that a word goes on with. Languages that put no spaces between words have no such edge. */
+const WORD_SIGN = String.raw`[[\p{L}\p{N}\p{M}_]--[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmer}\p{scx=Myanmar}]]`;
+const WORD_BEFORE = new RegExp(`${WORD_SIGN}$`, "v"); const WORD_AFTER = new RegExp(`^${WORD_SIGN}`, "v");
+/**
+ * v1.2.1: does this fact stand word for word in ONE message of the user? Both sides are cleaned in the same way, so line ends, double spaces and
+ * hidden secrets do not matter. Whole words only: the rule "no" is not in "now".
+ */
+export function isUserRuleQuote(text, messages, { scrub = null } = {}) {
+  const rule = cleanFact(text, { scrub });
+  if (!rule || bytes(rule) > MEMORY_TEXT_BYTES || !Array.isArray(messages)) return false;
+  const opens = WORD_AFTER.test(rule); const closes = WORD_BEFORE.test(rule);
+  return messages.some((m) => {
+    if (m?.role !== "user") return false;
+    const said = cleanFact(String(m.text ?? ""), { scrub });
+    for (let at = said.indexOf(rule); at >= 0; at = said.indexOf(rule, at + 1)) {
+      const end = at + rule.length;
+      if (!(opens && WORD_BEFORE.test(said.slice(Math.max(0, at - 2), at))) && !(closes && WORD_AFTER.test(said.slice(end, end + 2)))) return true;
+    }
+    return false;
+  });
+}
+
 /** What a model wrote under PROJECT_MEMORY -> { ops, refused: [plain reasons] }. Nothing is guessed: an odd entry is refused, not repaired. */
 export function cleanMemoryOps(json, { scrub = null } = {}) {
   const list = Array.isArray(json) ? json : Array.isArray(json?.ops) ? json.ops : [];
@@ -54,7 +84,9 @@ export function cleanMemoryOps(json, { scrub = null } = {}) {
   for (const o of list.slice(0, MEMORY_MAX_OPS)) {
     const topic = topicKey(o?.topic); const ifRev = Number.isSafeInteger(o?.ifRev) && o.ifRev > 0 ? o.ifRev : null;
     if (!topic) { refused.push("a change named no topic"); continue; }
-    if (o.op === "delete") { ops.push({ op: "delete", topic, ifRev }); continue; }
+    const secret = secretTopic(o.topic, scrub);
+    if (o.op === "delete") { ops.push({ op: "delete", topic, ifRev, ...(secret ? { secret } : {}) }); continue; } // an old fact may go away
+    if (secret) { refused.push(`${SECRET_TOPIC} is not saved`); continue; }
     if (o.op !== "set") { refused.push(`"${topic}": unknown kind of change`); continue; }
     const kind = o.kind == null ? "fact" : o.kind;
     if (!MEMORY_KINDS.includes(kind)) { refused.push(`"${topic}": unknown kind of note`); continue; }
@@ -147,6 +179,7 @@ export function createProjectMemory(db, { now = Date.now, newId = () => `mem_${c
     render: (projectId, opts) => renderMemory(rowsOf(projectId).map(view), opts),
 
     addByUser(projectId, projectPath, input, { scrub = null } = {}) {
+      if (secretTopic(input.topic, scrub)) throw fail("This topic looks like it holds a secret, for example a password or a key. Use another name.");
       const e = userInput(input, scrub);
       return inTransaction(db, () => {
         if (activeOn(projectId, e.topic)) throw fail(`There is a fact with the topic "${e.topic}" already. Edit that one.`, 409);
@@ -185,6 +218,7 @@ export function createProjectMemory(db, { now = Date.now, newId = () => `mem_${c
     applyModelOps(projectId, projectPath, ops, { source, threadId = null, isQuote = () => false } = {}) {
       const saved = []; const refused = [];
       for (const op of ops.slice(0, MEMORY_MAX_OPS)) {
+        const name = op.secret ? SECRET_TOPIC : op.topic; // for the chat
         try {
           const did = inTransaction(db, () => {
             const row = activeOn(projectId, op.topic);
@@ -206,8 +240,8 @@ export function createProjectMemory(db, { now = Date.now, newId = () => `mem_${c
             insert(projectId, projectPath, { id, topic: op.topic, kind: op.kind, text: op.text, locked: false, rev }, { source, threadId, createdAt: row?.created_at });
             return true;
           });
-          if (did) saved.push({ op: op.op, topic: op.topic });
-        } catch (e) { refused.push(`"${op.topic}": ${e.message.replace(/\.$/, "")}`); }
+          if (did) saved.push({ op: op.op, topic: name });
+        } catch (e) { refused.push(`"${name}": ${e.message.replace(/\.$/, "")}`); }
       }
       return { saved, refused };
     },

@@ -353,12 +353,13 @@ describe("fix-bee completion gate", () => {
       { ok: true, workerId: "c", name: "Charlie", item: fix, diffStat: { files: ["docs/DESIGN_RULES.md"] } },
       { ok: true, workerId: "d", name: "Delta", item: fix, diffStat: { files: ["web/app.js"] }, text: "done\nNO_NEW_GUARD_REASON: one-off typo in a tooltip label" },
       { ok: true, workerId: "e", name: "Echo", item: fix, text: "NO_NEW_GUARD_REASON: <why>" },
+      { ok: true, workerId: "f", name: "Foxtrot", item: fix, text: "end your final report with `NO_NEW_GUARD_REASON: <why>`." },
     ], { projectPath: dir });
     assert.equal(g.applies, true);
     assert.deepEqual(g.satisfied.map((x) => x.workerId), ["b", "c"]);
     assert.deepEqual(g.satisfied[0].files, ["tests/guards/gpu_css.guard.mjs"]);
     assert.deepEqual(g.waived, [{ workerId: "d", name: "Delta", reason: "one-off typo in a tooltip label" }]);
-    assert.deepEqual(g.gaps, [{ workerId: "a", name: "Alpha", filesKnown: true }, { workerId: "e", name: "Echo", filesKnown: false }], "an empty / placeholder reason does not count");
+    assert.deepEqual(g.gaps, [{ workerId: "a", name: "Alpha", filesKnown: true }, { workerId: "e", name: "Echo", filesKnown: false }, { workerId: "f", name: "Foxtrot", filesKnown: false }], "an empty / placeholder reason does not count");
   });
 
   test("only finished, writable fix bees are checked; the batch's files are the fallback", () => {

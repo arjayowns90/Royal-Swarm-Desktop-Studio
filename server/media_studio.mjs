@@ -17,7 +17,7 @@ import { createMediaImport } from "./media_import.mjs"; // v2.16.0 (MED-09)
 import { isUncPath } from "./local_open.mjs";
 import { ASPECTS, DIRECTOR, compileShot, draftRequest, parseShotDrafts } from "./media_prompt.mjs";
 import { createSpendGate, priceState, requestHash } from "./media_spend.mjs";
-import { createMediaStore, sniffMedia } from "./media_store.mjs";
+import { createMediaStore, sniffMediaFile } from "./media_store.mjs";
 import { createUpscaler } from "./media_upscale.mjs"; // v2.16.0 (MED-07)
 import { buildArgs, createHiggsfield, higgsfieldConnectEnabled, priceArgs, HIGGSFIELD_HOSTS, HIGGSFIELD_MCP_URL, HIGGSFIELD_RESOURCE_METADATA, HIGGSFIELD_WEB } from "./provider_higgsfield.mjs";
 import { createKlingStudio, KLING_WEB } from "./provider_kling.mjs";
@@ -109,8 +109,7 @@ export function createMediaStudio({
   /** A finished temp file becomes an asset, or it is removed: whatever goes wrong here leaves no file behind. */
   async function keep(file, { projectId, group, name, origin, extra }) {
     try {
-      const fh = await fs.promises.open(file, "r"); let head; try { head = Buffer.alloc(4096); const { bytesRead } = await fh.read(head, 0, 4096, 0); head = head.subarray(0, bytesRead); } finally { await fh.close(); }
-      const type = sniffMedia(head); if (!type) throw err(502, "the finished file is not readable", "unreadable");
+      const type = await sniffMediaFile(file); if (!type) throw err(502, "the finished file is not readable", "unreadable");
       return lib.assets.adopt(file, { projectId, group, type, name, origin, sha256: await sha256File(file), bytes: fs.statSync(file).size, extra });
     } catch (e) { fs.rmSync(file, { force: true }); throw e; }
   }

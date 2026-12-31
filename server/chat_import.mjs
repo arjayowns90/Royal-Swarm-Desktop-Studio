@@ -286,8 +286,10 @@ export function contentText(c) {
   return "";
 }
 
+/** Only a text or a number is a time. v1.2.1: anything else in a damaged log is none, and it must not throw either. */
 export const tsOf = (v) => {
-  const n = typeof v === "number" ? (v < 1e12 ? v * 1000 : v) : Date.parse(v || "");
+  if (typeof v !== "string" && typeof v !== "number") return null;
+  const n = typeof v === "number" ? (v < 1e12 ? v * 1000 : v) : Date.parse(v);
   return Number.isFinite(n) && n > 0 ? n : null;
 };
 /** User turns that are tool / harness noise, never something the person typed. */
@@ -1881,14 +1883,16 @@ export async function classifyChat(c, { zstd = ZSTD_SUPPORTED, throwTransient = 
 export function unescapeProtoString(s) {
   const bytes = [];
   const str = String(s ?? "");
+  const signAt = (i) => String.fromCodePoint(str.codePointAt(i)); // v1.2.1: an emoji is two units of the text, and half of one is nothing
   for (let i = 0; i < str.length; i++) {
-    const ch = str[i];
+    const ch = signAt(i);
     if (ch !== "\\") {
+      i += ch.length - 1;
       for (const b of Buffer.from(ch, "utf8")) bytes.push(b);
       continue;
     }
-    const n = str[++i];
-    if (n === undefined) break;
+    if (++i >= str.length) break;
+    const n = signAt(i);
     const simple = { n: 10, t: 9, r: 13, a: 7, b: 8, f: 12, v: 11, "\\": 92, "'": 39, '"': 34, "?": 63 }[n];
     if (simple !== undefined) {
       bytes.push(simple);
@@ -1908,6 +1912,7 @@ export function unescapeProtoString(s) {
       i += m[0].length - 1;
       continue;
     }
+    i += n.length - 1;
     for (const b of Buffer.from(n, "utf8")) bytes.push(b);
   }
   return Buffer.from(bytes).toString("utf8");
@@ -2125,7 +2130,8 @@ export async function scanImportableChats({ homeDir = os.homedir(), limit = 200,
       if (parsed && !parsed.messages.some((m) => m.role !== "system")) continue; // nothing importable
       if (!parsed && cached && cached.total === 0)
         continue; // cached as empty on an earlier scan: still nothing importable
-      const title = await resolveTitle(c, parsed || (cached ? { customTitle: cached.customTitle, firstUser: cached.firstUser } : null));
+      let title = "Untitled chat"; // v1.2.1: it reads the log once more, and one bad log never ends the list
+      try { title = await resolveTitle(c, parsed || (cached ? { customTitle: cached.customTitle, firstUser: cached.firstUser } : null)); } catch { /* it stays untitled */ }
       const sum = summaryOf(c, { title, parsed, cached, cwd: c.cwd, kind: c.kind });
       chats.push(withMessages && parsed ? { ...sum, messages: parsed.messages, truncated: parsed.truncated } : sum);
       await yieldToLoop();

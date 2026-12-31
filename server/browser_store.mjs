@@ -59,6 +59,12 @@ export function cleanHttpUrl(raw, max = 8192) {
   }
 }
 
+/** v1.2.1 (B1): the same for an address that will be saved: the limit also counts it as it is written down, where one letter can become nine characters. */
+function newHttpUrl(raw, max = 8192) { const u = cleanHttpUrl(raw, max); return u.length > max ? "" : u; }
+/** One that is saved already loads whatever its length is. */
+const savedHttpUrl = (raw) => cleanHttpUrl(raw, Infinity);
+const badBookmarkUrl = (raw) => httpErr(cleanHttpUrl(raw, Infinity) ? "this address is too long to be saved" : "bookmark URL must be http:// or https://");
+
 export function cleanOrigin(raw) {
   const u = cleanHttpUrl(raw, 2048);
   if (!u) return "";
@@ -69,33 +75,33 @@ export function cleanOrigin(raw) {
   }
 }
 
-export function normalizeBrowserSettings(raw, base = DEFAULT_BROWSER_SETTINGS) {
+export function normalizeBrowserSettings(raw, base = DEFAULT_BROWSER_SETTINGS, { max = 2048 } = {}) { // max = Infinity: they come from the saved file
   const cur = { ...DEFAULT_BROWSER_SETTINGS, ...(base && typeof base === "object" ? base : {}) };
   if (!raw || typeof raw !== "object") return cur;
   if (typeof raw.searchEngine === "string" && SEARCH_ENGINE_IDS.includes(raw.searchEngine)) cur.searchEngine = raw.searchEngine;
   if ("customSearchUrl" in raw) {
-    const s = cleanText(raw.customSearchUrl, 2048);
+    const s = cleanText(raw.customSearchUrl, max);
     if (s === "") cur.customSearchUrl = "";
     else {
-      const test = cleanHttpUrl(s.replace(/%s/g, "test"), 2048);
+      const test = cleanHttpUrl(s.replace(/%s/g, "test"), max);
       if (!test || !s.includes("%s")) throw httpErr("customSearchUrl must be an http(s) URL containing %s");
       cur.customSearchUrl = s;
     }
   }
   if ("homepage" in raw) {
-    const s = cleanText(raw.homepage, 2048);
+    const s = cleanText(raw.homepage, max);
     if (s === "") cur.homepage = "";
     else {
-      const u = cleanHttpUrl(s, 2048);
+      const u = newHttpUrl(s, max);
       if (!u) throw httpErr("homepage must be a valid http(s) URL");
       cur.homepage = u;
     }
   }
   if ("newTabUrl" in raw) {
-    const s = cleanText(raw.newTabUrl, 2048);
+    const s = cleanText(raw.newTabUrl, max);
     if (s === "") cur.newTabUrl = "";
     else {
-      const u = cleanHttpUrl(s, 2048);
+      const u = newHttpUrl(s, max);
       if (!u) throw httpErr("newTabUrl must be a valid http(s) URL");
       cur.newTabUrl = u;
     }
@@ -149,14 +155,13 @@ export function normalizeSitePermissions(raw, base = {}) {
   return out;
 }
 
-const decodeHtmlEntities = (s) =>
-  String(s || "")
-    .replace(/&amp;/gi, "&")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&#(\d+);/g, (_, n) => { const c = Number(n); return c >= 32 && c <= 0x10ffff ? String.fromCodePoint(c) : ""; });
+const HTML_SIGNS = Object.freeze({ amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" });
+/** v1.2.1 (B4): every sign is read once, so "&amp;lt;" stays the text "&lt;". A number that is no character is left out. */
+const decodeHtmlEntities = (s) => String(s || "").replace(/&(?:(amp|lt|gt|quot|apos)|#(\d+)|#x([0-9a-f]+));/gi, (_, name, dec, hex) => {
+  if (name) return HTML_SIGNS[name.toLowerCase()];
+  const c = dec ? Number(dec) : Number.parseInt(hex, 16);
+  return c >= 32 && c <= 0x10ffff && !(c >= 0xd800 && c <= 0xdfff) ? String.fromCodePoint(c) : "";
+});
 
 /**
  * Pure bookmarks importer: supports BOTH Chrome/Edge `Bookmarks` JSON AND Netscape Bookmark HTML.
@@ -175,7 +180,7 @@ export function parseBookmarksImport(rawText) {
       if (!node || typeof node !== "object") return;
       if (Array.isArray(node)) { for (const child of node) walkChrome(child, folderParts); return; }
       if (node.type === "url" || (typeof node.url === "string" && !Array.isArray(node.children))) {
-        const url = cleanHttpUrl(node.url);
+        const url = newHttpUrl(node.url);
         if (!url) return;
         const title = cleanText(node.name || node.title || url, 200) || url;
         const folder = safeSlice(folderParts.filter(Boolean).join("/"), 0, 120);
@@ -221,7 +226,7 @@ export function parseBookmarksImport(rawText) {
     } else if (tag === "a" && !closing) {
       const hrefMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
       const rawUrl = decodeHtmlEntities(hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? "");
-      const url = cleanHttpUrl(rawUrl);
+      const url = newHttpUrl(rawUrl);
       if (!url) continue;
       const title = cleanText(decodeHtmlEntities(inner), 200) || url;
       const folder = safeSlice(folderStack.filter(Boolean).join("/"), 0, 120);
@@ -279,8 +284,8 @@ const str = (v) => typeof v === "string"; const num = (v) => Number.isFinite(v) 
 const field = (ok, empty) => Object.freeze({ ok, empty });
 const NEEDED = (ok) => Object.freeze({ ok, needed: true });
 const TEXT = field(str, () => ""); const WHEN = field(num, () => 0); const WHEN_OR_NULL = field((v) => v === null || num(v), () => null);
-const HISTORY_ROW = Object.freeze({ id: field((v) => str(v) && v, () => newId("h")), url: NEEDED(cleanHttpUrl), title: TEXT, favicon: TEXT, visitedAt: WHEN, visitCount: field(num, () => 1) });
-const BOOKMARK_ROW = Object.freeze({ id: field((v) => str(v) && v, () => newId("bm")), url: NEEDED(cleanHttpUrl), title: TEXT, folder: TEXT, favicon: TEXT, createdAt: WHEN });
+const HISTORY_ROW = Object.freeze({ id: field((v) => str(v) && v, () => newId("h")), url: NEEDED(savedHttpUrl), title: TEXT, favicon: TEXT, visitedAt: WHEN, visitCount: field(num, () => 1) });
+const BOOKMARK_ROW = Object.freeze({ id: field((v) => str(v) && v, () => newId("bm")), url: NEEDED(savedHttpUrl), title: TEXT, folder: TEXT, favicon: TEXT, createdAt: WHEN });
 const DOWNLOAD_ROW = Object.freeze({ id: field((v) => str(v) && v, () => newId("dl")), name: NEEDED(str), url: TEXT, path: TEXT, state: field((v) => DOWNLOAD_STATES.includes(v), () => "failed"), receivedBytes: WHEN, totalBytes: WHEN, dangerous: field((v) => typeof v === "boolean", () => false), startedAt: WHEN, finishedAt: WHEN_OR_NULL });
 function cleanRow(row, fields, onRepair) {
   if (!row || typeof row !== "object" || Array.isArray(row)) { onRepair(); return null; }
@@ -342,11 +347,12 @@ function applyHistoryVisit(d, { id, url, title, favicon, now }) {
   if (d.history.length > HISTORY_MAX) d.history.length = HISTORY_MAX;
   return item;
 }
+const ENDED_STATES = Object.freeze(["done", "failed", "canceled"]);
 /** One report about a download. idx: where it was in the list, -1 = it is new. */
 function applyDownload(d, { id, name, url, path: filePath, state, receivedBytes, totalBytes, dangerous, now }) {
   const idx = d.downloads.findIndex((x) => x.id === id);
   if (idx < 0) {
-    const item = { id, name, url, path: filePath, state, receivedBytes, totalBytes, dangerous, startedAt: now, finishedAt: null };
+    const item = { id, name, url, path: filePath, state, receivedBytes, totalBytes, dangerous, startedAt: now, finishedAt: ENDED_STATES.includes(state) ? now : null }; // v1.2.1 (B3): a saved page is done in its first report
     d.downloads.unshift(item);
     if (d.downloads.length > DOWNLOADS_MAX) d.downloads.length = DOWNLOADS_MAX;
     return { item, idx, prevState: null };
@@ -361,7 +367,7 @@ function applyDownload(d, { id, name, url, path: filePath, state, receivedBytes,
     receivedBytes: receivedBytes || prev.receivedBytes,
     totalBytes: totalBytes || prev.totalBytes,
     dangerous: dangerous || prev.dangerous,
-    finishedAt: ["done", "failed", "canceled"].includes(state) ? now : prev.finishedAt,
+    finishedAt: ENDED_STATES.includes(state) ? now : prev.finishedAt,
   };
   d.downloads[idx] = item;
   return { item, idx, prevState: prev.state };
@@ -410,7 +416,7 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
     for (const k of Object.keys(DEFAULT_BROWSER_SETTINGS)) { // one bad value costs that setting only
       if (!Object.hasOwn(settings, k)) continue;
       if (typeof settings[k] !== typeof DEFAULT_BROWSER_SETTINGS[k]) { repaired = true; continue; }
-      try { out.settings = normalizeBrowserSettings({ [k]: settings[k] }, out.settings); } catch { repaired = true; }
+      try { out.settings = normalizeBrowserSettings({ [k]: settings[k] }, out.settings, { max: Infinity }); } catch { repaired = true; }
     }
     out.googleProfile = normalizeGoogleProfile(raw.googleProfile);
     return out;
@@ -535,10 +541,10 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
 
     recordHistory(entry, { isPrivate = false } = {}) {
       if (isPrivate || entry?.private === true) return null;
-      const url = cleanHttpUrl(entry?.url);
+      const url = newHttpUrl(entry?.url);
       if (!url) return null;
       const title = cleanText(entry?.title || "", 240);
-      const favicon = cleanHttpUrl(entry?.favicon || "", 2048);
+      const favicon = newHttpUrl(entry?.favicon || "", 2048);
       const visit = { id: newId("h"), url, title, favicon, now: Number(entry?.visitedAt) || Date.now() };
       catchUp();
       const item = record("visit", applyHistoryVisit, visit);
@@ -559,11 +565,11 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
     },
 
     addBookmark(entry) {
-      const url = cleanHttpUrl(entry?.url);
-      if (!url) throw httpErr("bookmark URL must be http:// or https://");
+      const url = newHttpUrl(entry?.url);
+      if (!url) throw badBookmarkUrl(entry?.url);
       const title = cleanText(entry?.title || url, 200) || url;
       const folder = cleanText(entry?.folder || "", 120);
-      const favicon = cleanHttpUrl(entry?.favicon || "", 2048);
+      const favicon = newHttpUrl(entry?.favicon || "", 2048);
       return commit((d) => {
         // Update existing bookmark with same URL & folder rather than duplicating
         const existing = d.bookmarks.find((b) => b.url === url && b.folder === folder);
@@ -583,8 +589,8 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
       return commit((d) => {
         const item = d.bookmarks.find((b) => b.id === id);
         if (!item) throw httpErr("bookmark not found", 404);
-        const url = "url" in patch ? cleanHttpUrl(patch.url) : item.url;
-        if (!url) throw httpErr("bookmark URL must be http:// or https://");
+        const url = "url" in patch && patch.url !== item.url ? newHttpUrl(patch.url) : item.url;
+        if (!url) throw badBookmarkUrl(patch.url);
         const folder = "folder" in patch ? cleanText(patch.folder, 120) : item.folder;
         // v1.1.11: a move onto another bookmark is refused. Two equal ones that an older version made can still be renamed and moved apart.
         const moved = url !== item.url || folder !== item.folder;
@@ -593,7 +599,7 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
         item.url = url;
         item.folder = folder;
         if ("title" in patch) item.title = cleanText(patch.title, 200) || item.url;
-        if ("favicon" in patch) item.favicon = cleanHttpUrl(patch.favicon, 2048);
+        if ("favicon" in patch) item.favicon = newHttpUrl(patch.favicon, 2048);
         return item;
       });
     },
@@ -634,7 +640,7 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
 
         // Bookmarks: exact (url + title) deduplicates silently; same URL w/ different title or same title in same folder w/ different URL is kept & tagged
         for (const raw of Array.isArray(bookmarks) ? bookmarks : []) {
-          const url = cleanHttpUrl(raw?.url);
+          const url = newHttpUrl(raw?.url);
           if (!url) { bookmarksSkipped++; continue; }
           const title = cleanText(raw?.title || url, 200) || url;
           const folder = cleanText(raw?.folder || "", 120);
@@ -669,7 +675,7 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
             title,
             url,
             folder,
-            favicon: cleanHttpUrl(raw?.favicon || "", 2048),
+            favicon: newHttpUrl(raw?.favicon || "", 2048),
             createdAt: Number(raw?.createdAt) || Date.now(),
             ...(conflict ? { conflict, conflictSource: sourceLabel } : {}),
           };
@@ -681,7 +687,7 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
         // History: merge by exact URL (keep newest visit timestamp & best title)
         const histByUrl = new Map(d.history.map((h) => [h.url, h]));
         for (const raw of Array.isArray(history) ? history : []) {
-          const url = cleanHttpUrl(raw?.url);
+          const url = newHttpUrl(raw?.url);
           if (!url) { historySkipped++; continue; }
           const title = cleanText(raw?.title || "", 240);
           const visitedAt = Number(raw?.visitedAt) || Date.now();
@@ -762,7 +768,7 @@ export function createBrowserStore({ dataDir, debounceMs = BROWSER_SAVE_DEBOUNCE
       const name = cleanText(entry?.name || "", 200);
       if (!name) throw httpErr("download name is required");
       const id = cleanText(entry?.id || "", 64) || newId("dl");
-      const url = cleanHttpUrl(entry?.url || "", 8192);
+      const url = newHttpUrl(entry?.url || "");
       const filePath = cleanText(entry?.path || "", 1024);
       const state = DOWNLOAD_STATES.includes(entry?.state) ? entry.state : "started";
       const receivedBytes = Math.max(0, Number(entry?.receivedBytes) || 0);

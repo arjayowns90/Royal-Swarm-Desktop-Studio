@@ -5,7 +5,7 @@
 const ACTIVE = new Set(["downloading", "verifying", "installing", "pending"]); // v2.1.4 "pending" = waiting for working bees
 export const UPDATE_PENDING_TITLE = "Active bees still working — will update once the next step completes";
 export const isUpdating = (p) => ACTIVE.has(p?.stage);
-export const updateButtonText = (s) => (s?.enabled && s.updateAvailable && s.latest ? `Update to v${s.latest}` : "");
+export const updateButtonText = (s) => ((s?.enabled || s?.manual) && s.updateAvailable && s.latest ? `Update to v${s.latest}` : "");
 const mb = (n) => `${(n / 1048576).toFixed(n < 104857600 ? 1 : 0)} MB`;
 
 /** What the card says: { title, detail, pct, indeterminate, action } or null when there is nothing to show. */
@@ -110,7 +110,7 @@ export function updateStatusLine(s) {
   if (!s) return "";
   if (s.error) return `Check failed: ${s.error}`;
   if (!s.repo) return "Update source unavailable";
-  if (!s.enabled) return s.reason || "Automatic updates are disabled";
+  if (!s.enabled && !s.manual) return s.reason || "Automatic updates are disabled";
   if (s.updateAvailable) return s.assetUrl ? `v${s.latest} is available` : `v${s.latest} is available, but it has no Windows installer`;
   return s.latest ? `Up to date (v${s.current})` : "";
 }

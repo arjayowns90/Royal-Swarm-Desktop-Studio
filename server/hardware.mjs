@@ -198,6 +198,9 @@ export class HardwareService {
     return this.cpuGuard.pct;
   }
 
+  /** The last look at the graphics card, while it is recent. */
+  recentGpu() { return this.gpuCache && this.now() - this.gpuCache.at <= this.gpuCacheMs ? this.gpuCache : null; }
+
   /** Cheap live readings that never spawn anything (free RAM is always live; GPU only if metrics are ON). */
   liveQuick(probed = null) {
     const total = this.totalmem(); const free = this.freemem();
@@ -205,19 +208,22 @@ export class HardwareService {
     if (cpu != null) this.lastCpuPct = cpu;
     const m = this.getMetricsLatest?.() || null;
     const fresh = m && this.now() - (m.ts || 0) <= this.metricsMaxAgeMs ? m : null;
-    const g = fresh || probed || (this.gpuCache && this.now() - this.gpuCache.at <= this.gpuCacheMs ? this.gpuCache : null);
+    const looked = probed || this.recentGpu();
+    // v1.2.1 (G1): each value by itself, so a sample without graphics values never hides what the look at the card found
+    const own = (k) => fresh?.[k] ?? null; const pick = (k) => own(k) ?? looked?.[k] ?? null; const keys = ["gpuPct", "vramPct", "vramUsedGb"];
     return {
       cpuPct: fresh?.cpuPct ?? this.lastCpuPct,
       ramTotalGb: round1(total / GB), freeRamGb: round1(free / GB), ramPct: total > 0 ? round1(((total - free) / total) * 100) : null,
-      gpuPct: g?.gpuPct ?? null, vramPct: g?.vramPct ?? null, vramUsedGb: g?.vramUsedGb ?? null,
-      gpuSource: fresh ? "metrics" : (g ? "probe" : null),
+      gpuPct: pick("gpuPct"), vramPct: pick("vramPct"), vramUsedGb: pick("vramUsedGb"),
+      gpuSource: keys.some((k) => own(k) != null) ? "metrics" : (looked ? "probe" : fresh ? "metrics" : null),
     };
   }
 
   /** Live readings for a guard check. GPU / VRAM are sampled once on demand only when `needGpu` and unknown. */
   async live({ needGpu = false } = {}) {
     const q = this.liveQuick();
-    if (!needGpu || q.gpuPct != null || q.vramPct != null) return q;
+    const none = q.gpuPct == null && q.vramPct == null; const gap = q.gpuPct == null || (q.vramPct == null && this.specs?.vramTotalGb);
+    if (!needGpu || !gap || (!none && this.recentGpu())) return q; // one value missing: a recent look that did not find it either is not repeated
     if (!this.gpuInflight) {
       this.gpuInflight = (async () => {
         let r = null;

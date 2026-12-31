@@ -8,8 +8,8 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { safeSlice } from "./context_meter.mjs";
-import { computeUiaDelta, formatAction, indexBadges, instantMatch, linkRequest, matchTarget, normalizeElements, parseLine, parseText, splitTyped } from "./royal_sky_dsl.mjs";
-import { createEchoGuard, DEFAULT_MODE, MODES, resolveOpenUrl, SafetyGate, validateOpenUrl } from "./royal_sky_safety.mjs";
+import { cannotType, computeUiaDelta, formatAction, indexBadges, instantMatch, isRepeatable, linkRequest, matchTarget, normalizeElements, parseLine, parseText, refusedKeys, splitTyped } from "./royal_sky_dsl.mjs";
+import { createEchoGuard, DEFAULT_MODE, MODES, resolveOpenUrl, SafetyGate, validateOpenUrl, voiceKey } from "./royal_sky_safety.mjs";
 import { createSafeJson, isPlainObject, wrongShape } from "./safe_json_store.mjs";
 import { writeJsonAtomic } from "./state_store.mjs";
 import { silentTts } from "./voice.mjs";
@@ -368,8 +368,8 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
         throw e;
       } finally { promoting = null; changed(); }
     },
-    async command({ text: raw, source = "text", coords, queue = false } = {}) {
-      const t = String(raw ?? "").trim(); if (!t || t.length > 4000) throw err(400, "Say or type what to do");
+    async command({ text: raw, source = "text", coords, queue = false, after } = {}) {
+      const t = String(raw ?? "").replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, ""); if (!t || t.length > 4000) throw err(400, "Say or type what to do");
       const link = linkRequest(t); const unsafe = link && !validateOpenUrl(link.url).ok; // refused here, whatever else the sentence asks for: no AI ever plans around it
       const hit = unsafe ? { kind: "action", action: { type: "open_url", url: link.url } } : instantMatch(t); const answer = (kind, spoken, extra = {}) => ({ kind, spoken: say(spoken) || "", ...extra, state: snapshot() });
       if (hit?.control === "stop") { emergencyStop(source === "voice" ? "voice" : "user"); return answer("control", hit.spoken, { control: "stop" }); }
@@ -381,7 +381,11 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
         else if (hit.control === "dry_run") return answer("control", "Dry run stays on. Please click Approve Each", { control: "dry_run", on: true }); // a voice from a video could say it too
         return answer("control", hit.spoken, { control: hit.control, on: hit.on });
       }
+      if (cannotType(t)) throw err(400, "This contains a character that cannot be typed", "invalid_args");
       if (queue === true) {
+        // The same spoken request while it still waits or is being planned is one request. `after`: the one the page is about to send.
+        const before = typeof after === "string" && after.length <= 4000 ? after : waiting.at(-1)?.text ?? planning?.request;
+        if (source === "voice" && !isRepeatable(t) && voiceKey(t) && voiceKey(t) === voiceKey(before)) return { kind: "duplicate", spoken: "", state: snapshot() };
         if (waiting.length + (promoting === waiting ? 1 : 0) >= 5) throw err(409, "Five requests are already waiting", "queue_full");
         waiting.push({ id: crypto.randomUUID(), text: t, coords: coordsOpts(coords).coords });
         changed(); return { kind: "queued", position: waiting.length, state: snapshot() };
@@ -394,6 +398,8 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
       if (good.length && typed.length > 1 && t.includes("\n")) { const b = typed.find((r) => !r.ok); throw err(400, `"${b.line.slice(0, 60)}": ${b.error.message}`); }
       const invalidPoint = typed.find((r) => r.error && (r.error.message.startsWith('"point":') || /^stroke\b[\d\s.,()+-]*$/i.test(r.line)));
       if (invalidPoint) throw err(400, invalidPoint.error.message, "invalid_args");
+      const noKeys = typed.map((r) => (r.ok ? "" : refusedKeys(r.line))).find(Boolean) || refusedKeys(t); // answered here: an AI would press other keys instead
+      if (noKeys) throw err(400, noKeys, "invalid_args");
       const local = fresh() && look.elementsOk !== false && matchTarget(t, badges, look.elements);
       if (local?.control === "point") return answer("control", "Marked in the picture", { control: "point", at: local.at });
       if (local) {
@@ -401,7 +407,7 @@ export function createRoyalSky({ dataDir, emit = () => {}, signKey = null, openU
         return answer("instant", plan.question || "Please check the step");
       }
       if (!planTask) throw err(503, "Free-form tasks need a signed-in AI. Direct commands still work.");
-      const mine = { abort: new AbortController(), text: text(t, 200), steps: 0 }; planning = mine; changed();
+      const mine = { abort: new AbortController(), text: text(t, 200), request: t, steps: 0 }; planning = mine; changed();
       try {
         const r = await planTask({ request: t, window: fresh() ? targetWindow() : null, badges: fresh() ? badges : [], coordsOpts: coordsOpts("pixels"), signal: mine.abort.signal, onStep: (n) => { if (planning === mine) { mine.steps = n; changed(); } } });
         if (planning !== mine) throw err(409, "Stopped.", "stopped");

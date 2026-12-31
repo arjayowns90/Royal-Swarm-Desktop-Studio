@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { writeFileAtomic } from "./atomic_file.mjs";
 import { DB_FILENAME, LEGACY_DB_FILENAME, DB_SCHEMA_VERSION, PRE_V2_BACKUP_NAME, openDatabase, writeFullState, readFullState, canonicalJson, sha256Hex, checkpoint, quickCheck } from "./db_store.mjs";
 import { LAST_GOOD_DB_NAME, LEGACY_LAST_GOOD_DB_NAME, markRecoveryPending, pendingRecovery } from "./storage_hygiene.mjs";
 import { adoptLegacyDbName } from "./db_rename.mjs"; // v1.1.9 (DAT-18); each module calls the other only at run time
@@ -29,12 +30,7 @@ const rmIfExists = (p) => withRetry(() => { try { fs.unlinkSync(p); } catch (e) 
 const DB_LOGS = Object.freeze(["-wal", "-shm", "-journal"]);
 const sidecars = (p) => ["", ...DB_LOGS].map((s) => p + s);
 
-function writeMarkerAtomic(markerPath) {
-  const tmp = `${markerPath}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
-  const fd = fs.openSync(tmp, "w");
-  try { fs.writeFileSync(fd, V2_MARKER_CONTENT); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-  try { withRetry(() => fs.renameSync(tmp, markerPath)); } catch (e) { rmIfExists(tmp); throw e; }
-}
+const writeMarkerAtomic = (markerPath) => writeFileAtomic(markerPath, V2_MARKER_CONTENT);
 
 /** Copy state.json to the pre-v2 backup once (a copy in any backup place counts, none is overwritten). Returns its path or null. */
 function ensurePreV2Backup(dataDir, statePath) {

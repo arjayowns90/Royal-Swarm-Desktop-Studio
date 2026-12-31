@@ -45,10 +45,16 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
   /** Draws one part, only when it really changed, so a click or a text field is never pulled away. */
   function put(name, markup) {
     if (html.get(name) === markup) return; html.set(name, markup); const el = part(name); const a = document.activeElement;
-    const back = el.contains(a) && (a.dataset.skyKey || a.dataset.skyAct) ? [a.dataset.skyKey ? `[data-sky-key="${CSS.escape(a.dataset.skyKey)}"]` : `[data-sky-act="${CSS.escape(a.dataset.skyAct)}"]`, a.selectionStart, a.selectionEnd] : null;
-    el.innerHTML = markup; if (!back) return; const to = el.querySelector(back[0]); to?.focus({ preventScroll: true }); if (Number.isInteger(back[1])) try { to?.setSelectionRange(back[1], back[2]); } catch { /* not a text field */ }
+    const is = (k, v) => `[data-${k}="${CSS.escape(v)}"]`; const d = el.contains(a) ? a.dataset : {};
+    // The same item or nothing: focus never moves on to the button of another card or row.
+    const same = d.skyLive ? is("sky-live", d.skyLive) : d.skyKey ? is("sky-key", d.skyKey) : d.skyAct ? is("sky-act", d.skyAct) + (d.id ? is("id", d.id) : ":not([data-id])") : "";
+    const back = same ? [same, a.selectionStart, a.selectionEnd] : null; const live = new Map([...el.querySelectorAll("[data-sky-live]")].map((x) => [x.dataset.skyLive, x.value]));
+    el.innerHTML = markup;
+    for (const x of el.querySelectorAll("[data-sky-live]")) { const v = live.get(x.dataset.skyLive) ?? (x.dataset.skyValue ? runValue(x.dataset.skyValue) : x.value); if (x.value !== v) x.value = v; }
+    if (!back) return; const to = el.querySelector(back[0]); to?.focus({ preventScroll: true }); if (Number.isInteger(back[1])) try { to?.setSelectionRange(back[1], back[2]); } catch { /* not a text field */ }
   }
-  const act = (id, label, { cls = "", on = null, tip = "", off = false, data = "" } = {}) => `<button type="button" class="btn sm ${cls}" data-sky-act="${id}"${on === null ? "" : ` aria-pressed="${on}"`}${tip ? ` data-tip="${esc(tip)}"` : ""}${off ? " disabled" : ""}${data}>${label}</button>`;
+  /** `item`: the ID of the card or row the button belongs to. `name`: what it is for, when the label alone does not say it. */
+  const act = (id, label, { cls = "", on = null, open = null, tip = "", off = false, item = "", name = "" } = {}) => `<button type="button" class="btn sm ${cls}" data-sky-act="${id}"${item ? ` data-id="${esc(item)}"` : ""}${name ? ` aria-label="${esc(name)}"` : ""}${on === null ? "" : ` aria-pressed="${on}"`}${open === null ? "" : ` aria-expanded="${open}"`}${tip ? ` data-tip="${esc(tip)}"` : ""}${off ? " disabled" : ""}>${label}</button>`;
   function barHtml() {
     const live = S.mode === "approve_each"; const can = Boolean(shell && S.executor);
     const status = S.stopped ? "Stopped" : S.planning ? "Planning" : busy === "look" ? "Looking" : busy ? "Working" : STATE[step()?.state] || (live ? "Ready" : "Dry-Run");
@@ -87,8 +93,8 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
     const ready = s.state === "approved" && !busy; const waiting = current && (ready || ["pending", "preview", "blocked"].includes(s.state)); const live = S.mode === "approve_each"; const hot = s.lock && !["done", "cancelled", "rejected"].includes(s.state);
     const rest = live && S.plan.steps.filter((x) => x !== s && x.state === "pending" && !x.lock && ["low", "medium"].includes(x.risk)).length;
     const buttons = !waiting ? "" : editing?.id === s.id
-      ? `<div class="sky-edit"><input type="text" data-sky-key="edit" value="${esc(editing.line)}" maxlength="4000" aria-label="Command of this step">${act("edit-save", "Save", { cls: "primary" })}${act("edit-cancel", "Cancel", { cls: "ghost" })}</div>`
-      : `<div class="sky-row">${ready ? act("run", "Run", { cls: "primary", off: !shell }) : ""}${s.state === "pending" ? act("approve", hot ? "Approve this one" : "Approve<kbd>F8</kbd>", { cls: hot ? "danger" : "primary", off: Boolean(busy) || !shell }) : ""}${s.state === "pending" && !hot && rest ? act("approve-rest", `Approve ${rest + 1} safe steps`, { off: Boolean(busy) || !shell, tip: "Risky steps are still asked one by one" }) : ""}${act("edit", "Edit", { off: Boolean(busy) })}${act("reject", "Reject", { off: Boolean(busy) })}</div>`;
+      ? `<div class="sky-edit"><input type="text" data-sky-key="edit" data-sky-live="edit/${esc(s.id)}" value="${esc(editing.line)}" maxlength="4000" aria-label="Command of this step">${act("edit-save", "Save", { cls: "primary", item: s.id })}${act("edit-cancel", "Cancel", { cls: "ghost", item: s.id })}</div>`
+      : `<div class="sky-row">${ready ? act("run", "Run", { cls: "primary", off: !shell, item: s.id }) : ""}${s.state === "pending" ? act("approve", hot ? "Approve this one" : "Approve<kbd>F8</kbd>", { cls: hot ? "danger" : "primary", off: Boolean(busy) || !shell, item: s.id }) : ""}${s.state === "pending" && !hot && rest ? act("approve-rest", `Approve ${rest + 1} safe steps`, { off: Boolean(busy) || !shell, tip: "Risky steps are still asked one by one", item: s.id }) : ""}${act("edit", "Edit", { off: Boolean(busy), item: s.id })}${act("reject", "Reject", { off: Boolean(busy), item: s.id })}</div>`;
     return `<li class="sky-card ${current ? "on" : ""} ${hot ? "hot" : ""} is-${s.state}"><div class="sky-row"><code class="sky-cut" data-tip="${esc(visibleText(s.line))}">${esc(visibleText(s.label ? `${s.type} "${s.label}"` : s.line))}</code><span class="sky-gap"></span><span class="sky-risk r-${s.risk}">${RISK[s.risk] || ""}</span></div>`
       + (current || s.error ? `<p class="sky-dim">${s.window ? `${esc(s.window.process)}${s.window.title ? ` · ${esc(s.window.title)}` : ""}` : ""}</p>` : "")
       + (current && s.hint ? `<p class="sky-dim">${esc(s.hint)}</p>` : "")
@@ -100,18 +106,24 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
   function waitingHtml() {
     if (!S.queue?.length) return "";
     const off = Boolean(!shell || busy || S.planning || S.plan?.steps.some((s) => ["approved", "running"].includes(s.state)));
-    const rows = S.queue.map((item) => `<li><span class="sky-cut">${esc(visibleText(item.text))}</span>${act("queue-remove", "Remove", { cls: "ghost", data: ` data-id="${esc(item.id)}"` })}</li>`);
+    const rows = S.queue.map((item) => `<li><span class="sky-cut">${esc(visibleText(item.text))}</span>${act("queue-remove", "Remove", { cls: "ghost", item: item.id, name: `Remove ${visibleText([...item.text].slice(0, 80).join(""))}` })}</li>`);
     return `<section class="sky-box sky-waiting"><div class="sky-row"><b>Waiting (${rows.length} of 5)</b><span class="sky-gap"></span>${act("queue-next", "Run next", { off })}${act("queue-clear", "Clear", { cls: "ghost" })}</div><ol>${rows.join("")}</ol></section>`;
   }
   function queueHtml() {
     const p = S.plan; const open = p?.currentId;
     return `<section class="sky-box"><div class="sky-row"><b>Approval queue</b><span class="sky-gap"></span>${p?.by ? `<span class="sky-dim">Planned by ${esc(p.by)}</span>` : ""}</div>${p?.steps.length ? `<p class="sky-dim sky-cut">${esc(visibleText(p.title))}</p><ol class="sky-cards">${p.steps.map((s) => cardHtml(s, s.id === open)).join("")}</ol>${p.summary && !open ? `<p class="sky-ok">${esc(p.summary)}</p>` : ""}` : `<p class="sky-dim">Nothing is waiting. Every click and every key press shows up here first.</p>`}</section>`;
   }
+  const runValue = (k) => (wf.run && Object.hasOwn(wf.run.values, k) ? wf.run.values[k] : "");
+  /** More than one line only for a field that is just typed: everywhere else a line end would be refused. The value is set by put(), never by the markup. */
+  function fieldHtml(w, k) {
+    const typed = w.lines.filter((l) => l.includes(`{{${k}}}`)).every((l) => /^type\s/i.test(l.trim())); const attrs = `data-sky-key="v-${esc(k)}" data-sky-value="${esc(k)}" data-sky-live="run/${esc(w.id)}/${esc(k)}" maxlength="2000"`;
+    return typed ? `<textarea rows="2" ${attrs}></textarea>` : `<input type="text" ${attrs}>`;
+  }
   function flowsHtml() {
     const f = wf.form; const r = wf.run;
-    const rows = S.workflows.map((w) => `<li class="sky-flow"><div class="sky-row"><b class="sky-cut">${esc(w.name)}</b><span class="sky-dim">${w.lines.length} step${w.lines.length === 1 ? "" : "s"}</span><span class="sky-gap"></span>${act("wf-pick", "Use", { data: ` data-id="${esc(w.id)}"` })}${act("wf-edit", "Edit", { cls: "ghost", data: ` data-id="${esc(w.id)}"` })}${act("wf-delete", "Delete", { cls: "ghost", data: ` data-id="${esc(w.id)}"` })}</div>${r?.id === w.id ? `${w.fields.map((k) => `<label class="sky-field"><span>${esc(k)}</span><input type="text" data-sky-key="v-${esc(k)}" data-sky-value="${esc(k)}" value="${esc(r.values[k] || "")}" maxlength="2000"></label>`).join("")}<div class="sky-row">${act("wf-run", "Start", { cls: "primary", off: Boolean(S.stopped) })}${act("wf-preview", "Preview")}${act("wf-close", "Close", { cls: "ghost" })}</div>${r.steps ? `<ol class="sky-prev">${r.steps.map((s) => `<li><code class="sky-cut">${esc(s.line)}</code><span class="sky-risk r-${s.risk}">${RISK[s.risk] || ""}</span>${s.error ? `<p class="sky-err">${esc(s.error)}</p>` : ""}</li>`).join("")}</ol>` : ""}` : ""}</li>`).join("");
-    return `<section class="sky-box"><div class="sky-row">${act("wf-open", `Workflows (${S.workflows.length})`, { cls: "ghost sky-fold", on: wf.open })}<span class="sky-gap"></span>${wf.open && !f ? act("wf-new", "New") : ""}</div>${!wf.open ? "" : f
-      ? `<label class="sky-field"><span>Name</span><input type="text" data-sky-key="wf-name" value="${esc(f.name)}" maxlength="80"></label><label class="sky-field"><span>Steps, one per line. A field looks like {{name}}</span><textarea rows="6" spellcheck="false" data-sky-key="wf-steps" placeholder='focus "Notepad"&#10;type "Hello {{name}}"&#10;press enter'>${esc(f.steps)}</textarea></label><div class="sky-row">${act("wf-save", "Save", { cls: "primary" })}${act("wf-cancel", "Cancel", { cls: "ghost" })}</div>`
+    const rows = S.workflows.map((w) => `<li class="sky-flow"><div class="sky-row"><b class="sky-cut">${esc(w.name)}</b><span class="sky-dim">${w.lines.length} step${w.lines.length === 1 ? "" : "s"}</span><span class="sky-gap"></span>${act("wf-pick", "Use", { item: w.id, name: `Use ${w.name}` })}${act("wf-edit", "Edit", { cls: "ghost", item: w.id, name: `Edit ${w.name}` })}${act("wf-delete", "Delete", { cls: "ghost", item: w.id, name: `Delete ${w.name}` })}</div>${r?.id === w.id ? `${w.fields.map((k) => `<label class="sky-field"><span>${esc(k)}</span>${fieldHtml(w, k)}</label>`).join("")}<div class="sky-row">${act("wf-run", "Start", { cls: "primary", off: Boolean(S.stopped) })}${act("wf-preview", "Preview")}${act("wf-close", "Close", { cls: "ghost" })}</div>${r.steps ? `<ol class="sky-prev">${r.steps.map((s) => `<li><code class="sky-cut">${esc(s.line)}</code><span class="sky-risk r-${s.risk}">${RISK[s.risk] || ""}</span>${s.error ? `<p class="sky-err">${esc(s.error)}</p>` : ""}</li>`).join("")}</ol>` : ""}` : ""}</li>`).join("");
+    return `<section class="sky-box"><div class="sky-row">${act("wf-open", `Workflows (${S.workflows.length})`, { cls: "ghost sky-fold", open: wf.open })}<span class="sky-gap"></span>${wf.open && !f ? act("wf-new", "New") : ""}</div>${!wf.open ? "" : f
+      ? `<label class="sky-field"><span>Name</span><input type="text" data-sky-key="wf-name" data-sky-live="form/${esc(f.id || "new")}/name" value="${esc(f.name)}" maxlength="80"></label><label class="sky-field"><span>Steps, one per line. A field looks like {{name}}</span><textarea rows="6" spellcheck="false" data-sky-key="wf-steps" data-sky-live="form/${esc(f.id || "new")}/steps" placeholder='focus "Notepad"&#10;type "Hello {{name}}"&#10;press enter'>${esc(f.steps)}</textarea></label><div class="sky-row">${act("wf-save", "Save", { cls: "primary" })}${act("wf-cancel", "Cancel", { cls: "ghost" })}</div>`
       : rows ? `<ul class="sky-flows">${rows}</ul>` : `<p class="sky-dim">Save steps you use often, and fill in the changing parts each time.</p>`}</section>`;
   }
   const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -178,25 +190,42 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
     });
   }
 
-  async function send(raw, source = "text") {
-    const text = String(raw || "").trim(); if (!text) return; if (STOP_RE.test(text)) { input.value = ""; return stop(source === "voice" ? "voice" : "user"); }
+  /** The newest dictation: the box before it, and what it wrote there. While it is `open`, its words still come in. */
+  let dictation = null;
+  /** Gives the draft back, unless a newer dictation runs or the user changed the box meanwhile. */
+  const restore = (rec) => { if (!rec || rec !== dictation || input.value !== rec.shown) return; input.value = rec.shown = rec.draft; grow(); };
+  /** The command that runs now, and how many requests were sent to wait behind it. */
+  let job = null;
+  const dropped = (r) => { if (r.kind === "echo") toast("That was Royal-Sky's own voice, so it was left out."); if (r.kind === "duplicate") toast("That request is already waiting, so it was not added again."); };
+
+  const sameAsk = (a, b) => String(a || "").trim().toLowerCase().replace(/\s+/g, " ").replace(/[.,!?;:]+(?=\s|$)/g, "") === String(b || "").trim().toLowerCase().replace(/\s+/g, " ").replace(/[.,!?;:]+(?=\s|$)/g, "");
+  async function send(raw, source = "text", rec = null) {
+    const text = String(raw || "").replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, ""); if (!text) return; if (STOP_RE.test(text)) { input.value = ""; return stop(source === "voice" ? "voice" : "user"); }
     if (busy && !shell) return; // Keep the draft. A browser tab cannot refresh a waiting request.
-    if (lastSend?.text === text && now() - lastSend.at < 1000) return;
-    lastSend = { text, at: now() };
-    const clear = () => { if (input.value.trim() === text) { input.value = ""; grow(); } };
+    if (source !== "voice" && lastSend?.text === text && now() - lastSend.at < 1000) return; // a double Enter. Words that were spoken twice are judged by the server
+    const sent = lastSend = { text, at: now() }; const failed = () => { if (lastSend === sent) lastSend = null; };
+    const clear = () => { if (rec) return restore(rec); if (input.value.trim() === text) { input.value = ""; grow(); } };
     if (busy) {
+      // A repeat can come before the server knows the first request. Only the direct predecessor counts, so "A, B, A" stays three requests.
+      const running = busy === "command" ? job : null;
+      const after = running && !running.queued ? (running.pending.at(-1)?.text ?? running.text) : undefined;
+      const item = running && !running.queued && !sameAsk(after, text) ? { text } : null;
+      const dropItem = () => { if (!item) return; const idx = running.pending.indexOf(item); if (idx >= 0) running.pending.splice(idx, 1); };
+      if (item) running.pending.push(item);
       try {
-        const r = await post("command", { text, source, queue: true });
-        if (r.kind === "echo") return;
+        const r = await post("command", { text, source, queue: true, ...(after === undefined ? {} : { after }) });
+        if (running && r.kind === "queued") { running.queued = true; running.pending.length = 0; } else dropItem();
+        dropped(r); if (r.kind === "echo") return restore(rec);
         if (r.control === "dry_run" && r.on && S.mode === "dry_run") { end(); render(); }
         clear();
-      } catch (e) { oops(e); }
+      } catch (e) { dropItem(); failed(); oops(e); }
       return;
     }
     await work("command", async (mine) => {
-      aim = null;
+      aim = null; job = { text, pending: [], queued: false };
       if (shell && !S.stopped && (!shot || S.lookNeeded || now() - shot.at > PICTURE_MAX_AGE_MS)) { try { await look(true, mine); } catch (e) { if (e === GONE) throw e; oops(e); } }
-      const r = await held(mine, post("command", { text, source })); if (r.kind === "echo") return; clear();
+      let r; try { r = await held(mine, post("command", { text, source })); } catch (e) { failed(); throw e; }
+      dropped(r); if (r.kind === "echo") return restore(rec); clear();
       if (r.control === "point") aim = r.at;
       if (r.spoken && S.speakBack && !S.silentTts) voice?.speak(r.spoken);
       if (r.control === "capture") { if (!shell) return toast("Pictures need the desktop window."); await look(true, mine); }
@@ -233,10 +262,13 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
   const goOn = () => shell && work("approve", async (mine) => { await look(true, mine); await carryOut(await nextStep(mine), mine); });
   /** Both sides at once: the shell stops input within this moment, the server cancels everything that waits. */
   function stop(reason = "user") { voice?.stop({ cancel: true }); if (shell) shell("sky_stop").catch(() => {}); end(); return api(`${base}/stop`, { reason }).then(load, oops); }
-  const talk = () => { if (!voice || S?.stopped) return; if (voice.active()) return voice.stop(); Promise.resolve(voice.start(input, (text) => { render(); if (text) send(text, "voice"); })).finally(render); render(); };
+  const talk = () => { if (!voice || S?.stopped) return; if (voice.active()) return voice.stop();
+    restore(dictation); const rec = dictation = { draft: input.value, shown: input.value, open: true }; // words that failed or are still being planned never join the next ones
+    Promise.resolve(voice.start(input, (text) => { rec.open = false; render(); if (text) send(text, "voice", rec); else restore(rec); }))
+      .finally(() => { if (rec.open && !voice.active()) { rec.open = false; restore(rec); } render(); }); render(); };
 
   // ==== Clicks and keys ====
-  const value = (k) => root.querySelector(`[data-sky-key="${k}"]`)?.value || ""; const keepRun = () => { if (wf.run) for (const el of root.querySelectorAll("[data-sky-value]")) wf.run.values[el.dataset.skyValue] = el.value; };
+  const value = (k) => root.querySelector(`[data-sky-key="${k}"]`)?.value || ""; const keepRun = () => { if (wf.run) for (const el of root.querySelectorAll("[data-sky-value]")) wf.run.values[el.dataset.skyValue] = el.value; if (wf.form) { const n = root.querySelector('[data-sky-key="wf-name"]'); const s = root.querySelector('[data-sky-key="wf-steps"]'); if (n) wf.form.name = n.value; if (s) wf.form.steps = s.value; } };
   const ACT = {
     "queue-next": () => promote(false),
     "queue-remove": (id) => post("queue/remove", { id }).catch(oops),
@@ -248,8 +280,8 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
     speak: () => post("settings", { speakBack: !S.speakBack }).catch(oops), numbers: () => post("settings", { showNumbers: !S.showNumbers }).catch(oops),
     edit: () => { const s = step(); if (s) { editing = { id: s.id, line: s.line }; render(); root.querySelector('[data-sky-key="edit"]')?.select(); } }, "edit-cancel": () => { editing = null; render(); },
     "edit-save": () => work("edit", async () => { const line = value("edit"); editing.line = line; await post("edit", { stepId: editing.id, line }); editing = null; }), reject: () => { const s = step(); if (s) work("reject", () => post("reject", { stepId: s.id })); },
-    "wf-open": () => { wf.open = !wf.open; render(); }, "wf-new": () => { wf.form = { name: "", steps: "" }; render(); root.querySelector('[data-sky-key="wf-name"]')?.focus(); }, "wf-cancel": () => { wf.form = null; render(); }, "wf-close": () => { wf.run = null; render(); },
-    "wf-edit": (id) => { const w = S.workflows.find((x) => x.id === id); if (w) { wf.form = { id, name: w.name, steps: w.lines.join("\n") }; render(); } }, "wf-pick": (id) => { wf.run = { id, values: {}, steps: null }; render(); },
+    "wf-open": () => { keepRun(); wf.open = !wf.open; render(); }, "wf-new": () => { keepRun(); wf.form = { name: "", steps: "" }; render(); root.querySelector('[data-sky-key="wf-name"]')?.focus(); }, "wf-cancel": () => { wf.form = null; render(); }, "wf-close": () => { wf.run = null; render(); },
+    "wf-edit": (id) => { keepRun(); const w = S.workflows.find((x) => x.id === id); if (w) { wf.form = { id, name: w.name, steps: w.lines.join("\n") }; render(); } }, "wf-pick": (id) => { if (wf.run?.id !== id) wf.run = { id, values: {}, steps: null }; render(); },
     "wf-save": () => { const f = { ...wf.form, name: value("wf-name"), steps: value("wf-steps") }; wf.form = f; return api(`${base}/workflows`, f).then(() => { wf.form = null; return load(); }).catch(oops); },
     "wf-delete": async (id) => { const w = S.workflows.find((x) => x.id === id); if (w && await confirmBox({ title: "Delete workflow", text: `"${w.name}" will be gone.`, ok: "Delete" })) await apiDelete(`${base}/workflows/${encodeURIComponent(id)}`).then(load, oops); },
     "wf-preview": () => { keepRun(); return api(`${base}/workflows/preview`, { id: wf.run.id, values: wf.run.values }).then((r) => { wf.run.steps = r.steps; render(); }).catch(oops); },
@@ -260,16 +292,18 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
   root.addEventListener("click", (e) => {
     const b = e.target.closest("[data-sky-act], [data-sky-say], [data-sky-num], [data-sky-shot]"); if (!b || !S && b.dataset.skyAct !== "reload" && b.dataset.skyAct !== "stop") return;
     if (b.dataset.skySay) return void send(b.dataset.skySay); if (b.dataset.skyNum) return fill(`click #${b.dataset.skyNum}`);
+    // A red card takes a mouse click only (SKY-03). Enter and Space arrive as a click without a mouse: detail 0.
+    if (["approve", "approve-rest"].includes(b.dataset.skyAct) && step()?.lock && e.isTrusted && e.detail === 0) return void toast("Click this one with the mouse. Risky steps are not approved from the keyboard.", { ms: 4200 });
     if (b.dataset.skyAct) return void ACT[b.dataset.skyAct]?.(b.dataset.id);
     const r = b.getBoundingClientRect(); aim = { x: Math.min(shot.width - 1, Math.max(0, Math.round(((e.clientX - r.left) / r.width) * shot.width))), y: Math.min(shot.height - 1, Math.max(0, Math.round(((e.clientY - r.top) / r.height) * shot.height))) }; render(); fill(`click ${aim.x} ${aim.y}`);
   });
   root.querySelector("[data-sky-form]").addEventListener("submit", (e) => { e.preventDefault(); send(input.value); });
-  input.addEventListener("input", grow);
+  input.addEventListener("input", (e) => { if (dictation?.open && !e.isTrusted) dictation.shown = input.value; grow(); }); // the dictation writes with events of its own
   root.addEventListener("keydown", (e) => {
     if (e.target === input && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(input.value); }
     if (e.target.dataset?.skyKey === "edit" && e.key === "Enter") { e.preventDefault(); ACT["edit-save"](); }
   });
-  const here = () => shown && (root.contains(document.activeElement) || document.activeElement === document.body) && !document.querySelector("dialog[open], .modal-overlay");
+  const here = () => shown && (root.contains(document.activeElement) || document.activeElement === document.body) && !document.querySelector("dialog[open], .modal-overlay, #modalBack:not([hidden]), #lightbox:not([hidden]), .qs-back:not([hidden])");
   const onKeyDown = (e) => {
     if (!e.isTrusted) return; // a script on the page can never approve or stop
     if (e.key === "Escape" && !e.repeat) { const t = now(); if (t - escAt <= ESC_MS && S && !S.stopped && (here() || S.mode === "approve_each")) { escAt = 0; e.preventDefault(); e.stopPropagation(); stop("esc"); } else escAt = t; return; }

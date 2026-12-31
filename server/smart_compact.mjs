@@ -5,8 +5,8 @@
 // Data flow: messages to fold -> scrubbed transcript in an empty temp folder -> one run -> PROJECT_MEMORY list -> applyModelOps().
 import { withPacket } from "./blind_review.mjs";
 import { compactMessages } from "./context_meter.mjs";
-import { pickDrafter, revisionOf, sameRevision, transcriptFiles, verifiedQuotes } from "./fresh_start.mjs";
-import { cleanMemoryOps, MEMORY_FORMAT, MEMORY_NEEDS_SQLITE } from "./project_memory.mjs";
+import { pickDrafter, revisionOf, sameRevision, transcriptFiles } from "./fresh_start.mjs";
+import { cleanMemoryOps, isUserRuleQuote, MEMORY_FORMAT, MEMORY_NEEDS_SQLITE } from "./project_memory.mjs";
 
 export const SYNC_TIMEOUT_AUTO_MS = 45_000;
 export const SYNC_TIMEOUT_MANUAL_MS = 60_000;
@@ -106,7 +106,7 @@ export function createSmartCompact({ store, orchestrator, getRouterState, scrub 
       const answer = parseSyncReply(r.text);
       if (!answer.ok) return skip("the AI model's answer could not be read");
       const { ops, refused } = cleanMemoryOps(answer.json, { scrub });
-      const out = memory.applyModelOps(project.id, project.path, ops, { source: "sync", threadId, isQuote: (t) => verifiedQuotes([t], fresh).length === 1 });
+      const out = memory.applyModelOps(project.id, project.path, ops, { source: "sync", threadId, isQuote: (t) => isUserRuleQuote(t, fresh, { scrub }) });
       const complete = taken === fresh.length && packet.codes.every((c) => answer.codes.includes(c));
       if (complete && store.getThread(threadId)) store.updateThread(threadId, { memorySyncId: folded.at(-1)?.id || null });
       return { status: "done", complete, saved: out.saved, refused: [...refused, ...out.refused] };

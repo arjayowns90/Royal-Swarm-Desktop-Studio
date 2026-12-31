@@ -148,6 +148,54 @@ function mp4(s) {
   return !index ? "it has no index, so nothing can play it" : media ? null : "it holds no picture or sound";
 }
 
+/** v1.2.1 (M1, M3): the box at `pos` as { type, at, head, end }, or null when it is none or does not lie whole before `limit`. */
+function boxAt(s, pos, limit) {
+  const h = s.at(pos, 16); if (h.length < 8 || pos + 8 > limit) return null;
+  const type = ascii(h, 4, 4); let size = h.readUInt32BE(0); let head = 8;
+  if (!/^[\x20-\x7e\xa9]{4}$/.test(type)) return null;
+  if (size === 1) { if (h.length < 16) return null; size = Number(h.readBigUInt64BE(8)); head = 16; }
+  else if (size === 0) size = limit - pos;
+  return size < head || pos + size > limit ? null : { type, at: pos, head, end: pos + size };
+}
+const MAX_PADS = 1000; const MAX_BOXES = 10_000;
+/** The first box of an open file that is no padding, however long the padding is. */
+export function firstBoxOf(fd) {
+  const s = sourceOf(fd);
+  for (let pos = 0, n = 0; n <= MAX_PADS; n++) {
+    const b = boxAt(s, pos, s.size); if (!b || !/^(?:free|skip|wide)$/.test(b.type)) return b;
+    pos = b.end;
+  }
+  return null;
+}
+/** v1.2.1 (M3): an old QuickTime film has no "ftyp". It is one when it holds media data and a video track that says what its pictures are. */
+export function isPlainQuickTime(fd) {
+  const s = sourceOf(fd); let left = MAX_BOXES; const broken = Symbol("broken");
+  /** The boxes in a part of the file. Throws on the first one that is none, and when there are too many. */
+  function* boxes(from, to) { for (let pos = from; pos < to;) { const b = boxAt(s, pos, to); if (!b || --left < 0) throw broken; yield b; pos = b.end; } }
+  const inside = (b) => boxes(b.at + b.head, b.end);
+  const find = (b, type) => { for (const x of inside(b)) if (x.type === type) return x; return null; };
+  function isVideo(trak) {
+    const mdia = find(trak, "mdia"); const hdlr = mdia && find(mdia, "hdlr"); if (!hdlr || hdlr.end - hdlr.at - hdlr.head < 12 || ascii(s.at(hdlr.at + hdlr.head + 8, 4)) !== "vide") return false;
+    const minf = find(mdia, "minf"); const stbl = minf && find(minf, "stbl"); const stsd = stbl && find(stbl, "stsd"); if (!stsd || stsd.end - stsd.at - stsd.head < 16) return false;
+    const count = s.at(stsd.at + stsd.head + 4, 4).readUInt32BE(0); if (count < 1 || count > 64) return false;
+    let pos = stsd.at + stsd.head + 8;
+    for (let i = 0; i < count; i++) {
+      const e = boxAt(s, pos, stsd.end); if (!e || /^(?:free|skip|wide)$/.test(e.type) || e.end - e.at < 86) return false;
+      pos = e.end;
+    }
+    return pos === stsd.end;
+  }
+  try {
+    let video = false; let media = false;
+    for (const b of boxes(0, s.size)) {
+      if (b.type === "ftyp") return false;
+      if (b.type === "mdat" && b.end - b.at > b.head) media = true;
+      if (b.type === "moov") for (const t of inside(b)) if (t.type === "trak" && isVideo(t)) video = true;
+    }
+    return video && media;
+  } catch (e) { if (e === broken) return false; throw e; }
+}
+
 const CHECKS = Object.freeze({ "image/png": png, "image/jpeg": jpeg, "audio/wav": wav, "video/mp4": mp4, "video/quicktime": mp4, "audio/mp4": mp4 });
 
 /**

@@ -182,8 +182,9 @@ export function gitPreflight({ tag, root = ROOT, git = defaultGitRunner(root), v
     if (count > 1) errors.push(`${count - 1} extra git worktree(s) exist; merge or remove them first`);
   }
 
-  const want = String(tag || "").trim().replace(/^v/i, "");
-  if (!/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(want)) errors.push(`tag ${tag || "(empty)"} is not vX.Y.Z`);
+  // v1.2.1: the tag itself, not a tidied copy of it: this very text goes to Git and GitHub
+  const want = typeof tag === "string" && /^v\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(tag) ? tag.slice(1) : null;
+  if (!want) errors.push(`tag ${tag || "(empty)"} is not vX.Y.Z`);
   else {
     const v = versions || readAppVersions(root);
     for (const [file, ver] of Object.entries(v)) {

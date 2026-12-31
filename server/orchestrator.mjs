@@ -26,9 +26,8 @@ import { cleanQuickLaunchSuggestions } from "./quick_launch.mjs"; // v1.2.34
 import { extractSteps, createBatchChecklist, resultStatus } from "./step_checklist.mjs"; // v1.2.34
 import { QUEEN_PICTURE_LIMIT, QUEEN_PICTURE_RULE, attachedPicturePaths, createPictureCounter, queenPictureNote, queenPictureRetryNote } from "./queen_pictures.mjs"; // v2.14.0 (CTX-06)
 import { QUEEN_READ_RULE, createReadWatch } from "./queen_reads.mjs"; // v1.1.1 (CTX-08)
-import { cleanMemoryOps, EMPTY_MEMORY, MEMORY_ASK, MEMORY_FORMAT, memoryHash, memoryRoom } from "./project_memory.mjs"; // v1.2.0 (CTX-13)
+import { cleanMemoryOps, EMPTY_MEMORY, isUserRuleQuote, MEMORY_ASK, MEMORY_FORMAT, memoryHash, memoryRoom } from "./project_memory.mjs"; // v1.2.0 (CTX-13)
 import { createSmartCompact, memoryNotice } from "./smart_compact.mjs"; // v1.2.0 (CTX-13)
-import { verifiedQuotes } from "./fresh_start.mjs";
 import { HANDOFF_ASK_SHARE, cleanHandoff, rotationRecapLines } from "./rotation_recap.mjs"; // v1.1.1 (CTX-09)
 import { planWave, rawNeeds, waitTargets, launchOrder, formatReaderReports, cleanOwns, cleanNeeds, cleanContract, cleanContextTokens, formatContractSuffix, extractBlockedQuestion, hideQuotedMarks, showQuotedMarks, neutralizeControlMarkers, auditBatchChanges, formatAuditBlock } from "./wave_planner.mjs"; // v1.3.20
 import { parseBatchCommand, buildBatchWave } from "./batch_planner.mjs"; // v2.0.0 Int 5A
@@ -2685,9 +2684,10 @@ export class Orchestrator {
     else if (!turn?.memoryFrom) out = no("you did not start this turn");
     else if (this.mode(threadId) === "readonly") out = no("this chat is Read-Only");
     else {
-      const { ops, refused } = cleanMemoryOps(list, { scrub: (s) => scrubWorkerText(this.scrub(s)) });
+      const scrub = (s) => scrubWorkerText(this.scrub(s));
+      const { ops, refused } = cleanMemoryOps(list, { scrub });
       const messages = this.store.getMessages(threadId);
-      out = memory.applyModelOps(project.id, project.path, ops, { source: "queen", threadId, isQuote: (t) => verifiedQuotes([t], messages).length === 1 });
+      out = memory.applyModelOps(project.id, project.path, ops, { source: "queen", threadId, isQuote: (t) => isUserRuleQuote(t, messages, { scrub }) });
       out = { saved: out.saved, refused: [...refused, ...out.refused] };
     }
     try {

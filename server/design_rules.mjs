@@ -22,7 +22,7 @@ export const GUARD_ID_RE = /^[a-z0-9_]+:[a-z0-9][a-z0-9-]*$/;
 export const EXCEPTIONS_REQUIRED_RE = /^(?:WRK-23|MTH-\d+)$/;
 const EXCEPTION_RE = /^`([a-z][a-z0-9_]{2,63})`\s*(?:\([^()]+\))?$/;
 export const NO_NEW_GUARD_MARK = "NO_NEW_GUARD_REASON:";
-const NO_NEW_GUARD_RE = /NO_NEW_GUARD_REASON:[ \t]*([^\r\n]*)/;
+const NO_NEW_GUARD_RE = /NO_NEW_GUARD_REASON:([^\r\n]*)/g;
 
 /** Bee task types that edit code and therefore get design rules in their brief. */
 export const RULE_TASK_TYPES = Object.freeze(["code", "fix", "build", "test", "boilerplate"]);
@@ -55,6 +55,12 @@ export const CARD_LIMITS = Object.freeze({ cards: 6, bullets: 6, chars: 700, per
 // ------------------------------------------------------------------------------------------------ parsing
 
 const clean = (s) => String(s || "").replace(/`/g, "").trim();
+/** v1.2.1: s without these signs at its end. A pattern like /[.,]+$/ takes far too long on a long run that is not at the end. */
+function trimEndSigns(s, signs) {
+  let n = s.length;
+  while (n > 0 && signs.includes(s[n - 1])) n--;
+  return s.slice(0, n);
+}
 
 /**
  * Parse the doc. Returns { mechanisms: [{ name, rules }], rules: [{ id, title, mechanism, appliesTo, guard, manual,
@@ -71,12 +77,12 @@ export function parseDesignRules(text) {
   lines.forEach((raw, i) => {
     if (/^\s*```/.test(raw)) { fence = !fence; return; }
     if (fence) return;
-    const m = /^##\s+Mechanism:\s*(.+?)\s*$/.exec(raw);
-    if (m) { mech = { name: m[1], rules: [] }; mechanisms.push(mech); rule = null; return; }
+    const m = /^##\s+Mechanism:(.*)$/.exec(raw); const name = m?.[1].trim();
+    if (name) { mech = { name, rules: [] }; mechanisms.push(mech); rule = null; return; }
     if (/^##\s/.test(raw)) { mech = null; rule = null; return; }
-    const h = /^###\s+([A-Z][A-Z0-9]*-[0-9][A-Za-z0-9]*):\s*(.+?)\s*$/.exec(raw);
-    if (h) {
-      rule = { id: h[1], title: h[2], mechanism: mech ? mech.name : "", appliesTo: [], guard: "", manual: false, rule: "", safeWrapper: "", exceptions: null, exceptionsText: "", line: i + 1 };
+    const h = /^###\s+([A-Z][A-Z0-9]*-[0-9][A-Za-z0-9]*):(.*)$/.exec(raw); const title = h?.[2].trim();
+    if (title) {
+      rule = { id: h[1], title, mechanism: mech ? mech.name : "", appliesTo: [], guard: "", manual: false, rule: "", safeWrapper: "", exceptions: null, exceptionsText: "", line: i + 1 };
       if (!mech) errors.push(`line ${i + 1}: rule ${h[1]} is outside a '## Mechanism:' section`);
       else mech.rules.push(rule);
       rules.push(rule);
@@ -131,26 +137,44 @@ export function validateDesignRules(parsed, { manualCap = MANUAL_CAP, predicates
 
 /** Repo-style path: forward slashes, no leading ./, no trailing /, lower case. */
 export function normalizeRulePath(p) {
-  return String(p || "").trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "").replace(/\/{2,}/g, "/").toLowerCase();
+  return String(p || "").trim().replace(/\\/g, "/").replace(/\/{2,}/g, "/").replace(/^\.\//, "").replace(/\/$/, "").toLowerCase();
 }
 
-const reCache = new Map();
-/** Glob -> anchored RegExp (`**` any depth, `*` one segment, `?` one char). */
+const globCache = new Map();
+const ANY = "**"; const FOLDERS = "**/";
+/**
+ * Glob -> { test(path) } for the whole path (`**` any depth, `*` one segment, `?` one char). v1.2.1: no RegExp any more. That one tried every way to
+ * share the path between the wildcards and never came back from a pattern with ten of them. Here every sign of the path is read once, with
+ * the set of places in the pattern that can be reached so far.
+ */
 export function globToRegExp(glob) {
   const g = normalizeRulePath(glob);
-  if (reCache.has(g)) return reCache.get(g);
-  let out = "";
+  if (globCache.has(g)) return globCache.get(g);
+  const parts = [];
   for (let i = 0; i < g.length; i++) {
-    const c = g[i];
-    if (c === "*" && g[i + 1] === "*") {
-      if (g[i + 2] === "/") { out += "(?:.*/)?"; i += 2; } else { out += ".*"; i += 1; }
-    } else if (c === "*") out += "[^/]*";
-    else if (c === "?") out += "[^/]";
-    else out += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    if (g.startsWith(FOLDERS, i)) { parts.push(FOLDERS); i += 2; } else if (g.startsWith(ANY, i)) { parts.push(ANY); i += 1; } else parts.push(g[i]);
   }
-  const re = new RegExp(`^${out}$`);
-  reCache.set(g, re);
-  return re;
+  const wild = parts.findIndex((p) => p[0] === "*" || p === "?");
+  const matcher = { test: wild < 0 ? (s) => String(s) === g : (s) => String(s).startsWith(g.slice(0, wild)) && matchParts(parts.slice(wild), String(s).slice(wild)) };
+  globCache.set(g, matcher);
+  return matcher;
+}
+function matchParts(parts, s) {
+  let now = new Set();
+  /** Place p is reached. A wildcard may also stand for nothing, so the place behind it is reached too. */
+  const reach = (set, p) => { while (!set.has(p)) { set.add(p); if (parts[p]?.[0] !== "*") break; p++; } };
+  reach(now, 0);
+  for (let i = 0; i < s.length && now.size; i++) {
+    const c = s[i]; const next = new Set();
+    for (const p of now) {
+      const part = parts[p];
+      if (part === ANY || (part === "*" && c !== "/")) reach(next, p);
+      else if (part === FOLDERS) { next.add(p); if (c === "/") reach(next, p + 1); } // what is behind it starts only after a "/"
+      else if (part === c || (part === "?" && c !== "/")) reach(next, p + 1);
+    }
+    now = next;
+  }
+  return now.has(parts.length);
 }
 
 const literalPrefix = (glob) => { const g = normalizeRulePath(glob); const i = g.search(/[*?]/); return i < 0 ? g : g.slice(0, i); };
@@ -190,7 +214,7 @@ export function extractPaths(text) {
   const out = new Set();
   const noUrls = String(text || "").replace(URL_TOKEN_RE, " "); // URLs are never project files
   for (const m of noUrls.matchAll(PATH_TOKEN_RE)) {
-    const t = m[0].replace(/[.,;:)]+$/, "");
+    const t = trimEndSigns(m[0], ".,;:)");
     if (t.length > 1 && t.length <= MAX_PATH_CHARS) out.add(t);
   }
   return [...out];
@@ -342,14 +366,28 @@ function moreLine(ids) {
   return `- Also matched: ${list}${n < ids.length ? `${n ? ", " : ""}+${ids.length - n} more` : ""} ${tail}`;
 }
 
+/** Names in at most n characters: "A, B and 12 more". */
+function nameList(names, n) {
+  const all = names.join(", ");
+  if (all.length <= n) return all;
+  let list = "";
+  for (let i = 0; i < names.length; i++) {
+    const next = `${list}${i ? ", " : ""}${names[i]}`;
+    if (`${next} and ${names.length} more`.length > n) return i ? `${list} and ${names.length - i} more` : shorten(all, n);
+    list = next;
+  }
+  return list;
+}
+
 /** The brief block and the rules that really stand in it. Plain text, never longer than MAX_BLOCK_CHARS. */
 function renderBlock(match, { taskType, mechanisms, cards }) {
   const rules = match?.rules || [];
   const cardText = cards.length ? [SIBLING_LINE, ...cards.flatMap(cardLines)] : [];
   const tail = ["Before finishing: run `node scripts/run_guards.mjs` (must exit 0).", ...(taskType === "fix" ? [FIX_GATE_LINE] : [])];
   if (!rules.length) {
-    const names = mechanisms.length ? mechanisms.join(", ") : "Windows & GPU, Menus & Overlays, Background Commands, Audio, Startup & Updates, Settings, Workers, Data & Isolation";
-    return { block: [`## Design rules (${DESIGN_RULES_DOC})`, `No mechanism rule matched your files. Before touching ${names} code, read that '## Mechanism:' section first.`, ...cardText, ...tail].join("\n").slice(0, MAX_BLOCK_CHARS), ruleIds: [] };
+    const names = mechanisms.length ? mechanisms : ["Windows & GPU, Menus & Overlays, Background Commands, Audio, Startup & Updates, Settings, Workers, Data & Isolation"];
+    const page = (list) => [`## Design rules (${DESIGN_RULES_DOC})`, `No mechanism rule matched your files. Before touching ${list} code, read that '## Mechanism:' section first.`, ...cardText, ...tail].join("\n");
+    return { block: page(nameList(names, MAX_BLOCK_CHARS - page("").length)), ruleIds: [] }; // v1.2.1: only the names get shorter, never the last lines
   }
   const head = [`## Design rules for this task (auto-selected from ${DESIGN_RULES_DOC} \u2014 follow them before editing)`];
   const ranked = match.ranked || rules;
@@ -398,6 +436,15 @@ function loadDoc(projectPath, rel, parse, fsImpl) {
 export const loadDesignRules = (projectPath, { fsImpl = fs } = {}) => loadDoc(projectPath, DESIGN_RULES_DOC, parseDesignRules, fsImpl);
 export const loadBuilderCards = (projectPath, { fsImpl = fs } = {}) => loadDoc(projectPath, BUILDER_CARDS_DOC, parseBuilderCards, fsImpl);
 
+/** "server/**" and "server/*.mjs" claim the folder "server": a pattern alone would miss the rules of one exact file in it. */
+function ownedFolder(owned) {
+  const o = String(owned).trim();
+  const skip = o.startsWith("\\\\?\\") ? 4 : 0; // the "?" of a long Windows path (\\?\C:\...) is no wildcard
+  const wild = o.slice(skip).search(/[*?]/);
+  const cut = wild < 0 ? -1 : Math.max(o.lastIndexOf("/", wild + skip), o.lastIndexOf("\\", wild + skip));
+  return cut > 0 ? o.slice(0, cut) : o;
+}
+
 /**
  * The design-rules block for one bee. Only code-editing bees (RULE_TASK_TYPES, not read-only / scout) get one; a
  * project without docs/DESIGN_RULES.md gets nothing. Returns { block, ruleIds, matchedIds, cardIds, mode } (block "" = add nothing).
@@ -413,8 +460,7 @@ export function resolveDesignRulesForTask({ projectPath = null, item = {}, parse
   if (!doc || !doc.rules?.length) return none;
   const page = cards === undefined && parsed === undefined ? loadBuilderCards(projectPath, { fsImpl }) : cards;
   const text = [item.name, item.task, item.contract].filter((x) => typeof x === "string").join("\n");
-  // "server/**" claims the folder "server"; a pattern alone would miss the rules of one exact file in it
-  const owns = Array.isArray(item.owns) ? item.owns.map((o) => String(o).trim().replace(/[\\/]\*{1,2}$/, "")).filter(Boolean) : [];
+  const owns = Array.isArray(item.owns) ? item.owns.map(ownedFolder).filter(Boolean) : [];
   const named = extractPaths(text);
   const match = matchRules(doc, { paths: [...owns, ...named], text });
   const picked = pickCards(page, owns, named);
@@ -434,9 +480,12 @@ export function isRegressionProtectionFile(f) {
 
 /** The `NO_NEW_GUARD_REASON: <why>` text a bee gave, or "" (an empty reason does not count). */
 export function noNewGuardReason(text) {
-  const m = NO_NEW_GUARD_RE.exec(String(text || ""));
-  const why = m ? m[1].replace(/[`*_]+$/g, "").trim() : "";
-  return why.replace(/^<why>$/i, "");
+  for (const m of String(text || "").matchAll(NO_NEW_GUARD_RE)) { // v1.2.1: a bee may repeat the instruction first and answer it later
+    const why = trimEndSigns(m[1].trim(), "`*_").trim();
+    const said = why.replace(/<why>/gi, "");
+    if (/[\p{L}\p{N}]/u.test(said)) return why;
+  }
+  return "";
 }
 
 /**

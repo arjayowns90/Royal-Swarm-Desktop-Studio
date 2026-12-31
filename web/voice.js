@@ -100,7 +100,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
   let cfg = { mode: "realtime", realtimeModel: "gpt-realtime-mini", autoMuteSec: 20, pushToTalkKey: "Space", pushToTalk: true, hasOpenAiKey: false, ttsEngine: "gpt", readAloudEngine: "match", sttEngine: "windows", inputDeviceId: "", autoReadAloud: false, singleAudioAutoPause: true, modelsReady: {} };
   // v1.1.11: a test run, a scripted picture run and a hidden browser never talk through the speakers, and nobody does before the
   // first real status answer says which of them this is. The reply still runs to its end, only without sound.
-  let cfgSettled = false; let statusTries = 0; let statusTimer = 0;
+  let cfgSettled = false; let statusTries = 0; let statusTimer = 0; let statusReqSeq = 0; let statusAsking = 0; let disposed = false;
   const isSilentTts = () => !cfgSettled || cfg.silentTts === true || /Headless(?:Chrome|Edg)/i.test(globalThis.navigator?.userAgent || "");
   let state = "ready";
   let held = false;
@@ -342,17 +342,25 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
   const realtimeDown = () => realtimeFailedAt && performance.now() - realtimeFailedAt < REALTIME_RETRY_MS;
   const effectiveMode = () => (cfg.mode === "realtime" && cfg.hasOpenAiKey && !realtimeDown() ? "realtime" : "local");
 
+  /** v1.2.1 (V2): ask again a few times, so one lost or incomplete answer does not mute the whole session. Also called when voice is used after close(). */
+  function askStatusAgain() {
+    if (cfgSettled || disposed || statusTimer || (statusAsking && statusAsking === statusReqSeq) || statusTries >= STATUS_RETRY_WAITS_MS.length) return;
+    statusTimer = setTimeout(() => void refresh(), STATUS_RETRY_WAITS_MS[statusTries++]); statusTimer?.unref?.();
+  }
+  /** Nothing more is asked by itself, until voice is used again. Never a lasting switch: dictation closes the bar first as well. */
+  function stopAskingStatus() { clearTimeout(statusTimer); statusTimer = 0; statusReqSeq++; }
   async function refresh() {
     const before = `${cfg.mode}|${cfg.hasOpenAiKey}|${cfg.realtimeModel}`;
     const prevMic = cfg.inputDeviceId || "";
-    clearTimeout(statusTimer);
+    stopAskingStatus(); const req = statusReqSeq; statusAsking = req;
     try {
-      const status = await api("/api/voice/status");
+      const { silentTts, ...status } = (await api("/api/voice/status")) || {};
+      if (req !== statusReqSeq) return; // a newer refresh or close superseded this reply: never let an old answer undo Silent-TTS
       cfg = { ...cfg, ...status };
-      if (typeof status?.silentTts === "boolean") cfgSettled = true; // only a real answer: without one it stays quiet
-    } catch { // server offline: keep defaults, stay quiet, and ask again a few times so one lost answer does not mute the whole session
-      if (!cfgSettled && statusTries < STATUS_RETRY_WAITS_MS.length) { statusTimer = setTimeout(() => void refresh(), STATUS_RETRY_WAITS_MS[statusTries++]); statusTimer?.unref?.(); }
-    }
+      if (typeof silentTts === "boolean") { cfg.silentTts = silentTts; cfgSettled = true; clearTimeout(statusTimer); statusTimer = 0; } // only a real answer counts (V1): without one it stays as it was, and quiet at first
+    } catch { /* server offline: keep defaults and stay quiet */ }
+    if (statusAsking === req) statusAsking = 0;
+    if (req === statusReqSeq) askStatusAgain();
     shownNotices.clear(); // a new engine / download state may change what the notices say
     if (`${cfg.mode}|${cfg.hasOpenAiKey}|${cfg.realtimeModel}` !== before)
       realtimeFailedAt = 0; // new key / model: retry GPT Voice
@@ -1116,6 +1124,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
   /** v2.2.0 / v2.2.1 Read Aloud (Fix 1 + Fix 2): true 1-to-1 OpenAI TTS when OpenAI key is saved + dedicated Read Aloud voice picker. */
   let warnedNoOpenAiKey = false;
   function readAloud(id, rawText) {
+    askStatusAgain();
     const key = String(id || "");
     if (key && readAloudId === key) {
       stopReadAloud();
@@ -1200,6 +1209,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
 
   // ==== Push-to-talk and hands-free — begin, end, close, toggle ====
   async function begin() {
+    askStatusAgain();
     rtUtteranceThreadId = currentThreadId();
     stopSpeaking({ forBargeIn: Boolean(held) }); // always stop active speech / Read Aloud before opening the mic
     if (cfg.mode === "realtime" && !cfg.hasOpenAiKey) {
@@ -1287,6 +1297,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
       audioOut = false;
     }
     if (state !== "ready") setStatus("ready"); else syncBar();
+    stopAskingStatus();
     try { document.getElementById("composer")?.focus(); } catch { /* ignore */ }
   }
   function toggle() {
@@ -1377,6 +1388,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
   const endDictation = (d, text = "") => { d.closed = true; const done = d.onDone; d.onDone = null; done?.(String(text || "").trim()); };
   async function startComposeDictate({ target = null, onDone = null } = {}) {
     if (voiceBarOpen({ state, held, handsFree })) close();
+    askStatusAgain();
     if (speechKind || streamer || readAloudId)
       stopSpeaking(); // stop speaker playback while keeping the 550 ms echo tail
     const ta = target || composerEl();
@@ -1583,6 +1595,7 @@ export function createVoice({ getState = () => ({}), getActiveThreadId = () => n
   };
   // Leaving / reloading the page: stop every mic track and close the audio graph for good.
   window.addEventListener("pagehide", () => {
+    disposed = true; stopAskingStatus();
     if (compDict) stopComposeDictate({ cancel: true });
     teardownRealtime();
     releaseMic();

@@ -239,7 +239,7 @@ async function eolKindOf(abs) {
         }
       }
       prev = part[bytesRead - 1]; pos += bytesRead;
-      if (sawCrLf || sawLf) break;
+      if (sawCrLf && sawLf) break; // v1.2.1: one kind so far proves nothing about the rest of the file
     }
     kind = sawCrLf && sawLf ? "mixed" : sawCrLf ? "crlf" : sawLf ? "lf" : "";
   } catch { return ""; } finally { await fh?.close().catch(() => {}); }

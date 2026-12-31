@@ -5,6 +5,7 @@
 //    short plain-English sentence that GPT Voice (or the local TTS fallback) reads back aloud.
 import { PROTOCOLS } from "./router.mjs";
 import crypto from "node:crypto";
+import { safeSlice } from "./context_meter.mjs"; // v1.2.1 (V3): a cut never leaves half an emoji
 import { REALTIME_MODELS, TTS_ENGINES, READ_ALOUD_ENGINES, STT_ENGINES, migrateVoice } from "./state_store.mjs";
 import { redactSecrets } from "./keystore.mjs";
 import { edgeSynthesize, stripXmlIllegal, EDGE_VOICES, EDGE_ATTEMPT_TIMEOUT_MS } from "./edge_tts.mjs";
@@ -69,7 +70,7 @@ export function plainSpeech(md, { maxLines = 8, maxChars = 900 } = {}) {
     .replace(/\*\*([^*]+)\*\*/g, "$1").replace(/(^|\s)\*([^*\n]+)\*/g, "$1$2").replace(/__([^_]+)__/g, "$1");
   const lines = text.split(/\r?\n/).map((l) => l.replace(/^\s*#{1,6}\s+/, "").replace(/^\s*(?:[-*•+]|\d+[.)])\s+/, "").trim()).filter(Boolean);
   let out = lines.slice(0, maxLines).map((l) => (/[.!?:]$/.test(l) ? l : `${l}.`)).join("\n");
-  if (out.length > maxChars) out = `${out.slice(0, maxChars - 1).replace(/\s+\S*$/, "")}…`;
+  if (out.length > maxChars) out = `${safeSlice(out, 0, maxChars - 1).replace(/\s+\S*$/, "")}…`;
   return out || "Queen Bee replied without any text.";
 }
 
@@ -240,7 +241,7 @@ export function createVoiceService({ store, keystore, orchestrator, endNow, getU
         return { result: spoken, reply: reply.text, threadId: thread.id, ok: answered };
       }
       if (failed) {
-        const why = redactSecrets(String(failed?.message || failed), []).slice(0, 300);
+        const why = safeSlice(redactSecrets(String(failed?.message || failed), []), 0, 300);
         return { result: `Queen Bee could not answer: ${plainSpeech(why)}`, reply: "", error: why, threadId: thread.id, ok: false };
       }
       if (Date.now() - t0 > waitMs) return { result: "Queen Bee is still thinking. Her reply will appear in this chat.", threadId: thread.id, pending: true };

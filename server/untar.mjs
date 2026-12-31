@@ -192,7 +192,7 @@ export function safeEntryPath(destDir, name) {
 export function createTarSink(destDir, { maxBytes = MAX_EXTRACTED_BYTES, maxFiles = MAX_FILES, maxMetaBytes = MAX_META_BYTES } = {}) {
   const stats = { files: 0, dirs: 0, skipped: 0, bytes: 0 };
   let head = Buffer.alloc(0); let fd = null; let left = 0; let pad = 0; let ended = false; let zeroBlocks = 0;
-  let longName = null; let paxPath = null; let meta = null; let metaBuf = []; let metaBytes = 0;
+  let longName = null; let paxPath = null; let announced = false; let meta = null; let metaBuf = []; let metaBytes = 0;
   fs.mkdirSync(destDir, { recursive: true });
   const closeFile = () => { if (fd != null) { fs.closeSync(fd); fd = null; } };
   function onHeader(h) {
@@ -206,8 +206,11 @@ export function createTarSink(destDir, { maxBytes = MAX_EXTRACTED_BYTES, maxFile
     if (magic.startsWith("ustar")) { const prefix = cstr(h.subarray(345, 500)); if (prefix) name = `${prefix}/${name}`; }
     if (type === "L" || type === "x" || type === "g") {
       if (size > maxMetaBytes) throw new Error("archive metadata entry is too large");
-      meta = type; metaBuf = []; metaBytes = 0; left = size; pad = (512 - (size % 512)) % 512; return;
+      meta = type; metaBuf = []; metaBytes = 0; left = size; pad = (512 - (size % 512)) % 512;
+      if (!left) onMetaDone(); // v1.2.1 (A1): an empty one is done already, or it would take the next file
+      return;
     }
+    announced = false;
     if (longName) { name = longName; longName = null; }
     if (paxPath) { name = paxPath; paxPath = null; }
     left = size; pad = (512 - (size % 512)) % 512;
@@ -231,7 +234,8 @@ export function createTarSink(destDir, { maxBytes = MAX_EXTRACTED_BYTES, maxFile
   }
   function onMetaDone() {
     const txt = Buffer.concat(metaBuf).toString("utf8");
-    if (meta === "L") longName = txt.replace(/\0.*$/s, "");
+    if (meta !== "g") announced = true; // v1.2.1 (A2): "L" and "x" speak about the next file, whatever they say; "g" about all of them
+    if (meta === "L") { longName = txt.replace(/\0.*$/s, ""); if (!longName) throw new Error("damaged archive (empty long name)"); }
     else if (meta === "x") { const m = /(?:^|\n)\d+ path=([^\n]*)\n/.exec(txt); if (m) paxPath = m[1]; }
     meta = null; metaBuf = []; metaBytes = 0;
   }
@@ -261,7 +265,7 @@ export function createTarSink(destDir, { maxBytes = MAX_EXTRACTED_BYTES, maxFile
   /** The zero blocks at the end, and the padding of the last file, may be missing. A half header or a half file may not. */
   function end() {
     closeFile();
-    if (longName || paxPath) throw new Error("archive ends before the file it announced"); // v1.1.11 (A1b): the end mark does not excuse it
+    if (announced) throw new Error("archive ends before the file it announced"); // v1.1.11 (A1b): the end mark does not excuse it
     if (ended) return stats;
     if (left > 0) throw new Error("archive ends in the middle of a file");
     if (head.some((x) => x !== 0)) throw new Error("archive ends in the middle of a header");

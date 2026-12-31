@@ -1692,12 +1692,12 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
     const show = (s) => {
       onUpdateStatus(s);
       if (go) {
-        const text = s?.enabled && s?.updateAvailable && s?.latest ? `Update to v${s.latest}` : "";
+        const text = (s?.enabled || s?.manual) && s?.updateAvailable && s?.latest ? `Update to v${s.latest}` : "";
         go.hidden = !text;
         go.textContent = text;
       }
       msg.classList.toggle("err", Boolean(s?.error));
-      msg.textContent = !s ? "" : s.error ? `Check failed: ${s.error}` : !s.enabled ? (s.reason || "Automatic updates are disabled") : s.updateAvailable ? `Update available: v${s.latest}` : s.latest ? `Up to date (v${s.current})` : "";
+      msg.textContent = !s ? "" : s.error ? `Check failed: ${s.error}` : !s.enabled && !s.manual ? (s.reason || "Automatic updates are disabled") : s.updateAvailable ? `Update available: v${s.latest}` : s.latest ? `Up to date (v${s.current})` : "";
     };
     const save = async (patch) => {
       try {

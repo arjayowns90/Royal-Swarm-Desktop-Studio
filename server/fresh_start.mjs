@@ -171,6 +171,7 @@ export function createFreshStart({ store, orchestrator, busyReason, endNow = () 
   function blocked(threadId, { compacting = false } = {}) {
     const orch = orchestrator();
     const t = store.getThread(threadId);
+    if (!t) throw httpError(404, "unknown thread"); // v1.2.1: it can be deleted while a compaction is reading
     // compacting works during END NOW: it starts nothing then (smart_compact.mjs skips its run)
     if (!compacting && endNow()) return "END NOW is active. Switch it off first.";
     if (orch.isThreadBusy(threadId) || orch.hasQueued(threadId) || (store.state.workers || []).some((w) => w?.threadId === threadId && ["working", "queued", "starting"].includes(w.status)))

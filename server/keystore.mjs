@@ -101,8 +101,24 @@ const CRED_PREFIXES = Object.freeze(["bearer", "sk-", "xsk-", "ek-", "rk-", "pk-
 const OPEN_VALUE = withTokenBoundaries(/(?::\/\/[^\s/@"'<>${}]{1,1024}|(?<![.\w])_auth(?:Token)?(?:\s{0,8}|\s{0,8}=\s{0,8}["']?[^\s"']{0,1024}))$/, "");
 const OPEN_BEARER = withTokenBoundaries(/\bbearer\s+$/, "i");
 /** The same before a stop: the first half of "://" too, behind the name of a protocol. */
-const OPEN_ADDRESS = /\b(?:(?:https?|wss?|ftps?|sftp|ssh|git|smtps?|imaps?|ldaps?|amqps?|rediss?|mysql|mariadb|mssql|postgres(?:ql)?|mongodb(?:\+srv)?):|[A-Za-z][\w+.-]{1,20}:\/{1,2})$/i;
+const OPEN_ADDRESS = withTokenBoundaries(/\b(?:(?:https?|wss?|ftps?|sftp|ssh|git|smtps?|imaps?|ldaps?|amqps?|rediss?|mysql|mariadb|mssql|postgres(?:ql)?|mongodb(?:\+srv)?):|[A-Za-z][\w+.-]{1,20}:\/{1,2})$/, "i");
 const URL_SECRET_PARAM = /[?&](?:key|api_key|apikey|access_token|token)=?$|[?&](?:key|api_key|apikey|access_token|token)=[^&\s"'<>#]*$/i;
+/** v1.2.1: the same while the name is not complete yet (?k, &access_to). A bare "?" or "&" counts only in something with a "/", never after a question. */
+const URL_PARAM_START = /[?&](?:k|ke|a|ap|api|api_|api_k|api_ke|apik|apike|ac|acc|acce|acces|access|access_|access_t|access_to|access_tok|access_toke|t|to|tok|toke)$|\/[?&]$|\/[^\s?&/]{1,256}[?&]$|=[^\s?&/]{0,256}&$/i;
+/** v1.2.1: a stored key may hold any sign, so the run of credential characters can end inside it. Where does the first one start that the end of s may be a part of? */
+function storedStart(s, secrets) {
+  let at = s.length;
+  for (const k of secrets) for (let n = Math.min(k.length, s.length); n > s.length - at; n--) if (s.endsWith(k.slice(0, n))) { at = s.length - n; break; }
+  return at;
+}
+/** i, or the start of the stored key that a cut at i would go through. */
+function besideStored(s, i, secrets) {
+  for (let before = -1; before !== i;) {
+    before = i;
+    for (const k of secrets) { const at = s.indexOf(k, Math.max(0, i - k.length + 1)); if (at >= 0 && at < i) i = at; }
+  }
+  return i;
+}
 /**
  * v1.2.26 audit R3: does this held tail look like the beginning of a credential? true when a "Bearer" is held, a
  * word-start piece of the tail is a prefix of (or starts with) a known key prefix, a URL secret parameter is open,
@@ -112,7 +128,7 @@ export function looksLikeCredentialStart(tail, secrets = []) {
   const t = String(tail || "");
   if (!t) return false;
   if (/^\s*bearer\b/i.test(t) || /\bbearer\s*$/i.test(t)) return true;
-  if (URL_SECRET_PARAM.test(t) || OPEN_VALUE.test(t) || OPEN_ADDRESS.test(t) || OPEN_BEARER.test(t) || ESCAPE_HALF.test(t.slice(-ESCAPE_MAX))) return true;
+  if (URL_SECRET_PARAM.test(t) || URL_PARAM_START.test(t) || OPEN_VALUE.test(t) || OPEN_ADDRESS.test(t) || OPEN_BEARER.test(t) || ESCAPE_HALF.test(t.slice(-ESCAPE_MAX))) return true;
   const escapes = /[\u001b\\]/.test(t); // v1.1.11: a key can start right behind a colour code or an escaped line end
   const low = t.toLowerCase();
   const secs = (Array.isArray(secrets) ? secrets : []).filter((k) => typeof k === "string" && k.length >= 8);
@@ -136,9 +152,11 @@ export function createStreamScrubber(scrub = (s) => s, { maxHold = 8192, overflo
   let pending = "";
   const keys = createKeyBlockFilter(); // v1.1.10 (DAT-16): what is inside a private key never reaches `pending`
   const safeCut = (s) => {
+    const stored = secretList().filter((k) => typeof k === "string" && k.length >= 8);
+    const half = storedStart(s, stored); // v1.2.1: from here on it may be a stored key
     // hold the trailing run of credential characters (a credential is made only of these) ...
-    let i = s.length;
-    while (i > 0 && CRED_CHAR.test(s[i - 1])) i--;
+    let i = half;
+    for (let before = -1; before !== i;) { before = i; while (i > 0 && CRED_CHAR.test(s[i - 1])) i--; i = besideStored(s, i, stored); }
     // ... and a "Bearer " right before it, so the Bearer pattern still sees its token in the same piece
     const m = OPEN_BEARER.exec(s.slice(0, i));
     if (m) i = m.index;
@@ -152,9 +170,9 @@ export function createStreamScrubber(scrub = (s) => s, { maxHold = 8192, overflo
       const floor = s.length - maxHold; const limit = s.length - overflowKeep;
       let j = limit;
       while (j > floor && CRED_CHAR.test(s[j - 1])) j--;
-      i = j > floor ? j : limit;
+      i = Math.min(j > floor ? j : limit, half);
     }
-    return i;
+    return besideStored(s, i, stored);
   };
   const release = () => { const out = pending; pending = ""; return fn(out) || ""; };
   return {
@@ -256,7 +274,7 @@ function aesEncrypt(masterKey, plaintext, aad) {
 }
 
 function aesDecrypt(masterKey, e, aad) {
-  const d = crypto.createDecipheriv("aes-256-gcm", masterKey, Buffer.from(e.iv, "base64"));
+  const d = crypto.createDecipheriv("aes-256-gcm", masterKey, Buffer.from(e.iv, "base64"), { authTagLength: 16 }); // a shorter tag is refused, not compared in part
   d.setAAD(Buffer.from(aad, "utf8"));
   d.setAuthTag(Buffer.from(e.tag, "base64"));
   return Buffer.concat([d.update(Buffer.from(e.data, "base64")), d.final()]).toString("utf8");

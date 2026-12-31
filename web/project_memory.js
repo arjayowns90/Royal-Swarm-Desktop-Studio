@@ -72,15 +72,34 @@ export async function openProjectMemory(project, { modal, api, apiPatch, apiDele
   const dlg = modal(memoryShellHtml(project), { onDismiss: () => { gone = true; } });
   const box = dlg.back.querySelector(".mem-modal"); const $ = (sel) => box.querySelector(sel);
   const say = (text) => { if (!gone) $("[data-msg]").textContent = text; };
+  // v1.2.1: a redraw replaces its buttons, so the keyboard would lose its place. The same button gets the focus back, else the search box.
+  const search = () => $("[data-mem-search]"); const rowId = (el) => el.closest("[data-id]")?.dataset.id;
+  const placeOf = (el) => {
+    if (!el || !$("[data-mem-tabs]").contains(el) && !$("[data-mem-list]").contains(el)) return null;
+    return { tab: el.dataset.memTab, act: el.dataset.mem, topic: rowId(el) && el.closest("[data-id]").querySelector("code").textContent };
+  };
+  const focusPlace = ({ tab: t, act, topic }) => {
+    const row = topic && [...box.querySelectorAll(".mem-row")].find((r) => r.querySelector("code").textContent === topic); // a changed fact has a new id
+    const same = t ? $(`[data-mem-tab="${t}"]`) : row ? row.querySelector(`[data-mem="${act}"]`) : null;
+    (same || search()).focus({ preventScroll: !same });
+  };
   const paint = () => {
     if (gone || !data) return;
+    const place = placeOf(document.activeElement);
     $("[data-mem-budget]").textContent = budgetText(data);
     $("[data-mem-meter]").style.width = `${share(data)}%`;
     $("[data-mem-tabs]").innerHTML = memoryTabsHtml(data, tab);
     $("[data-mem-list]").innerHTML = memoryListHtml(data, { tab, query, confirming });
+    if (place) focusPlace(place);
   };
-  const closeForm = () => { $("[data-mem-edit]").innerHTML = ""; };
+  let formTopic = null;
+  const closeForm = () => {
+    const mine = $("[data-mem-edit]").contains(document.activeElement);
+    $("[data-mem-edit]").innerHTML = "";
+    if (mine) { if (formTopic) focusPlace({ act: "edit", topic: formTopic }); else $("[data-mem=add]").focus(); }
+  };
   const openForm = (entry) => {
+    formTopic = entry?.topic || null;
     $("[data-mem-edit]").innerHTML = memoryFormHtml(entry, data);
     const f = $("[data-mem-form]"); const size = () => { const n = byteLength(f.text.value); $("[data-mem-size]").textContent = `${n} of ${data.maxTextBytes} bytes`; $("[data-mem-size]").classList.toggle("over", n > data.maxTextBytes); };
     f.text.oninput = size; size(); (entry ? f.text : f.topic).focus();
@@ -104,6 +123,8 @@ export async function openProjectMemory(project, { modal, api, apiPatch, apiDele
     } finally { sending = false; }
   };
   box.addEventListener("input", (e) => { if (e.target.matches("[data-mem-search]")) { query = e.target.value; paint(); } });
+  // a key that is held down clicks again and again: it must not answer "Really delete" by itself
+  box.addEventListener("keydown", (e) => { if (e.repeat && e.key === "Enter" && e.target.closest("[data-mem=delete]")) e.preventDefault(); });
   box.addEventListener("click", async (e) => {
     const t = e.target.closest("[data-mem-tab]");
     if (t) { tab = t.dataset.memTab; confirming = null; paint(); return; }
@@ -130,5 +151,6 @@ export async function openProjectMemory(project, { modal, api, apiPatch, apiDele
     if (f.dataset.id && !entry) return say("This fact was changed or deleted in the meantime.");
     if (await send(() => (entry ? apiPatch(`${url}/${encodeURIComponent(entry.id)}`, { ...body, ifRev: entry.rev }) : api(url, { ...body, topic: f.topic.value })), "Fact saved") && !gone) closeForm();
   });
+  search().focus({ preventScroll: true });
   await load();
 }

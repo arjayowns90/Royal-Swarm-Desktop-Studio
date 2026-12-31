@@ -178,6 +178,8 @@ export function echoSuppress(heard, spoken, now = Date.now()) {
     return hit / h.length >= 0.75 && hit >= 2;
   });
 }
+/** A heard request in one form, to tell a repeat from a new one. Only signs at the end of a word go: "C++" and "1.5" stay what they are. */
+export const voiceKey = (text) => String(text ?? "").toLowerCase().replace(/[.,!?;:]+(?=\s|$)/g, "").replace(/\s+/g, " ").trim();
 /** Remembers the last sentences the app said. voice.mjs reports every one it speaks, Royal-Sky its own confirmations. */
 export function createEchoGuard({ now = Date.now, max = 12 } = {}) {
   let list = [];

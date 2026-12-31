@@ -114,9 +114,10 @@ compatible tools and does not imply endorsement.
 
 Built directly on [Gerbzz/SkyStrike](https://github.com/Gerbzz/SkyStrike) (MIT) — Royal-Sky is based directly on Gerbzz's work, adapted with minor tweaks and integrated into RSDS.
 
-Royal-Sky adapts designs from Gerbzz/SkyStrike v0.3.0 through v0.4.9, including the one-command-per-line language, the instant
+Royal-Sky adapts designs from Gerbzz/SkyStrike v0.3.0 through v0.5.0 (commit c1e98c2), including the one-command-per-line language, the instant
 commands, the numbered controls, the comparison of a 240 x 108 pixel area before a click, the blackout of password
-fields before encoding, the double-Esc stop, paced typing, drag cleanup, numbered targets, and workflows with fields. Royal-Swarm's
+fields before encoding, the double-Esc stop, paced typing, drag cleanup, numbered targets, workflows with fields, repeated-voice
+handling, multi-line workflow fields and label matching. Royal-Swarm's
 code was written for this app in its own structure (a Node.js server, a Tauri shell and a web page). No logo, icon,
 picture, sound or speech model of SkyStrike or ProWebDevSolutions is included, and there is no connection to them or
 endorsement by them.

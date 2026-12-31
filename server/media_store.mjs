@@ -12,7 +12,7 @@ import { safeSlice } from "./context_meter.mjs"; // v1.1.11 (M2b): a cut never l
 import { inTransaction } from "./db_store.mjs";
 import { backupFile } from "./data_layout.mjs"; // v2.12.1 (DAT-12)
 import { insideWithoutLinks, isUncPath } from "./local_open.mjs";
-import { mediaProblem } from "./media_shape.mjs"; // v1.1.10 (M1)
+import { firstBoxOf, isPlainQuickTime, mediaProblem } from "./media_shape.mjs"; // v1.1.10 (M1)
 import { normalizeBibleEntry, normalizeShot } from "./media_prompt.mjs";
 import { renameWithRetry, writeFileAtomic } from "./state_store.mjs";
 
@@ -57,7 +57,9 @@ export function sniffMedia(head) {
   if (ascii(b, 0, "RIFF") && ascii(b, 8, "WAVE")) return { kind: "audio", mime: "audio/wav", ext: "wav" };
   const box = firstBox(b);
   if (ascii(b, box + 4, "ftyp")) {
-    const brand = b.toString("latin1", box + 8, box + 12);
+    const small = b.readUInt32BE(box); const at = box + (small === 1 ? 16 : 8); if (b.length < at + 4) return null; // v1.2.1 (M2): the header is 8 or 16 bytes long
+    const size = small === 1 ? Number(b.readBigUInt64BE(box + 8)) : small; if (size && box + size < at + 4) return null;
+    const brand = b.toString("latin1", at, at + 4);
     if (/^M4[AB] /.test(brand)) return { kind: "audio", mime: "audio/mp4", ext: "m4a" };
     if (/^(?:avif|avis|heic|heix|mif1)$/.test(brand)) return null;
     return brand === "qt  " ? { kind: "video", mime: "video/quicktime", ext: "mov" } : { kind: "video", mime: "video/mp4", ext: "mp4" };
@@ -67,6 +69,19 @@ export function sniffMedia(head) {
   if (ascii(b, 0, "fLaC")) return { kind: "audio", mime: "audio/flac", ext: "flac" };
   if (ascii(b, 0, "ID3") || (b.length >= 2 && b[0] === 0xff && (b[1] & 0xe6) === 0xe2)) return { kind: "audio", mime: "audio/mpeg", ext: "mp3" };
   return null;
+}
+
+const HEAD_BYTES = 4096;
+/** v1.2.1 (M1, M3): the same for a file on disk. Where its first bytes decide nothing, it is read past long padding, and an old MOV without "ftyp" is known by its video track. */
+export async function sniffMediaFile(file) {
+  const fh = await fs.promises.open(file, "r");
+  try {
+    const read = async (at) => { const b = Buffer.alloc(HEAD_BYTES); const { bytesRead } = await fh.read(b, 0, b.length, at); return b.subarray(0, bytesRead); };
+    const type = sniffMedia(await read(0)); if (type) return type;
+    const box = firstBoxOf(fh.fd); if (!box) return null;
+    if (box.type === "ftyp") return sniffMedia(await read(box.at));
+    return isPlainQuickTime(fh.fd) ? { kind: "video", mime: "video/quicktime", ext: "mov" } : null;
+  } finally { await fh.close(); }
 }
 
 /** Picture bytes without camera data, comments or location (JPEG APPn / COM, PNG text + eXIf, WebP EXIF + XMP). Throws on a damaged file. */
@@ -302,7 +317,7 @@ export function createMediaStore({ store, dataDir, now = Date.now, statfs = (d) 
     if (Number.isFinite(free) && free < bytes + DISK_RESERVE_BYTES) throw err(507, `not enough free disk space (${Math.ceil((bytes + DISK_RESERVE_BYTES) / MB)} MB needed)`, { code: "disk_full" });
   }
   const stagingPath = (ext) => { fs.mkdirSync(own(staging), { recursive: true }); return path.join(staging, `${newId("tmp")}.${ext}`); };
-  const readHead = async (file) => { const fh = await fs.promises.open(file, "r"); try { const b = Buffer.alloc(4096); const { bytesRead } = await fh.read(b, 0, b.length, 0); return b.subarray(0, bytesRead); } finally { await fh.close(); } };
+  const readHead = async (file) => { const fh = await fs.promises.open(file, "r"); try { const b = Buffer.alloc(HEAD_BYTES); const { bytesRead } = await fh.read(b, 0, b.length, 0); return b.subarray(0, bytesRead); } finally { await fh.close(); } };
   /** v1.1.10 (M1): a file that was cut off or is damaged never becomes an asset, so the take that is there stays the take. */
   const mustOpen = (file, type) => { const why = mediaProblem(file, type.mime); if (why) throw err(415, `this ${type.kind} cannot be opened: ${why}`, { code: "unreadable" }); };
   /** Move a finished staging file into the library and add its row. The file is in place before the row points to it. */
@@ -323,7 +338,7 @@ export function createMediaStore({ store, dataDir, now = Date.now, statfs = (d) 
     const meter = new Transform({ transform(c, _e, cb) { bytes += c.length; if (bytes > cap) return cb(err(413, `this file is larger than ${Math.round(cap / MB)} MB`)); hash.update(c); cb(null, c); } });
     try {
       await pipeline(source, meter, fs.createWriteStream(tmp, { flags: "wx" }), ...(signal ? [{ signal }] : []));
-      const type = bytes ? sniffMedia(await readHead(tmp)) : null;
+      const type = bytes ? await sniffMediaFile(tmp) : null;
       if (!type || !kinds.includes(type.kind)) throw err(415, `this is not a supported ${kinds.join(" or ")} file`);
       if (bytes > IMPORT_MAX_BYTES[type.kind]) throw err(413, `this ${type.kind} is larger than ${Math.round(IMPORT_MAX_BYTES[type.kind] / MB)} MB`);
       return adopt(tmp, { projectId, group, type, name, origin, sha256: hash.digest("hex"), bytes, extra });
@@ -349,7 +364,7 @@ export function createMediaStore({ store, dataDir, now = Date.now, statfs = (d) 
       let real; let st;
       try { real = fs.realpathSync.native(p); st = fs.statSync(real); } catch { throw err(404, "that file could not be opened"); }
       if (isUncPath(real) || !st.isFile()) throw err(400, "pick a normal file on this PC");
-      const type = sniffMedia(await readHead(real));
+      const type = sniffMedia(await readHead(real)) || await sniffMediaFile(real);
       if (!type) throw err(415, "this file type is not supported (use PNG, JPEG, WebP, MP4, MOV, WebM, MKV, WAV, MP3, M4A, OGG or FLAC)");
       if (st.size > IMPORT_MAX_BYTES[type.kind]) throw err(413, `this ${type.kind} is larger than ${Math.round(IMPORT_MAX_BYTES[type.kind] / MB)} MB`);
       mustOpen(real, type); // before a long copy; adopt() looks at the copy again

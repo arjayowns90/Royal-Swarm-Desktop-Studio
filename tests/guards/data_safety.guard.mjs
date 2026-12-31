@@ -44,7 +44,7 @@ const PRIVATE_ATOMIC_WRITERS = Object.freeze({
   "server/backgrounds.mjs": [1, "a panel picture"],
   "server/backup_sync.mjs": [4, "exclusive backup files, a restored database and a staging folder"],
   "server/chat_import.mjs": [1, "an imported picture; one that another import just wrote is fine too"],
-  "server/db_migrate.mjs": [3, "the marker and the database itself, swapped under its own retry"],
+  "server/db_migrate.mjs": [2, "the database itself, swapped under its own retry"],
   "server/extensions.mjs": [1, "a whole folder"],
   "server/local_image_cli.mjs": [1, "an exclusive picture in the user's folder"],
   "server/media_store.mjs": [1, "a finished media file that was checked first"],
@@ -58,7 +58,7 @@ const PRIVATE_ATOMIC_WRITERS = Object.freeze({
   "server/state_store.mjs": [1, "a copied file whose hash was checked"],
   "server/storage_hygiene.mjs": [1, "the checked database copy"],
   "server/telemetry.mjs": [2, "high-rate usage files, with their own retry"],
-  "server/voice_models.mjs": [2, "a whole folder, and the file of this PC with its own durable write"],
+  "server/voice_models.mjs": [1, "a whole folder"],
 });
 const TEMP_RENAME = /\brename\w*\(\s*(?:tmp|temp|stag)\w*\s*,/g;
 

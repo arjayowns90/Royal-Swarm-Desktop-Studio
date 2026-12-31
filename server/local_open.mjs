@@ -50,7 +50,11 @@ export function validateWebUrl(raw) {
 export function effectiveExtension(p) {
   return path.extname(String(p || "").replace(/[. ]+$/, "")).toLowerCase();
 }
-export const isBlockedExtension = (p) => BLOCKED_EXTENSIONS.includes(effectiveExtension(p));
+/** v1.2.1: Node sees no extension in a file that is named ".bat" and nothing else, but Windows runs it as one. So here the whole name counts. */
+export function isBlockedExtension(p) {
+  const ext = effectiveExtension(p) || path.basename(String(p || "").replace(/[. ]+$/, "")).toLowerCase();
+  return BLOCKED_EXTENSIONS.includes(ext);
+}
 /** True when either the link path itself or its realpathSync target has a blocked extension (catches symlinks). */
 export function isBlockedTarget(abs) {
   if (isBlockedExtension(abs)) return true;

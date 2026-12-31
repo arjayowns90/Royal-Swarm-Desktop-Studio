@@ -176,40 +176,40 @@ export function pickSetupAsset(assets, repo, { arch = process.arch } = {}) {
  * createUpdateChecker({ currentVersion, getSettings() -> { check, repo }, repo, env, fetchImpl, now, timeoutMs, cacheMs, allowCustomRepo })
  * repo (v2.2.2): an explicit "owner/name" passed by the caller (tests) — there is no hidden environment override.
  *  -> { check({ force, manual }) -> Promise<status>, status() }
- * status: { enabled, configured, repo, current, latest, updateAvailable, url, checkedAt, cached, error, reason,
+ * status: { enabled, manual, configured, repo, current, latest, updateAvailable, url, checkedAt, cached, error, reason,
  *           assetUrl, assetName, assetSize, assetSha256, assetSigUrl, assetSha256Url, releaseNotes }
  * manual (v1.2.34): the user clicked "Check for updates", so this repository may be asked even with the automatic check off.
+ * v1.2.1 (D1): for that one call only. status.manual = automatic checks are off and what is known comes from such a click.
  */
 export function createUpdateChecker({ currentVersion, getSettings = () => DEFAULT_UPDATE_SETTINGS, repo: repoOption = null, env = process.env, fetchImpl = null, now = Date.now, timeoutMs = UPDATE_TIMEOUT_MS, cacheMs = UPDATE_CACHE_MS, allowCustomRepo = true } = {}) {
   const underTest = Boolean(env.NODE_TEST_CONTEXT) && !fetchImpl;
   const doFetch = fetchImpl || globalThis.fetch;
   // v1.2.26 audit R3: inflight = { repo, promise, seq }: reused only for the SAME repo and a non-forced check; only the
   // newest request (highest seq) may write the cache, so a slow answer for an old repo never overwrites a newer one
-  let manualRepo = null;
   let cache = null; let inflight = null; let seqCounter = 0; let newestSeq = 0;
   const base = () => {
     let s = DEFAULT_UPDATE_SETTINGS;
     try { s = { ...DEFAULT_UPDATE_SETTINGS, ...(getSettings() || {}) }; } catch { /* defaults */ }
     const repo = parseRepo(repoOption) || (allowCustomRepo ? parseRepo(s.repo) : null) || DEFAULT_REPO;
     const off = brandEnv(env, "NO_UPDATE_CHECK") === "1";
-    const on = Boolean(s.check) || (manualRepo !== null && manualRepo === repo);
-    const enabled = on && !off && !underTest && typeof doFetch === "function";
+    const on = Boolean(s.check);
+    const possible = Boolean(repo) && !off && !underTest && typeof doFetch === "function";
     const reason = underTest ? "disabled under tests" : off ? "disabled by ROYALSWARM_NO_UPDATE_CHECK" : !on ? "automatic updates are disabled (Settings › Profile & Updates)" : !repo ? "update source unavailable" : null;
-    return { enabled: enabled && Boolean(repo), configured: Boolean(repo), repo: repo || null, current: String(currentVersion || ""), reason };
+    return { enabled: on && possible, possible, configured: Boolean(repo), repo: repo || null, current: String(currentVersion || ""), reason };
   };
   const status = () => {
-    const b = base();
+    const { possible, ...b } = base();
     const fresh = cache && cache.repo === b.repo ? cache : null;
-    return { ...b, latest: fresh?.latest ?? null, updateAvailable: Boolean(b.enabled && fresh?.updateAvailable), url: fresh?.url ?? null, checkedAt: fresh?.checkedAt ?? null, cached: Boolean(fresh), error: fresh?.error ?? null,
+    const manual = !b.enabled && possible && Boolean(fresh?.manual);
+    return { ...b, manual, latest: fresh?.latest ?? null, updateAvailable: Boolean((b.enabled || manual) && fresh?.updateAvailable), url: fresh?.url ?? null, checkedAt: fresh?.checkedAt ?? null, cached: Boolean(fresh), error: fresh?.error ?? null,
       assetUrl: fresh?.asset?.url ?? null, assetName: fresh?.asset?.name ?? null, assetSize: fresh?.asset?.size ?? 0, assetSha256: fresh?.asset?.sha256 ?? null, assetSigUrl: fresh?.asset?.sigUrl ?? null, assetSha256Url: fresh?.asset?.sha256Url ?? null, releaseNotes: fresh?.notes ?? "" };
   };
   async function check({ force = false, manual = false } = {}) {
-    if (manual) manualRepo = base().repo;
-    const b = base();
-    if (!b.enabled) return status();
+    const b = base(); const byClick = Boolean(manual) && !b.enabled;
+    if (!b.possible || !(b.enabled || byClick)) return status();
     // v1.2.26 audit R2: an error result was cached for the full 6 h, so one offline boot hid updates for 6 hours.
     const ttl = cache?.error ? Math.min(cacheMs, UPDATE_ERROR_RETRY_MS) : cacheMs;
-    if (!force && cache && cache.repo === b.repo && now() - cache.checkedAt < ttl) return status();
+    if (!force && cache && cache.repo === b.repo && now() - cache.checkedAt < ttl) { if (byClick) cache = { ...cache, manual: true }; return status(); }
     if (!force && inflight && inflight.repo === b.repo) return inflight.promise;
     const seq = ++seqCounter; newestSeq = seq;
     const promise = (async () => {
@@ -224,7 +224,7 @@ export function createUpdateChecker({ currentVersion, getSettings = () => DEFAUL
           signal: ac.signal, headers,
         });
         if (res.status === 304 && prevSameRepo) {
-          if (seq === newestSeq) cache = { ...prevSameRepo, checkedAt: now() };
+          if (seq === newestSeq) cache = { ...prevSameRepo, manual: byClick, checkedAt: now() };
           return status();
         }
         if (!res.ok) throw new Error(res.status === 404 ? "no published release yet" : `GitHub HTTP ${res.status}`);
@@ -254,9 +254,9 @@ export function createUpdateChecker({ currentVersion, getSettings = () => DEFAUL
             }
           } catch { /* installer will still verify .sig and fail closed if checksum is missing */ }
         }
-        if (seq === newestSeq) cache = { repo: b.repo, etag, latest, url, asset, notes: typeof j.body === "string" ? j.body.slice(0, RELEASE_NOTES_MAX) : "", updateAvailable: !j.draft && !j.prerelease && compareVersions(latest, b.current) > 0, checkedAt: now(), error: null };
+        if (seq === newestSeq) cache = { repo: b.repo, manual: byClick, etag, latest, url, asset, notes: typeof j.body === "string" ? j.body.slice(0, RELEASE_NOTES_MAX) : "", updateAvailable: !j.draft && !j.prerelease && compareVersions(latest, b.current) > 0, checkedAt: now(), error: null };
       } catch (e) {
-        if (seq === newestSeq) cache = { repo: b.repo, latest: null, url: null, updateAvailable: false, checkedAt: now(), error: e?.name === "AbortError" ? "timed out" : String(e?.message || e).slice(0, 200) };
+        if (seq === newestSeq) cache = { repo: b.repo, manual: byClick, latest: null, url: null, updateAvailable: false, checkedAt: now(), error: e?.name === "AbortError" ? "timed out" : String(e?.message || e).slice(0, 200) };
       } finally { clearTimeout(t); }
       return status();
     })();

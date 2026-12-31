@@ -9,6 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { safeSlice } from "./context_meter.mjs"; // v1.2.1 (Q4): a cut never leaves half an emoji
 import { validateWebUrl, resolveLocalPath, isBlockedExtension, openCommand } from "./local_open.mjs";
 
 export const QL_DOCKS = Object.freeze(["chat-bottom", "chat-top", "chat-left", "chat-right", "app-bottom", "app-top", "app-left", "app-right"]);
@@ -21,15 +22,19 @@ const DISMISSED_MAX = 100;
 const SCAN_MAX = 20_000;
 
 const httpError = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });
-const oneLine = (v, n) => (typeof v === "string" ? v.replace(/[\0-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, n) : "");
+const oneLine = (v, n) => (typeof v === "string" ? safeSlice(v.replace(/[\0-\x1f\x7f]+/g, " ").replace(/\s+/g, " ").trim(), 0, n) : "");
+/** v1.2.1 (Q3): two spaces are part of a file name, so a pattern keeps them. */
+const patternText = (v) => (typeof v === "string" ? v.replace(/[\0-\x1f\x7f]+/g, " ").trim() : "");
+const PATTERN_MAX = 160;
 const isPlain = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 export const isWebTarget = (t) => /^https?:\/\//i.test(String(t || "").trim());
 
 /** File name glob (`MyApp*_setup.exe`): `*` and `?` only, never a path. Returns the clean pattern, "" or throws 400. */
 export function cleanLatestPattern(raw) {
   if (raw == null || raw === "") return "";
-  const s = oneLine(raw, 160);
+  const s = patternText(raw);
   if (!s) return "";
+  if (s.length > PATTERN_MAX) throw httpError(400, `the latest-file pattern is longer than ${PATTERN_MAX} characters`); // a cut one would open another file
   if (/[\\/:"<>|]/.test(s) || s === "." || s === "..") throw httpError(400, "the latest-file pattern is a file name such as MyApp*_setup.exe (no folders)");
   return s;
 }
@@ -107,8 +112,12 @@ export function patchQuickLaunch(cur, patch) {
   return next;
 }
 
-const sameTarget = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
-const dismissKeys = (it) => [it.latestKey ? `key:${it.latestKey.toLowerCase()}` : null, `target:${it.target.toLowerCase()}`].filter(Boolean);
+/** What makes two targets the same: a Windows path has no upper and lower case, a web address does (v1.2.1, Q1), except in its host. */
+const targetId = (t) => { if (!isWebTarget(t)) return String(t).toLowerCase(); try { return new URL(t).href; } catch { return String(t); } };
+const sameTarget = (a, b) => targetId(a) === targetId(b);
+const dismissKeys = (it) => [it.latestKey ? `key:${it.latestKey.toLowerCase()}` : null, `${isWebTarget(it.target) ? "url" : "target"}:${targetId(it.target)}`].filter(Boolean);
+/** The same, and the all lower-case form in which an address was saved before v1.2.1. */
+const dismissedAs = (it) => [...dismissKeys(it), `target:${it.target.toLowerCase()}`];
 
 /**
  * Add a shortcut, or update the matching one in place: same id, same latestKey ("latest build" stays one button), or
@@ -118,21 +127,21 @@ const dismissKeys = (it) => [it.latestKey ? `key:${it.latestKey.toLowerCase()}` 
 export function upsertItem(cur, raw, opts = {}) {
   const fresh = normalizeItem(raw, opts);
   const byQueen = fresh.addedBy === "queen";
-  if (byQueen && dismissKeys(fresh).some((k) => cur.dismissed.includes(k))) return { state: cur, item: null, updated: false, skipped: true };
+  if (byQueen && dismissedAs(fresh).some((k) => cur.dismissed.includes(k))) return { state: cur, item: null, updated: false, skipped: true };
   if (byQueen) delete fresh.approved;
   const items = [...cur.items];
   const key = fresh.latestKey?.toLowerCase();
   let i = raw.id ? items.findIndex((x) => x.id === raw.id) : -1;
   if (i < 0 && key) i = items.findIndex((x) => x.latestKey?.toLowerCase() === key);
   if (i < 0) i = items.findIndex((x) => sameTarget(x.target, fresh.target) && (x.latestPattern || "") === (fresh.latestPattern || ""));
-  const dismissed = byQueen ? cur.dismissed : cur.dismissed.filter((k) => !dismissKeys(fresh).includes(k));
+  const dismissed = byQueen ? cur.dismissed : cur.dismissed.filter((k) => !dismissedAs(fresh).includes(k));
   if (i >= 0) {
     const old = items[i];
     const sameThing = sameTarget(old.target, fresh.target) && (old.latestPattern || "") === (fresh.latestPattern || "");
     const item = { ...old, ...fresh, id: old.id, addedAt: old.addedAt };
     if (sameThing && byQueen) { item.addedBy = old.addedBy; item.label = old.label; if (old.icon) item.icon = old.icon; if (old.approved) item.approved = true; } // her repeat changes nothing the user picked
     if (!fresh.latestPattern) delete item.latestPattern;
-    if (!fresh.icon && !old.icon) delete item.icon;
+    if (!byQueen && raw.id === old.id && typeof raw.icon === "string" && !raw.icon.trim()) delete item.icon; // v1.2.1 (Q2): the user emptied it
     if (!sameThing && byQueen) delete item.approved; // a new program path must be confirmed again
     items[i] = item;
     return { state: { ...cur, items, dismissed }, item, updated: true, skipped: false };
@@ -224,7 +233,8 @@ export function cleanQuickLaunchSuggestions(raw) {
   const out = [];
   for (const it of list) {
     if (!isPlain(it) || typeof it.target !== "string" || !it.target.trim() || it.target.length > 2048) continue;
-    out.push({ label: oneLine(it.label, QL_LABEL_MAX), target: it.target.trim(), latestPattern: oneLine(it.latestPattern, 160), icon: cleanIcon(it.icon), latestKey: oneLine(it.latestKey, 80), addedBy: "queen" });
+    const latestPattern = patternText(it.latestPattern); if (latestPattern.length > PATTERN_MAX) continue;
+    out.push({ label: oneLine(it.label, QL_LABEL_MAX), target: it.target.trim(), latestPattern, icon: cleanIcon(it.icon), latestKey: oneLine(it.latestKey, 80), addedBy: "queen" });
     if (out.length >= QL_MAX_PER_TURN) break;
   }
   return out;

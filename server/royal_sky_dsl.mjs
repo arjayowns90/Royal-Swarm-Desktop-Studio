@@ -23,10 +23,12 @@ const bad = (verb, why) => new DslError("invalid_args", `"${verb}": ${why}`);
 const KEY_ALIASES = Object.freeze({
   control: "ctrl", ctl: "ctrl", command: "win", cmd: "win", meta: "win", super: "win", windows: "win", option: "alt", opt: "alt", menu: "alt",
   ret: "enter", return: "enter", escape: "esc", bksp: "backspace", delete: "del", forwarddelete: "del", pgup: "pageup", page_up: "pageup", pgdn: "pagedown", page_down: "pagedown",
+  lctrl: "ctrl", rctrl: "ctrl", lcontrol: "ctrl", rcontrol: "ctrl", lshift: "shift", rshift: "shift", lalt: "alt", lwin: "win", rwin: "win", // no right Alt: it is AltGr and types other characters
   arrowleft: "left", arrowright: "right", arrowup: "up", arrowdown: "down", spacebar: "space", "=": "equal", "-": "minus", "+": "plus", ins: "insert",
 });
 export const MODIFIERS = Object.freeze(["ctrl", "alt", "shift", "win"]);
 const NAMED_KEYS = Object.freeze(["enter", "esc", "tab", "space", "backspace", "del", "insert", "home", "end", "pageup", "pagedown", "up", "down", "left", "right", "equal", "minus", "plus", "comma", "period", "slash", "backslash", "semicolon", "quote", "backquote", "bracketleft", "bracketright", "printscreen"]);
+const RIGHT_ALT = Object.freeze(["ralt", "altgr"]);
 const isKey = (k) => /^[a-z0-9]$/.test(k) || /^f(?:[1-9]|1\d|2[0-4])$/.test(k) || NAMED_KEYS.includes(k);
 
 /** "Control + Shift + Return" -> "ctrl+shift+enter": modifiers first in a fixed order, then exactly one key. Throws DslError. */
@@ -36,6 +38,7 @@ export function normalizeCombo(raw, verb = "press") {
   const plus = /\+\s*\+$/.test(s) || s === "+";
   const parts = (plus ? s.replace(/\+?\s*\+$/, "") : s).split("+").map((p) => p.trim()).filter(Boolean).map((p) => (Object.hasOwn(KEY_ALIASES, p) ? KEY_ALIASES[p] : p));
   if (plus) parts.push("plus");
+  if (parts.some((p) => RIGHT_ALT.includes(p))) throw bad(verb, "Right Alt (AltGr) cannot be pressed. Use Alt or Ctrl");
   const mods = MODIFIERS.filter((m) => parts.includes(m));
   const keys = parts.filter((p) => !MODIFIERS.includes(p));
   if (keys.length > 1) throw bad(verb, "only one key can be pressed together with Ctrl, Alt, Shift or Win");
@@ -55,6 +58,7 @@ export function toPixels(x, y, { coords = "pixels", width, height } = {}) {
     if (x < 0 || y < 0 || x > 1000 || y > 1000) throw bad("point", "a value must be between 0 and 1000");
     px = Math.min(width - 1, Math.round((x * width) / 1000)); py = Math.min(height - 1, Math.round((y * height) / 1000));
   }
+  else if (x < 0 || y < 0) throw bad("point", `${x}, ${y} is outside the picture`); // before rounding: -0.2 is not 0
   if (px < 0 || py < 0 || (width > 0 && px >= width) || (height > 0 && py >= height)) throw bad("point", `${px}, ${py} is outside the picture`);
   return { x: px, y: py };
 }
@@ -73,6 +77,8 @@ const badgeOf = (s) => { const m = /^#(\d{1,3})$/.exec(stripMarkup(s)); return m
 export const UNTYPABLE_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
 /** v1.1.11: also half of an emoji (a lone surrogate). It would arrive as another character than the one that was approved. */
 const untypable = (text) => UNTYPABLE_RE.test(text) || !String(text).isWellFormed();
+/** A whole request that could never be typed as it stands: half of an emoji anywhere, or a forbidden character on a `type` line. */
+export const cannotType = (request) => !request.isWellFormed() || request.split("\n").some((line) => UNTYPABLE_RE.test(line) && /^[\s`]*(?:(?:[-*]|\d{1,3}[.)])\s+)?`?type\s/i.test(line));
 const ESCAPES = Object.freeze({ n: "\n", t: "\t", '"': '"', "'": "'", "\\": "\\" });
 function unquote(s) {
   const t = String(s ?? "").trim();
@@ -288,10 +294,26 @@ export function linkRequest(text) {
  * A common command -> { kind: "action" | "control", action?, control?, spoken }, or null when an AI has to plan it.
  * A question is never a command. "stop" works in any wording a person shouts.
  */
+const plainRequest = (raw) => raw.toLowerCase().replace(/[.!,;]+$/g, "").replace(/\s+/g, " ").replace(new RegExp(`^${POLITE}`), "").replace(/ please$/, "").replace(/dry-run/g, "dry run").trim();
+/** "left shift and delete" -> "shift+delete". The side goes to its modifier first, so "right alt" is never Alt and the Right arrow. */
+const SIDES_RE = /(?<=^|[ +])(left|right)[ -](ctrl|alt|shift|win)(?=$|[ +])/g;
+const spokenKeys = (s) => s.replace(/(?<=^|[ +-])(?:control|ctl|windows|command|cmd|super|meta|option|opt|alt ?(?:gr|graph))(?=$|[ +])/g, (w) => (w === "control" || w === "ctl" ? "ctrl" : w === "option" || w === "opt" ? "alt" : /^alt/.test(w) ? "altgr" : "win"))
+  .replace(SIDES_RE, (_, side, mod) => (side === "right" && mod === "alt" ? "ralt" : mod)).replace(/ (?:and|plus) /g, "+").replace(/page (up|down)/, "page$1").replace(/ /g, "+");
+/**
+ * Why a shortcut can never be pressed: it needs Right Alt (AltGr), or it is a modifier without a key. "" for everything
+ * else, also for "press the blue button": only a request made of nothing but key names is judged here.
+ */
+export function refusedKeys(text) {
+  const m = /^(?:press|hit|hotkey) (.+)$/.exec(plainRequest(String(text ?? "").trim())); if (!m) return "";
+  const keys = spokenKeys(m[1]).split("+").filter(Boolean).map((k) => (!["menu", "command", "super", "meta"].includes(k) && Object.hasOwn(KEY_ALIASES, k) ? KEY_ALIASES[k] : k));
+  if (!keys.every((k) => MODIFIERS.includes(k) || RIGHT_ALT.includes(k) || isKey(k))) return "";
+  if (keys.some((k) => RIGHT_ALT.includes(k)) || keys.every((k) => MODIFIERS.includes(k))) try { normalizeCombo(keys.join("+")); } catch (e) { return e.message; }
+  return "";
+}
 export function instantMatch(text) {
   const link = linkRequest(text); if (link?.alone) return { kind: "action", action: { type: "open_url", url: link.url }, spoken: "Please check the link" };
   const raw = String(text ?? "").trim(); if (!raw || raw.length > 200) return null;
-  const s = raw.toLowerCase().replace(/[.!,;]+$/g, "").replace(/\s+/g, " ").replace(new RegExp(`^${POLITE}`), "").replace(/ please$/, "").replace(/dry-run/g, "dry run").trim();
+  const s = plainRequest(raw);
   if (STOP_RE.test(s)) return control("stop", "Stopped");
   if (raw.endsWith("?")) return null;
   const fixed = FIXED.get(s); if (fixed) return fixed();
@@ -305,8 +327,15 @@ export function instantMatch(text) {
   m = /^(double |right )?click (?:on )?(.+)$/.exec(s);
   if (m) { const n = parseNumberWord(m[2]); return n ? { kind: "action", action: { type: "click_badge", n, button: m[1] === "right " ? "right" : "left", count: m[1] === "double " ? 2 : 1 }, spoken: `Clicking number ${n}` } : null; }
   m = /^(?:press|hit) (.+)$/.exec(s);
-  if (m) { try { const combo = normalizeCombo(m[1].replace(/ (?:and|plus) /g, "+").replace(/page (up|down)/, "page$1").replace(/ /g, "+")); return press(combo, `Pressing ${combo.replace(/\+/g, " ")}`); } catch { return null; } }
+  if (m) { try { const combo = normalizeCombo(spokenKeys(m[1])); return press(combo, `Pressing ${combo.replace(/\+/g, " ")}`); } catch { return null; } }
   return null;
+}
+
+/** A direct command: saying it twice can be meant twice. Anything else is a request an AI has to plan. */
+export function isRepeatable(text) {
+  const t = String(text ?? ""); if (instantMatch(t)) return true;
+  const typed = parseText(t); if (typed.length && typed.every((r) => r.ok)) return true;
+  return /^(?:(?:double[ -]|right[ -])?click|where is) \S/.test(plainRequest(t.trim()));
 }
 
 // ==== Drift guard ====
@@ -424,6 +453,18 @@ export function matchTarget(text, badges, elements) {
     }
     const [{ x, y, n }] = hits;
     if (m[2]) return { kind: "control", control: "point", at: { x, y } };
+    return n ? { kind: "action", action: { type: "click_badge", n, button: m[1] === "right" ? "right" : "left", count: m[1] === "double" ? 2 : 1 } } : null;
+  }
+  // No exact name. "Save as..." and "Name:" are also found without their last sign, but only when nothing else could be meant.
+  if (elements.some((e) => !e.password && candidates.some(([name]) => name && clean(e.name) === name))) return null;
+  const bare = (s) => s.replace(/(?:\.\.\.|\u2026|:)$/, "").trimEnd();
+  for (const [name, roles] of candidates) {
+    const hits = elements.filter((e) => !e.password && bare(name) && bare(clean(e.name)) === bare(name) && (!roles || roles.includes(clean(e.role))));
+    if (!hits.length) continue;
+    const e = hits.find((h) => h.enabled); if (!e) return null;
+    const [x, y] = centerOf(e); if (hits.some((h) => { const [hx, hy] = centerOf(h); return Math.abs(hx - x) > 8 || Math.abs(hy - y) > 8 || clean(h.name) !== clean(e.name); })) return null;
+    if (m[2]) return { kind: "control", control: "point", at: { x, y } };
+    const n = badges.find((b) => hits.some((h) => { const [hx, hy] = centerOf(h); return b.x === hx && b.y === hy && b.name === h.name && b.role === h.role; }))?.n;
     return n ? { kind: "action", action: { type: "click_badge", n, button: m[1] === "right" ? "right" : "left", count: m[1] === "double" ? 2 : 1 } } : null;
   }
   return null;

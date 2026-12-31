@@ -12,6 +12,7 @@ import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
 import { createSafeJson, isPlainObject, wrongShape } from "./safe_json_store.mjs";
+import { writeFileAtomic } from "./atomic_file.mjs";
 import { extractArchive } from "./untar.mjs";
 
 export const SHERPA_VERSION = "1.13.8"; // last 1.x: 2.x dropped the built-in espeak phonemizer Kokoro / Piper need
@@ -443,14 +444,7 @@ export function openMachineLocal(dataDir) {
     file: fp, dataDir, what: "The folders of this PC",
     decode: (v) => (isPlainObject(v) ? v : wrongShape()),
     adopt: (v) => { doc = v || {}; },
-    /** Durable atomic write (fsync'd temp file + rename). */
-    write(next) {
-      fs.mkdirSync(dataDir, { recursive: true });
-      const tmp = `${fp}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
-      const fd = fs.openSync(tmp, "w");
-      try { fs.writeFileSync(fd, JSON.stringify(next, null, 2), "utf8"); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-      try { fs.renameSync(tmp, fp); } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ } throw e; }
-    },
+    write: (next) => writeFileAtomic(fp, JSON.stringify(next, null, 2)),
   });
   return {
     get() { disk.fresh(); return doc; },

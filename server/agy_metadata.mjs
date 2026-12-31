@@ -38,8 +38,8 @@ export async function readAgyAnnotation(dataRoot, id) {
   if (!ID_RE.test(String(id || ""))) return { state: "unreadable", archived: false };
   try {
     const text = await fsp.readFile(path.join(dataRoot, AGY_ANNOTATIONS_DIR, `${id}.pbtxt`), "utf8");
-    // quoted values go first, also one that was cut off: a title may say archived:true
-    const bare = text.replace(/"(?:[^"\\]|\\[\s\S])*(?:"|$)|'(?:[^'\\]|\\[\s\S])*(?:'|$)/g, '""');
+    // quoted values go first, also one that was cut off (v1.2.1: right behind a backslash too): a title may say archived:true
+    const bare = text.replace(/"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)/g, '""');
     return { state: "present", archived: /(?:^|[\s{},;"])archived\s*:\s*true\b/.test(bare) };
   } catch (e) { return { state: e?.code === "ENOENT" ? "absent" : "unreadable", archived: false }; }
 }
