@@ -4,7 +4,7 @@
 
 A Windows desktop app that runs the AI coding CLIs you already use as one coordinated team, from your own computer.
 
-**Version 1.2.1 (RSDS)** · GPL-3.0-only
+**Version 1.3.0 (RSDS)** · GPL-3.0-only
 
 [Download](../../releases/latest) · [Tutorial](docs/TUTORIAL.md) · [FAQ](docs/FAQ.md) · [Changelog](CHANGELOG.md)
 
@@ -82,6 +82,12 @@ Password fields and password managers are painted black before the picture of th
 ## Screenshots — Complete Visual Tour
 
 Click any image to view full size. Every picture uses 100 % synthetic demo data.
+
+### New in v1.3 — Smooth Rolling Messages & Working Copies in Your Project
+<table><tr>
+    <td width="50%"><img src="docs/screenshots/56-v130-rolling-messages.png" alt="Chat in which Queen Bee is thinking, with three queued messages marked Sent together and a fourth one on its own, each with the time it was sent"><br><sub><b>Smooth rolling messages:</b> Keep typing while Queen Bee answers. Messages sent close together get one reply, and every chip shows when you sent it. While only bees work, your message goes out at once.</sub></td>
+    <td width="50%"><img src="docs/screenshots/57-v130-working-copies.png" alt="Storage settings with the Working Copies section: an open copy with its size and Git branch, and the choice to keep new copies inside or beside the project"><br><sub><b>Working copies in your project:</b> Bees that work side by side get their own copy. A finished copy is put away by itself, and its work stays on a Git branch.</sub></td>
+</tr></table>
 
 ### New in v1.2 — Real Model Context Controls & Project Memory Notepad
 <table><tr>
@@ -172,20 +178,16 @@ Click any image to view full size. Every picture uses 100 % synthetic demo data.
 <table><tr>
     <td width="50%"><img src="docs/screenshots/11-first-time-setup.png" alt="First-Time Setup welcome screen: detected AI tools on the right, and a Smart Default card on the left that picks Fable 5.2 as Queen Bee with Claude Code, Codex and Google Claude as workers"><br><sub><b>First-Time Setup:</b> Auto-detected AI CLIs and one-click Smart Default routing.</sub></td>
     <td width="50%"><img src="docs/screenshots/08-plan-and-browser.png" alt="Plan checklist for planned.md next to the built-in Browser panel"><br><sub><b>Plan &amp; Built-In Browser:</b> Live <code>planned.md</code> checklist side by side with the native signed-in Browser.</sub></td>
-  </tr>
-  <tr>
+  </tr><tr>
     <td width="50%"><img src="docs/screenshots/15-diffs-panel.png" alt="Diffs tab showing repository git diffs and review view inside the main workspace"><br><sub><b>Diffs &amp; Code Review:</b> Inspect live repository changes without leaving the app.</sub></td>
     <td width="50%"><img src="docs/screenshots/16-terminal-panel.png" alt="Integrated Terminal tab inside the Royal-Swarm Desktop Studio workspace"><br><sub><b>Integrated Terminal:</b> Run project commands directly inside a dockable workspace tab.</sub></td>
-  </tr>
-  <tr>
+  </tr><tr>
     <td width="50%"><img src="docs/screenshots/17-board-graph.png" alt="Studio Graph tab visualizing Queen Bee and active worker coordination in a hex graph alongside the live worker table"><br><sub><b>Studio Graph:</b> Visual hex overview of Queen Bee and active worker tasks.</sub></td>
     <td width="50%"><img src="docs/screenshots/18-scheduled-tasks.png" alt="Scheduled tasks tab showing recurring automated runs and starter templates"><br><sub><b>Scheduled Tasks:</b> Recurring automated jobs and ready-to-use starter templates.</sub></td>
-  </tr>
-  <tr>
+  </tr><tr>
     <td width="50%"><img src="docs/screenshots/19-sketchpad-annotate.png" alt="Sketchpad and image annotation canvas tab inside Royal-Swarm Desktop Studio"><br><sub><b>Sketchpad &amp; Annotations:</b> Draw mockups or annotate screenshots straight into chat.</sub></td>
     <td width="50%"><img src="docs/screenshots/20-arcade-games.png" alt="Built-in Arcade tab with Flappy Bee and mini-games to play while bees work"><br><sub><b>Built-In Arcade:</b> Quick break games right inside the workspace while long waves run.</sub></td>
-  </tr>
-  <tr>
+  </tr><tr>
     <td width="50%"><img src="docs/screenshots/05-chat-import-modal.png" alt="Import chats window listing Claude Code, Codex and Antigravity chats"><br><sub><b>Chat Import:</b> One-click import and sync from Claude Code, Codex and Antigravity.</sub></td>
 </tr></table>
 
@@ -193,12 +195,10 @@ Click any image to view full size. Every picture uses 100 % synthetic demo data.
 <table><tr>
     <td width="50%"><img src="docs/screenshots/02-minimal-usage-narrow.png" alt="Minimal Live Usage mode with hover pace tooltip and compact narrow right sidebar"><br><sub><b>Minimal Usage &amp; Narrow Rail:</b> Compact usage bars with instant pace hover tooltips.</sub></td>
     <td width="50%"><img src="docs/screenshots/03-horizontal-dock-custom.png" alt="Custom layout with System Metrics and Live Usage as strips along the top and Protocol and Wave along the bottom"><br><sub><b>Custom Edge Docking:</b> Drag any panel into horizontal strips, splits, or pop-out windows.</sub></td>
-  </tr>
-  <tr>
+  </tr><tr>
     <td width="50%"><img src="docs/screenshots/07-zone-backgrounds.png" alt="Workspace with a different background image behind the left sidebar, the chat and the right sidebar"><br><sub><b>Per-Zone Backgrounds:</b> Independent images or slideshows behind left, chat, and right zones.</sub></td>
     <td width="50%"><img src="docs/screenshots/06-visual-customizer.png" alt="Appearance settings with the four UI styles, color themes, seasonal effects and panel glass options"><br><sub><b>Visual Customizer:</b> Four UI styles, accent themes, seasonal effects, and glass controls.</sub></td>
-  </tr>
-  <tr>
+  </tr><tr>
     <td width="50%"><img src="docs/screenshots/09-background-settings.png" alt="Options showing the Global background page with the Image animation menu and the Pan speed slider, next to the Left Side Panel, Right Side Panel and Main Chat background pages"><br><sub><b>Background Controls:</b> Image animation, pan speed, dimness, and zone selectors.</sub></td>
     <td width="50%"><img src="docs/screenshots/28-ai-head-settings.png" alt="AI Head settings for the optional 3D/2D honeycomb AI head chat backdrop"><br><sub><b>Honeycomb AI Head:</b> Optional reactive 3D/2D AI head backdrop behind the chat.</sub></td>
 </tr></table>

@@ -174,6 +174,23 @@ describe("v1.2.24 Alt+Enter in the chat box (real headless Chrome)", { skip: fin
     assert.equal(fake.stops.length, stops0);
   });
 
+  // v1.3.0 (WRK-45): a redraw that changes nothing keeps the old buttons, so each click has to give its own button back.
+  test("(7) a click that failed leaves its button usable: Send now on a chip, and a decision on a plan card", async () => {
+    const tid = await busyThread("Fails once", ["try me"]); const real = store.addMessage.bind(store); let broken = 1;
+    const chip = (x) => page.evaluate(`(() => { const b = document.querySelector("#queueRow [data-qsend]"); ${x} })()`);
+    store.addMessage = (t, m) => { if (m.role === "user" && broken) { broken--; throw new Error("disk full"); } return real(t, m); };
+    try {
+      await chip("b.dataset.same = '1'; b.click(); return true;"); await page.waitFor(`/disk full/.test([...document.querySelectorAll(".toast, #toasts *")].map((t) => t.textContent).join(" "))`, 6000);
+      await page.waitFor(`document.querySelector("#queueRow [data-qsend]")?.disabled === false`, 4000); assert.deepEqual(queueTexts(tid), ["try me"]); assert.equal(await chip("return b.dataset.same === '1';"), true, "the same button, not a new one");
+      await chip("b.click(); return true;"); await waitFor(() => userTexts(tid).includes("try me"), { what: "the second click sends it" });
+    } finally { store.addMessage = real; }
+    const t2 = store.addThread({ projectId: demo.projectId, title: "Plan fails once" }).id; store.addMessage(t2, { role: "user", text: "plan it" }); orch.pause(t2, { items: [{ task: "Task A", taskType: "fix", provider: "claude" }], plannedOps: null, summary: "One bee", userText: "plan it" }); const decide = orch.decide.bind(orch); let asked = 0; orch.decide = async (...a) => { if (!asked++) throw Object.assign(new Error("not now"), { status: 409 }); return decide(...a); };
+    try {
+      await page.openThread(t2); await page.waitFor(`!!document.querySelector('#chatList [data-decision="reject"]')`, 5000); const no = `document.querySelector('#chatList [data-decision="reject"]')`; await page.evaluate(`${no}.click(); true`); await waitFor(() => asked === 1, { what: "the decision" });
+      await page.waitFor(`${no}?.disabled === false`, 4000); await page.evaluate(`${no}.click(); true`); await waitFor(() => !store.getThread(t2).pendingApproval, { what: "the second click decides" });
+    } finally { orch.decide = decide; }
+  });
+
   test("only the fake runner ran (no real model process); no page errors", () => {
     assert.ok(fake.starts.length > 0);
     for (const s of fake.starts) assert.match(s.runId, /^fake_\d+$/);

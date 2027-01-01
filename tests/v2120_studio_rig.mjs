@@ -10,15 +10,24 @@ import { buildRouterState } from "../server/router.mjs";
 import { StateStore } from "../server/state_store.mjs";
 import { createStudioServices } from "../server/studio_services.mjs";
 import { execHiddenAsync } from "../server/subprocess.mjs";
+import { pidAlive, RIG_PREFIX, sweepTestRoots, writeOwner } from "../server/temp_owner.mjs";
+import { removeTree } from "../server/tree_remove.mjs";
 import { createFileChecks } from "../server/uncommitted_files.mjs";
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-v2120-studio-"));
+if (!process.env.RSDS_TEST_TMP) sweepTestRoots({ isAlive: (o) => pidAlive(o.pid) }); // DAT-22: what an ended run left behind; inside a test run its runner does this
+const root = fs.mkdtempSync(path.join(os.tmpdir(), RIG_PREFIX));
+writeOwner(root);
 // DAT-01: nothing in this rig may ever fall back to the live data of whoever runs the tests
 process.env.ROYALSWARM_DATA_DIR = path.join(root, "default"); process.env.CLI_SWARM_STATE = path.join(root, "board.json");
 const closers = [];
+/** DAT-22: a test with files of 60 MB and more deletes them itself, not only the end of the whole suite. */
+export const dropAfter = (t, dir) => { t.after(() => removeTree(dir)); return dir; };
+/** DAT-22: every closer runs, whatever the one before it did, and a folder that stays behind fails the suite. */
 export async function closeAll() {
-  for (const c of closers) { try { await c(); } catch { /* already closed */ } }
-  try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 }); } catch { /* a slow antivirus may still hold a file */ }
+  const failed = [];
+  for (const c of closers.splice(0)) { try { await c(); } catch (e) { failed.push(e); } }
+  try { await removeTree(root); } catch (e) { failed.push(new Error(`the temp folder of this suite is still there: ${root} (${e.message})`)); }
+  if (failed.length) throw new AggregateError(failed, `the Studio rig could not clean up: ${failed.map((e) => e.message).join("; ")}`);
 }
 let seq = 0;
 const tmp = (tag) => { const d = path.join(root, `${tag}-${++seq}`); fs.mkdirSync(d, { recursive: true }); return d; };
@@ -102,7 +111,7 @@ export async function makeHive({ run, workspace = "isolated_worktrees", protocol
   };
   boot();
   const ids = {}; for (const name of depts) ids[name] = hive.studio.createDept({ projectId: project.id, name, owns: [name.toLowerCase()], icon: "🎨" }).id;
-  closers.push(async () => { fileChecks.closeAll(); hive.close(); await hive.stopAll("shutdown"); store.close?.(); });
+  closers.push(() => fileChecks.closeAll(), () => hive.close(), () => hive.stopAll("shutdown"), () => hive.keeper.settled(), async () => { await Promise.allSettled([...orch.parking]); }, () => store.close?.()); // one closer each
   const h = {
     store, dir, dataDir, runners, get hive() { return hive; }, get studio() { return hive.studio; }, get orch() { return orch; }, worktrees, fileChecks, events, ids, pid: project.id, tid: thread.id, rows: () => store.studioStore,
     /** v1.1.4: the app starts again on the same saved data: nothing that only lived in memory is left. */

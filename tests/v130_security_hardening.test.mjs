@@ -68,27 +68,27 @@ describe("1. P0: Ed25519 Release Signing & Auto-Updater Hardening", () => {
     const kp1 = makeKeypair();
     const kp2 = makeKeypair();
     const digest = sha256Hex(Buffer.from("release-binary"));
-    const sig = signReleasePayload({ version: "1.3.0", sha256: digest }, kp1.privateKey);
-    assert.equal(sig.version, "1.3.0");
+    const sig = signReleasePayload({ version: "7.7.7", sha256: digest }, kp1.privateKey);
+    assert.equal(sig.version, "7.7.7");
     assert.equal(sig.sha256, digest);
     assert.equal(typeof sig.signature, "string");
-    assert.ok(canonicalSignPayload({ version: "1.3.0", sha256: digest }).includes(digest));
+    assert.ok(canonicalSignPayload({ version: "7.7.7", sha256: digest }).includes(digest));
 
     // Valid verification
-    const ok = verifyReleaseSignature(sig, { expectedVersion: "1.3.0", expectedSha256: digest, publicKey: kp1.publicKey });
+    const ok = verifyReleaseSignature(sig, { expectedVersion: "7.7.7", expectedSha256: digest, publicKey: kp1.publicKey });
     assert.equal(ok.ok, true);
 
     // Wrong key fails closed
-    assert.throws(() => verifyReleaseSignature(sig, { expectedVersion: "1.3.0", expectedSha256: digest, publicKey: kp2.publicKey }), /signature/i);
+    assert.throws(() => verifyReleaseSignature(sig, { expectedVersion: "7.7.7", expectedSha256: digest, publicKey: kp2.publicKey }), /signature/i);
     // Forged signature fails closed
     const forged = { ...sig, signature: Buffer.alloc(64, 0xaa).toString("base64") };
-    assert.throws(() => verifyReleaseSignature(forged, { expectedVersion: "1.3.0", expectedSha256: digest, publicKey: kp1.publicKey }), /signature/i);
+    assert.throws(() => verifyReleaseSignature(forged, { expectedVersion: "7.7.7", expectedSha256: digest, publicKey: kp1.publicKey }), /signature/i);
     // Version mismatch fails closed
     assert.throws(() => verifyReleaseSignature(sig, { expectedVersion: "9.9.9", expectedSha256: digest, publicKey: kp1.publicKey }), /version/i);
     // Hash mismatch fails closed
-    assert.throws(() => verifyReleaseSignature(sig, { expectedVersion: "1.3.0", expectedSha256: "0".repeat(64), publicKey: kp1.publicKey }), /checksum|sha-?256|hash/i);
+    assert.throws(() => verifyReleaseSignature(sig, { expectedVersion: "7.7.7", expectedSha256: "0".repeat(64), publicKey: kp1.publicKey }), /checksum|sha-?256|hash/i);
     // Missing signature fails closed
-    assert.throws(() => verifyReleaseSignature(null, { expectedVersion: "1.3.0", expectedSha256: digest, publicKey: kp1.publicKey }), /signature/i);
+    assert.throws(() => verifyReleaseSignature(null, { expectedVersion: "7.7.7", expectedSha256: digest, publicKey: kp1.publicKey }), /signature/i);
   });
 
   test("scripts/sign_release.mjs: signs an installer to <path>.sig and --verify catches tampering", () => {
@@ -102,12 +102,12 @@ describe("1. P0: Ed25519 Release Signing & Auto-Updater Hardening", () => {
     fs.writeFileSync(binFile, fakeExe(150_000));
 
     const script = path.join(ROOT, "scripts", "sign_release.mjs");
-    const out = execFileSync(process.execPath, [script, binFile, "--version", "1.3.0", "--key", privFile], { encoding: "utf8", windowsHide: true });
+    const out = execFileSync(process.execPath, [script, binFile, "--version", "7.7.7", "--key", privFile], { encoding: "utf8", windowsHide: true });
     assert.doesNotMatch(out, /PRIVATE KEY/, "must never print private key");
     const sigFile = `${binFile}.sig`;
     assert.ok(fs.existsSync(sigFile));
     const parsed = JSON.parse(fs.readFileSync(sigFile, "utf8"));
-    assert.equal(parsed.version, "1.3.0");
+    assert.equal(parsed.version, "7.7.7");
     assert.equal(parsed.sha256, sha256Hex(fs.readFileSync(binFile)));
 
     // Verify succeeds

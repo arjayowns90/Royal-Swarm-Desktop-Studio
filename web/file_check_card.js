@@ -4,6 +4,7 @@
 // Its classes start with ufc- (uncommitted file check). The "files changed" card under an answer owns fc- (web/render_utils.js).
 // Does NOT own: which files may be saved. The server checks every path again, so a changed page cannot save a blocked file.
 import { esc } from "./api.js";
+import { askChecklist, checklistResult } from "./checklist_dialog.js";
 
 const arr = (v) => (Array.isArray(v) ? v : []);
 const count = (n) => `${n} ${n === 1 ? "file" : "files"}`;
@@ -211,8 +212,18 @@ export function createFileCheckCards({ api, toast, modal, rerender, projectName 
   }
   async function withFileCheck(call, { kind = "merge" } = {}) {
     let last = null; // the card before this one: its ticks count again when the list comes back
+    let checklist = null; // v1.3.0 (MTH-15): the answer about deleted checklist art, sent along with the other one
     for (let given = null; ;) {
-      try { return await call(given); } catch (e) {
+      try {
+        const r = await call(given, checklist);
+        const said = checklistResult(r?.checklist); if (said) toast(said.text, { ms: said.error ? 9000 : 4000, ...(said.error ? { error: true } : {}) });
+        return r;
+      } catch (e) {
+        if (e?.data?.checklist) {
+          checklist = await askChecklist({ modal, check: e.data.checklist });
+          if (!checklist) return null;
+          continue;
+        }
         if (!e?.data?.check) throw e;
         given = await ask(e.data.check, { kind, error: given || e.data.overlap ? e.message : "", before: last, onCard: (c) => { last = c; } });
         if (!given) return null;

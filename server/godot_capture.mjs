@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { bothBrandEnv } from "./brand_names.mjs"; // v1.1.9 (DAT-19)
+import { RSDS_INTERNAL_SKIP_DIRS } from "./internal_dirs.mjs"; // HST-36
 
 /** Set by the server for every capture launch, so a game can keep its window settings to itself. A contract cannot set it. */
 /** Both names: a game made before v1.1.9 looks for the old one. */
@@ -17,7 +18,7 @@ const CAPTURE_GUARD_LINE_CS = 'if (OS.HasEnvironment("ROYALSWARM_CAPTURE")) retu
 const MAX_ENTRIES = 200_000;
 const MAX_SCRIPT_BYTES = 4 * 1024 * 1024;
 const MAX_HITS = 20;
-const SKIP_DIRS = new Set([".godot", ".git", ".import", ".mono", "node_modules"]);
+const SKIP_DIRS = new Set([".godot", ".git", ".import", ".mono", "node_modules", ...RSDS_INTERNAL_SKIP_DIRS]);
 const slash = (p) => String(p ?? "").replace(/\\/g, "/");
 
 // ------------------------------------------------------------------------------------------------ switches

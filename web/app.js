@@ -35,7 +35,7 @@ import { PANEL_IDS, PANEL_TITLES, STAGE_PANELS, ASPECT_LABELS, aspectBucket, def
 import { createHoldMove, beginResize } from "./hold_move.js";
 import { frameCoalescer, isResizing, onResizeEnd, cssZoom } from "./hold_move.js"; // v1.2.13 drag-time frame coalescing / deferral
 import { applyAppearance, withDefaults } from "./customizer.js";
-import { pinToBottom, diffLineHtml, inlineImageUrls, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, relTime, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig, formatElapsed, activityLabel, insertLiveMessage, permissionCardHtml, choiceCardHtml, choicePanelHtml, latestChoiceCardId, pendingChoiceCard, pendingChoiceCards, choiceAnswerChangeable, choiceRevision, hiddenChoiceAnswerIndexes, applyMessageMeta } from "./render_utils.js";
+import { pinToBottom, diffLineHtml, inlineImageUrls, baseName, projectNameFromFolder, renderMarkdown, stripImportWrappers, msgTimeHtml, stepsHtml, attachmentsHtml, userAttachmentsHtml, relTime, footTimeHtml, formatMsgTimeFull, usagePillHtml, queueChipsHtml, whileBusy, filesFromTransfer, copyReplyFromClick, importedReplyParts, vizFramesHtml, fileChangesHtml, chatPartSig, formatElapsed, activityLabel, insertLiveMessage, permissionCardHtml, choiceCardHtml, choicePanelHtml, latestChoiceCardId, pendingChoiceCard, pendingChoiceCards, choiceAnswerChangeable, choiceRevision, hiddenChoiceAnswerIndexes, applyMessageMeta } from "./render_utils.js";
 import { createContextMenu } from "./context_menu.js";
 import { threadMenu, projectMenu, fileLinkMenu, imageMenu, webLinkMenu, messageMenu, beeMenu, panelMenu, editMenu, panelSubmenu, dividerMenu, topBarMenu, autoHideItem } from "./menu_items.js";
 import { createSidePreview } from "./side_preview.js";
@@ -213,7 +213,7 @@ try { kanbanView = attachBoardKanbanToggle($("#view-board"), { getCards: () => w
   confirm: (text) => confirmBox({ title: /^Merge worktree/.test(text) ? "Merge & mark Done?" : "Mark Done?", text, ok: /^Merge worktree/.test(text) ? "Merge" : "Mark Done", danger: false }),
   // v2.0.0 Beta.2-3: worktree cards dropped on Done run the SAME merge route as the Diffs / Bees "Merge" button (a 409 conflict / dirty tree / busy bee throws -> card stays put).
   onMergeWorktree: async (card) => { const pid = card.projectId || S.st?.activeProjectId || ""; if (!pid) throw new Error("select the bee's project first");
-    const r = await fileCheckCards.withFileCheck((fileChoice) => api(`/api/projects/${enc(pid)}/worktrees/${enc(card.workerId || card.id)}/merge`, { confirm: true, ...(fileChoice ? { fileChoice } : {}) })) || { ok: false, error: "Cancelled" }; refreshState().then(() => board.refresh()).catch(() => {}); return r; },
+    const r = await fileCheckCards.withFileCheck((fileChoice, checklist) => api(`/api/projects/${enc(pid)}/worktrees/${enc(card.workerId || card.id)}/merge`, { confirm: true, ...(fileChoice ? { fileChoice } : {}), ...(checklist ? { checklist } : {}) })) || { ok: false, error: "Cancelled" }; refreshState().then(() => board.refresh()).catch(() => {}); return r; },
   notify: (t, o) => toast(t, { ms: 4000, ...o }),
   onMove: ({ toColumn, merged }) => { if (!merged) toast(`Moved to ${toColumn} (board view only)`, { ms: 1600 }); } }); } catch (e) { console.warn("[v2] kanban toggle", e); }
 // ==== Hive Studio — its switch, cards, setup and the look into a department ====
@@ -2953,12 +2953,14 @@ function setThinking(threadId, phase) { noteThinking(threadId, phase); S.thinkin
 function noteThinking(threadId, phase) {
   S.thinking.set(threadId, phase);
   thinkSeen.set(threadId, ++busySeq);
+  if (threadId === S.threadId) renderStopButton(); // WRK-45: Enter queues now
 }
 function clearThinking(threadId) {
   thinkSeen.set(threadId, ++busySeq);
   S.thinking.delete(threadId);
   S.thinkingSince.delete(threadId);
   S.activity.delete(threadId);
+  if (threadId === S.threadId) renderStopButton(); // WRK-45: with only bees at work, Enter sends at once
 }
 
 // ---- v1.2.5 Edit & Resend (hover ✎ or right-click a user message)
@@ -3682,7 +3684,7 @@ $("#chatList").addEventListener("click", (e) => {
     return;
   }
   const retryUm = e.target.closest("[data-retry-unsupported]"); // v2.5.0: user-clicked "Retry with <model>"
-  if (retryUm) { retryUm.disabled = true; retryUnsupportedModel(Number(retryUm.dataset.retryUnsupported)); return; }
+  if (retryUm) { whileBusy([retryUm], () => retryUnsupportedModel(Number(retryUm.dataset.retryUnsupported))); return; }
   if (e.target.closest("[data-edit-cancel]")) {
     S.editing = null;
     renderChat();
@@ -3737,12 +3739,11 @@ $("#chatList").addEventListener("click", (e) => {
   }
   const decision = e.target.closest("[data-decision]");
   if (decision) {
-    decision.disabled = true;
-    api(`/api/threads/${S.threadId}/approval`, { id: decision.dataset.plan, decision: decision.dataset.decision })
-      .then(refreshState).catch(err => {
+    whileBusy(decision.closest(".approval-card")?.querySelectorAll("[data-decision]") || [decision], () => api(`/api/threads/${S.threadId}/approval`, { id: decision.dataset.plan, decision: decision.dataset.decision })
+      .then(refreshState).catch((err) => {
         toast(err.message, { error: true });
         refreshSoon();
-      });
+      }));
     return;
   }
   if (copyReplyFromClick(e.target, S.st?.messages?.[S.threadId], copyText, msgText)) return; // v1.2.5 footer Copy reply
@@ -5127,7 +5128,8 @@ function renderStopButton() {
   if (!b) return;
   const on = threadIsBusy(S.threadId);
   if (b.hidden === on) b.hidden = !on;
-  const tip = on ? "Queue this message (Enter) · Alt+Enter sends it right away" : "Send (Enter)";
+  const onlyBees = on && !S.thinking.has(S.threadId) && (S.st?.workers || []).some((w) => w?.status === "working" && w.threadId === S.threadId && w.role !== "queen" && w.role !== "direct");
+  const tip = onlyBees ? "Send (Enter) — bees keep working" : on ? "Queue this message (Enter) · Alt+Enter sends it right away" : "Send (Enter)";
   $("#btnSend").dataset.tip = (S.queue.get(S.threadId) || []).length ? `${tip} · Alt+Enter on an empty box sends the oldest queued message now` : tip;
   syncTrayBusy();
 }
@@ -5519,11 +5521,15 @@ function renderQueue() {
   // v1.2.26 audit R2: a plan waiting for approval also pauses the queue - say so (before: chips just sat there)
   const planWait = items.length && !pendingQ && !pendingP && S.pausedBy.get(S.threadId) === "plan";
   const choiceWait = items.length && pendingQ;
-  row.innerHTML = waitHtml + queueChipsHtml(items) + (choiceWait
+  const html = waitHtml + queueChipsHtml(items) + (choiceWait
     ? `<span class="queue-held" role="note">Queued messages wait until you answer or dismiss the question below.</span>`
     : planWait
       ? `<span class="queue-held" role="note">Queued messages wait until you approve or reject the plan.</span>`
       : items.length && !pendingQ && !pendingP && S.held.has(S.threadId) && !threadIsBusy(S.threadId) ? `<span class="queue-held" role="note">Stopped — queued messages wait. Click <b>Send now</b> on one, or send a new message.</span>` : "");
+  if (row._queueSig !== html) { // WRK-45: an unchanged row keeps its buttons, so the keyboard focus stays where it is
+    row.innerHTML = html;
+    row._queueSig = html;
+  }
   renderStopButton();
 }
 async function loadQueue(threadId = S.threadId) {
@@ -5548,7 +5554,7 @@ async function sendQueuedNow(tid, qid) {
     // v1.2.26 audit R2: say what it actually waits for (was always "the plan", even when nothing was waiting on a plan)
     chatNotice(r.mode === "idle" ? (r.dispatched ? "Sending your queued message now" : r.waitingOn === "plan" ? "Sending your queued message as soon as the plan is resolved" : `Not sent yet — ${queueWaitText(r.waitingOn)}`) : sentNowToast(r), 2200);
   } catch (err) { toast(err.message, { error: true }); }
-  loadQueue(tid);
+  await loadQueue(tid);
 }
 // v2.4.1 Watch Agent pill: one click shows the Browser on that exact live background agent tab.
 $("#watchAgentRow").addEventListener("click", (e) => { const b = e.target.closest("[data-watch-agent]"); if (b) watchAgentTab(b.dataset.watchAgent); });
@@ -5579,13 +5585,11 @@ $("#queueRow").addEventListener("click", async (e) => {
   if (!send && !x || !S.threadId) return;
   const tid = S.threadId;
   const qid = (send || x).dataset[send ? "qsend" : "qcancel"];
-  (send || x).disabled = true;
-  if (send) {
-    await sendQueuedNow(tid, qid);
-    return;
-  }
-  try { await api(`/api/threads/${encodeURIComponent(tid)}/queue/${encodeURIComponent(qid)}/cancel`, {}); } catch (err) { toast(err.message, { error: true }); }
-  loadQueue(tid);
+  await whileBusy((send || x).closest(".qchip")?.querySelectorAll("button") || [send || x], async () => {
+    if (send) return sendQueuedNow(tid, qid);
+    try { await api(`/api/threads/${encodeURIComponent(tid)}/queue/${encodeURIComponent(qid)}/cancel`, {}); } catch (err) { toast(err.message, { error: true }); }
+    return loadQueue(tid);
+  });
 });
 
 function localRefIcon(cat) {
@@ -5660,7 +5664,9 @@ function chatNotice(text, ms = 2000) {
 }
 /** v1.2.15: toast after an Alt+Enter / Send now that interrupted a busy thread. */
 function sentNowToast(r) {
-  return r?.mode === "queen" ? `Stopped the current reply — sending your message now${r.stopped ? "" : " (it waits for the reply to stop)"}` : "Sending now — the bees keep working";
+  if (r?.waitingOn) return "Your message is next. It goes out as soon as the current reply has ended";
+  if (r?.mode === "review") return "Sending now — Queen Bee answers as soon as her review is done";
+  return r?.mode === "queen" ? `Stopped the current reply — sending your message now${r.stopped ? "" : " (it waits for the reply to stop)"}${r.carried ? ". Your earlier question is answered with it" : ""}` : "Sending now — the bees keep working";
 }
 /** v1.2.18 Wave 3: the wire shape of composer attachments (annotation drafts send only their flattened PNG). */
 const outgoingAttachments = (list) => list.filter((a) => a.dataUrl).map((a) => ({ name: a.name, dataUrl: a.dataUrl }));
@@ -6476,8 +6482,8 @@ function renderWorktreeRows() {
   const box = $("#diffWorktrees");
   const list = wtRows;
   box.hidden = !list.length;
-  box.innerHTML = list.length ? `<div class="dw-h">⎇ Bee worktrees (${list.length})</div>${list.map((w) => `<div class="dw-row${diffSource?.workerId === w.workerId ? " on" : ""}" title="${esc(w.worker?.task || w.path)}">
-    <span class="dw-name">${esc(w.branch)}</span><span class="dw-st">${esc(w.worker?.status || "")}</span>
+  box.innerHTML = list.length ? `<div class="dw-h">⎇ Bee worktrees (${list.length})</div>${list.map((w) => `<div class="dw-row${diffSource?.workerId === w.workerId ? " on" : ""}" title="${esc(w.worker?.task || w.path || w.branch)}">
+    <span class="dw-name">${esc(w.branch)}</span><span class="dw-st">${esc(w.parked ? "on its branch" : w.worker?.status || "")}</span>
     <span class="dw-acts">${wtPreviewControls(w)}<button type="button" class="bz-wt-btn" data-wt-diff="${esc(w.workerId)}">Diff</button>${w.worker?.status === "working" ? `<span class="dw-busy" data-tip="Merge / Discard unlock when this bee finishes">working…</span>` : `<button type="button" class="bz-wt-btn go" data-wt-merge="${esc(w.workerId)}">Merge</button><button type="button" class="bz-wt-btn bad" data-wt-discard="${esc(w.workerId)}">Discard</button>`}</span></div>`).join("")}` : "";
 }
 async function loadWorktrees() {
@@ -6520,14 +6526,14 @@ async function worktreePreviewAction(btn) {
     return;
   }
   const w = wtRows.find((x) => x.workerId === workerId);
-  if (!w?.path) {
+  if (!w) {
     toast("This worktree is no longer listed", { error: true });
     return;
   }
   wtPreviews.set(id, { id, status: "starting" });
   renderWorktreeRows();
   try {
-    const r = await api("/api/v2/previews/start", { id, worktreePath: w.path });
+    const r = await api("/api/v2/previews/start", { id, workerId, projectId: currentProjectId() });
     wtPreviews.set(id, r);
     if (r?.status === "ready" && r.url) {
       toast(`Preview ready on port ${r.port}${r.script ? ` (npm run ${r.script})` : ""}`, { ms: 2400 });
@@ -6571,7 +6577,7 @@ function worktreeAction(btn) {
       detail: "The bee's changes are committed on its own hmd/* branch, then merged with --no-ff. Refused (nothing touched) if the merge would conflict. Files that are not saved in Git are asked about first.",
       okLabel: "Merge",
       run: async () => {
-        const r = await fileCheckCards.withFileCheck((fileChoice) => api(`/api/projects/${enc(projectId)}/worktrees/${enc(workerId)}/merge`, { confirm: true, ...(fileChoice ? { fileChoice } : {}) }));
+        const r = await fileCheckCards.withFileCheck((fileChoice, checklist) => api(`/api/projects/${enc(projectId)}/worktrees/${enc(workerId)}/merge`, { confirm: true, ...(fileChoice ? { fileChoice } : {}), ...(checklist ? { checklist } : {}) }));
         if (r) toast(r.merged ? `Merged ${branch} into ${r.into}` : "Nothing to merge — the bee made no changes");
       },
     });

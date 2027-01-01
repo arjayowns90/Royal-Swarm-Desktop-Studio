@@ -130,7 +130,7 @@ describe("Settings registration + app.js wiring", () => {
     assert.match(app, /on\("cli_plugins", /);
     assert.match(app, /m\.role === "system" && m\.meta\?\.unsupportedModel/);
     assert.match(app, /data-retry-unsupported="\$\{mi\}"/);
-    assert.match(app, /if \(retryUm\) \{ retryUm\.disabled = true; retryUnsupportedModel\(Number\(retryUm\.dataset\.retryUnsupported\)\); return; \}/);
+    assert.match(app, /if \(retryUm\) \{ whileBusy\(\[retryUm\], \(\) => retryUnsupportedModel\(Number\(retryUm\.dataset\.retryUnsupported\)\)\); return; \}/);
   });
 });
 

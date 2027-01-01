@@ -11,6 +11,8 @@ import { COUNCIL_META } from "./council_presets.mjs";
 import { createLiveLane, exportCommit, liveTurns } from "./live_test.mjs";
 import { chunkDiff, confirmPrompt, FINDINGS_ASK, freezeCommit, parseFindings, parseVerdicts, runParallelQa } from "./parallel_qa.mjs";
 import { isSourceCode, secretName, secretText } from "./uncommitted_files.mjs";
+import { ownedPrefix } from "./temp_owner.mjs";
+import { removeTree } from "./tree_remove.mjs";
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 const KEEP_RUNS = 12; // pictures of the newest checks
@@ -99,7 +101,7 @@ export function createParallelQaService({ studio, engine, turn, queenSeat, queen
       source: { source: o.source, target: job?.id || null, kind: o.kind, stage: "live_test", directiveIds: job?.directiveId ? [job.directiveId] : [] },
       result: { kind: o.kind, name: info.name, stage: "live_test", roundsTotal: info.rounds, turns: info.turns, turnsUsed: 0, seats: info.seats, excluded: info.out, seatStates: {}, failures: [], rounds: [], qa: { hash: prep.frozen.hash, base: prep.frozen.base, status: "running", rounds: [], findings: [], live: [] } },
     };
-    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "hmd-qa-")));
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), ownedPrefix("hmd-qa-"))));
     const over = () => run.status !== "running"; // v1.1.10: what a stopped check still hears from a slow seat changes nothing any more
     const save = () => engine.saveRun(run);
     const count = async (r) => { const x = await r; if (!over()) run.result.turnsUsed++; return x; };
@@ -194,7 +196,7 @@ export function createParallelQaService({ studio, engine, turn, queenSeat, queen
         if (signal.aborted) end("cancelled", { error: "cancelled" }); else end("failed", { error: e.code || "failed", message: String(e?.message || e).slice(0, 400) });
       } finally {
         await lane.close();
-        try { fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 }); } catch { /* the system cleans its temp folder */ }
+        await removeTree(root).catch((e) => console.warn(`live test: the working copy ${root} could not be deleted (${e?.code || e?.message || e}); the next start of the app tries again`)); // DAT-22
       }
       return run;
     })();

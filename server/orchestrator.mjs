@@ -40,6 +40,8 @@ import { ACTIVITY_CHECK_SEC, activityCheckMsFor, hungRunFeedback, isThinker, run
 import { replyHasFreshImage } from "./tool_cooldowns.mjs"; // v2.8.4 (HST-12)
 import { productionGateOf } from "./production_gate.mjs";
 import { agyWorktreeNote, deniedFeedback, gitFacts, isToolDenied } from "./tool_denied.mjs"; // v2.12.2 (WRK-30)
+import { PLACE_CODE } from "./git_worktrees.mjs"; // v1.3.0 (WRK-44)
+import { selectRollingBurst, annotateQueueGroups, isBurstEligible, joinBurst, lastReplyAt, sentEarly, carryAsks, buildRollingFraming, newerConversation, HANDOVER_WAIT_MS } from "./rolling_messages.mjs"; // v1.3.0 (WRK-45)
 import { FILES_CODE, missingFilesNote } from "./uncommitted_files.mjs"; // v2.12.2 (HST-17)
 import { STUCK_LABELS, stuckActionOf, stuckActions, stuckLabel, stuckQuestion } from "./stuck_loop.mjs"; // v2.12.0 (WRK-29)
 import { STUDIO_ISOLATION_LOST, directiveBlock, isInPlace, parseQueenDispatch, studioOn, verifyDirective } from "./studio.mjs"; // v2.6.0 Hive Studio
@@ -1669,6 +1671,7 @@ export class Orchestrator {
     // parallel writable bee), checkpoints = per-turn tree snapshots (What Changed This Turn / Undo). Git runs there,
     // never in this module.
     this.worktrees = worktrees;
+    this.parking = new Set(); // v1.3.0 (WRK-44): folders of finished bees on their way out
     this.checkpoints = checkpoints;
     this.undoCheckpoint = typeof undoCheckpoint === "function" ? undoCheckpoint : null;
     // v1.2.15 Stop must stop: user-stopped workers (sticky: never launched / relaunched again), the run each worker
@@ -1685,6 +1688,13 @@ export class Orchestrator {
     this.stopCounts = new Map(); // threadId -> how often Stop ended that chat's work, see beginSend()
     this.awaitingStop = new Set(); // queue ids whose stop order is still being carried out
     this.queenLocks = new Map();
+    // v1.3.0 (WRK-45): chats where Send now is ending a reply (threadId -> the one click that does it: { item, queued, newest }), the Queen runs that are reviews, the questions a stopped reply left
+    // open (threadId -> { asks, partial, seq }), and plans that came while another one was waiting.
+    this.queenHandover = new Map();
+    this.reviewRuns = new Set();
+    this.openAsks = new Map();
+    this.laterPlans = new Map();
+    this.handoverWaitMs = HANDOVER_WAIT_MS;
     this.protocolHeldQueues = new Set(); // v1.2.29: thread queues held by END NOW (released by a Start Work timer)
     this.inFlight = new Set(); // bees launched and not yet finished (incl. the gap between a run and its steer relaunch)
     // v2.1.4 pause-for-update: { since } while a top-bar Update waits for working bees (in memory only; the protocol is
@@ -1695,6 +1705,34 @@ export class Orchestrator {
   // ==== Message queue — one Queen turn per chat, later messages wait in order ====
 
   isThreadBusy(threadId) { return this.activeQueenByThread.has(threadId); }
+  /**
+   * v1.3.0 (WRK-45): is Queen Bee (or a Direct model) herself busy in this chat: a live run, the Queen lock, a Send now that is being
+   * carried out, or a turn that is not at its bees? False while only bees work.
+   */
+  queenMidReply(threadId) {
+    return Boolean(this.threadQueens.get(threadId)?.size) || this.queenLocks.has(threadId) || this.queenHandover.has(threadId)
+      || [...(this.turns.get(threadId) || [])].some((t) => t.phase !== "bees");
+  }
+  isBeesOnlyBusy(threadId) {
+    return this.isThreadBusy(threadId) && !this.queenMidReply(threadId) && (Boolean(this.turns.get(threadId)?.size) || this.activeWorkerCount(threadId) > 0);
+  }
+  /** May this queued message go out while the chat's bees work on? Ordinary typed chat and an answer to a question card may. */
+  mayRunBesideBees(threadId, item) {
+    const turns = [...(this.turns.get(threadId) || [])];
+    if (!this.isBeesOnlyBusy(threadId) || turns.some((t) => t.stopped || t.deferredCard)) return false;
+    if (item?.bypassHold === true) return Boolean(item.meta?.fromChoiceCard);
+    if (item?.solo !== true && !isBurstEligible(item, (q) => this.isTypedOrder(q))) return false; // a clicked message that had to wait goes as it would have gone at once
+    const thread = this.store.getThread(threadId);
+    if (!thread?.directModel?.providerId || this.mode(threadId) !== "turbo") return true;
+    return !turns.some((t) => t.writes) && this.writersIn(projectWriteKey(this.projectFor(thread))) === 0; // a Direct chat that edits waits for the bees that edit
+  }
+  /** Words that are an order (stop, protocol, start) are never merged with other messages. */
+  isTypedOrder(item) {
+    const o = item?.options || {};
+    return Boolean(this.typedStopOrder(o) || this.typedProtocolChange(o) || detectChatStartIntent(o.chatText));
+  }
+  /** Rises with every Stop of this chat and every END NOW: what was queued before one never merges with what came after it. */
+  stopSeq(threadId) { return (this.stopCounts.get(threadId) || 0) + (this.store.endNowCount || 0); }
   /** v1.2.26 audit R4: every thread with a live Queen / Direct turn (GET /api/state `queenBusy`; the UI re-syncs its
    *  busy / thinking state from it after an SSE reconnect, when the `queen_busy` / `done` events of the gap were lost). */
   busyThreadIds() { return [...this.activeQueenByThread.keys()]; }
@@ -1730,7 +1768,9 @@ export class Orchestrator {
 
   /** Public view of a thread's queued messages (no prompt internals). */
   listQueue(threadId) {
-    return (this.messageQueues.get(threadId) || []).map((q, i) => ({ id: q.id, text: q.text, at: q.at, position: i + 1, attachments: q.meta?.attachments?.length || 0 }));
+    const list = this.messageQueues.get(threadId) || [];
+    const groups = annotateQueueGroups(list, (q) => this.isTypedOrder(q));
+    return list.map((q, i) => ({ id: q.id, text: q.text, at: q.at, position: i + 1, attachments: q.meta?.attachments?.length || 0, ...groups[i] }));
   }
 
   /** v1.2.15: is this thread's queue held after an explicit Stop (chips stay until Send now / a new message)? */
@@ -1762,8 +1802,17 @@ export class Orchestrator {
     if (this.updateHold) { try { this.onUpdateSync?.(); } catch { /* best effort */ } }
   }
 
-  newQueueItem({ text, prompt = text, meta = {}, options = {} } = {}) {
-    return { id: `q_${randomUUID().slice(0, 8)}`, text: String(text), prompt: String(prompt), meta, options, at: Date.now() };
+  /** at: when the message was sent (never later than now); stopSeq / heldBeforeStop: see stopSeq(). */
+  newQueueItem({ text, prompt = text, meta = {}, options = {}, at = null, stopSeq = undefined, heldBeforeStop = false } = {}) {
+    const now = Date.now();
+    return { id: `q_${randomUUID().slice(0, 8)}`, text: String(text), prompt: String(prompt), meta, options, at: Number(at) > 0 ? Math.min(Number(at), now) : now, stopSeq, ...(heldBeforeStop === true ? { heldBeforeStop: true } : {}) };
+  }
+
+  /** WRK-45: a full queue takes no new message. The one Send now is carrying is in no list, but it may come back to the queue, so its place is taken. */
+  refuseFullQueue(threadId) {
+    const list = this.messageQueues.get(threadId) || []; const carried = this.queenHandover.get(threadId)?.item;
+    if (list.length + (carried && !list.includes(carried) ? 1 : 0) >= MESSAGE_QUEUE_MAX)
+      throw Object.assign(new Error(`at most ${MESSAGE_QUEUE_MAX} queued messages per thread`), { status: 429 });
   }
 
   /** v2.10.3 (WRK-27): put an item ahead of ordinary messages but behind the card replies waiting in front. Returns its position (1 = next). */
@@ -1787,7 +1836,7 @@ export class Orchestrator {
    * Draft-to-notes.md relays never use the Queen, so they are never queued.
    * v1.2.15: a new message releases a queue held by Stop; the queue then drains in order (this message last).
    */
-  submitMessage(threadId, { text, prompt = text, meta = {}, options = {} } = {}) {
+  submitMessage(threadId, { text, prompt = text, meta = {}, options = {}, at = null } = {}) {
     if (!this.store.getThread(threadId)) throw Object.assign(new Error("unknown thread"), { status: 404 });
     if (meta?.workflowRun) options = { ...options, workflowRun: String(meta.workflowRun) }; // v1.1.7: every turn of a step knows its run
     if (options.draftToNotes !== true) this.heldQueues.delete(threadId);
@@ -1804,8 +1853,8 @@ export class Orchestrator {
           return { queued: false, messageId: msg.id, stopping };
         }
         // The message says more, so it is answered next. What was queued before it stays held, as after the Stop button.
-        const item = this.newQueueItem({ text, prompt, meta, options: { ...options, stopApplied: true } });
-        const at = this.queueCardReply(threadId, item);
+        const item = this.newQueueItem({ text, prompt, meta, options: { ...options, stopApplied: true }, at });
+        const position = this.queueCardReply(threadId, item);
         this.emitQueue(threadId);
         this.awaitingStop.add(item.id); // it may start new work, so it waits until the stop is confirmed
         void stopping.then((r) => {
@@ -1818,10 +1867,9 @@ export class Orchestrator {
           }
           this.drainQueue(threadId);
         });
-        return { queued: true, queueId: item.id, position: at };
+        return { queued: true, queueId: item.id, position };
       }
-      if (list.length >= MESSAGE_QUEUE_MAX)
-        throw Object.assign(new Error(`at most ${MESSAGE_QUEUE_MAX} queued messages per thread`), { status: 429 });
+      this.refuseFullQueue(threadId);
       // v1.2.34: "switch to full tilt" / "end now" typed while the thread is busy takes effect now, not after the queue
       const change = this.typedProtocolChange(options);
       if (change?.protocol === "end_now") {
@@ -1834,31 +1882,125 @@ export class Orchestrator {
         this.chatProtocolSwitch(threadId, options);
         options = { ...options, protocolApplied: true };
       }
-      const item = this.newQueueItem({ text, prompt, meta, options });
+      const item = this.newQueueItem({ text, prompt, meta, options, at, stopSeq: this.stopSeq(threadId) });
       list.push(item);
       this.messageQueues.set(threadId, list);
-      this.emitQueue(threadId);
-      // Nothing running any more (e.g. the queue was held by a pending plan that is now resolved): dispatch now.
-      if (!this.isThreadBusy(threadId)) this.drainQueue(threadId);
+      // Nothing running any more (e.g. the queue was held by a pending plan that is now resolved), or only bees work (WRK-45): dispatch
+      // now. Beside bees a message with nobody in front of it passes an open question card, as it does in an idle chat.
+      const sent = this.drainQueue(threadId, { overrideCards: list.length === 1 && this.isBeesOnlyBusy(threadId) });
+      const mine = sent?.sent.find((x) => x.queueId === item.id);
+      if (mine) return { queued: false, messageId: mine.messageId };
+      if (!sent) this.emitQueue(threadId);
       return { queued: true, queueId: item.id, position: list.indexOf(item) + 1 };
     }
-    const msg = this.store.addMessage(threadId, { role: "user", text, meta });
-    this.handleMessage(threadId, prompt, options).catch((e) => this.emit("error", { threadId, error: String(e?.message || e) }));
-    return { queued: false, messageId: msg.id };
+    return { queued: false, messageId: this.dispatchItems(threadId, [this.newQueueItem({ text, prompt, meta, options, at })], { queued: false, typed: at !== null }).sent[0].messageId };
   }
 
-  /** Save a queued item as the user's message and start its turn (no busy / held checks: callers decide). */
-  dispatchItem(threadId, item, { queued = true } = {}) {
-    const msg = this.store.addMessage(threadId, { role: "user", text: item.text, meta: queued ? { ...item.meta, queued: true } : item.meta });
-    this.emit("orchestrator", { threadId, phase: "dequeued", queueId: item.id });
-    this.handleMessage(threadId, item.prompt, item.options).catch((e) => this.emit("error", { threadId, error: String(e?.message || e) }));
-    return msg;
+  /**
+   * Save queued items, one user message each, and start ONE turn for them (no busy / held checks: callers decide). What the turn needs to
+   * know about its messages lives on the turn, never in its options or its text, so a retry or a restart cannot bring it back (WRK-45).
+   * Returns { sent: [{ queueId, messageId }], unsaved, error }: a message that could not be saved is not lost and not saved twice.
+   */
+  dispatchItems(threadId, items, { queued = true, typed = queued, announce = queued } = {}) {
+    const before = this.store.getMessages?.(threadId) || [];
+    const replyAt = lastReplyAt(before);
+    const burstId = items.length > 1 ? `burst_${randomUUID().slice(0, 8)}` : null;
+    const saved = [];
+    let error = null;
+    for (const [i, item] of items.entries()) {
+      try {
+        const msg = this.store.addMessage(threadId, { role: "user", text: item.text, meta: {
+          ...item.meta, ...(queued ? { queued: true } : {}), ...(typed ? { typedAt: item.at } : {}),
+          ...(burstId ? { burstId, burstIndex: i + 1, burstCount: items.length } : {}), ...(typed && sentEarly(item.at, replyAt) ? { typedEarly: true } : {}),
+        } });
+        saved.push({ item, msg });
+      } catch (e) {
+        error = e;
+        break;
+      }
+      if (announce) this.emit("orchestrator", { threadId, phase: "dequeued", queueId: item.id });
+    }
+    if (!saved.length) throw error;
+    if (error && burstId) for (const { msg } of saved) { try { this.store.updateMessageMeta(threadId, msg.id, { burstCount: saved.length }); } catch { /* only a label */ } }
+    const burst = saved.map((x) => x.item);
+    const { prompt, options } = joinBurst(burst);
+    const parallel = this.isThreadBusy(threadId) && ([...(this.turns.get(threadId) || [])].some((t) => !t.stopped) || this.activeWorkerCount(threadId) > 0);
+    const carried = isAutomatedTurn(options) ? null : this.takeOpenAsks(threadId, before);
+    const asks = saved.map(({ item, msg }) => ({ id: msg.id, text: item.prompt, at: item.at }));
+    this.handleMessage(threadId, prompt, options, {
+      messageIds: asks.map((a) => a.id), asks, parallel, carried,
+      rolling: buildRollingFraming({ items: burst, replyAt: typed ? replyAt : 0, interrupt: carried, beesRunning: parallel && (this.isBeesOnlyBusy(threadId) || this.activeWorkerCount(threadId) > 0) }),
+    }).catch((e) => this.emit("error", { threadId, error: String(e?.message || e) }));
+    return { sent: saved.map(({ item, msg }) => ({ queueId: item.id, messageId: msg.id })), unsaved: items.slice(saved.length), error };
+  }
+
+  /** The open questions of a stopped reply, for the next turn. They stay noted until a reply that had them is posted; Stop, END NOW and a deleted message end them. */
+  takeOpenAsks(threadId, messages) {
+    const open = this.openAsks.get(threadId);
+    if (!open) return null;
+    const there = new Set(messages.map((m) => m?.id));
+    const asks = open.seq === this.stopSeq(threadId) ? open.asks.filter((a) => there.has(a.id)) : [];
+    if (!asks.length) {
+      this.openAsks.delete(threadId);
+      return null;
+    }
+    return { entry: open, partial: open.partial, ...carryAsks(asks) };
+  }
+  /** Remember what a turn posted. outcome "complete" = the user has an answer, so nothing it was asked stays open. */
+  noteReply(turn, msg, { outcome = "complete", partial = "" } = {}) {
+    if (!turn) return;
+    if (msg?.id) (turn.replyIds ||= []).push(msg.id);
+    turn.outcome = outcome;
+    if (partial) turn.partial = partial;
+    if (outcome === "complete" && turn.carried && this.openAsks.get(turn.threadId) === turn.carried.entry) this.openAsks.delete(turn.threadId);
+  }
+  /** A turn that Send now ended is over: what the user asked in it stays open, unless its reply was finished after all. */
+  noteInterrupted(turn) {
+    if (!turn?.superseded || turn.outcome === "complete") return;
+    const { threadId, options = {} } = turn;
+    if (!turn.outcome) this.store.addMessage(threadId, { role: "system", text: "Queen Bee stopped." });
+    if (isAutomatedTurn(options)) return;
+    if (options?.deepResearch === true || options?.capabilityRoute) {
+      this.store.addMessage(threadId, { role: "system", text: "The stopped request is not repeated by itself. Send it again when you still want it." });
+      return;
+    }
+    if (!userTurn(options) || turn.seq !== this.stopSeq(threadId)) return;
+    const asks = [...(this.openAsks.get(threadId)?.asks || []), ...(turn.asks || [])];
+    if (asks.length) this.openAsks.set(threadId, { asks, partial: turn.partial || "", seq: turn.seq });
+  }
+  /**
+   * End these runs and wait until these turns are completely over. ONE deadline (handoverWaitMs) for all of it, and it starts before the
+   * first stop is asked for, so a stop that answers late never adds time of its own. -> { over, stopped, errors }; over false = something still runs.
+   */
+  async endTurns(runs, turns) {
+    const errors = [];
+    let stopped = 0;
+    let timer = null;
+    const late = new Promise((r) => { timer = setTimeout(() => r(false), this.handoverWaitMs); });
+    const stops = runs.map(async (id) => {
+      try {
+        const r = await this.stopWorker(id, { reason: "send-now" });
+        if (r?.ok) stopped++; else errors.push(r?.error || "stop failed");
+      } catch (e) { errors.push(String(e?.message || e)); }
+    });
+    try {
+      const over = await Promise.race([Promise.all([...stops, ...turns.map((t) => t.over)]).then(() => true), late]);
+      return { over, stopped, errors: [...errors] };
+    } finally { clearTimeout(timer); }
+  }
+  /** Put a clicked message that has to wait next in line: alone, and behind the ones that were clicked before it. */
+  queueClicked(threadId, item) {
+    const list = this.messageQueues.get(threadId) || [];
+    const at = list.findIndex((q) => q.solo !== true);
+    item.solo = true;
+    list.splice(at < 0 ? list.length : at, 0, item);
+    this.messageQueues.set(threadId, list);
   }
 
   /** Start the next queued message once the thread is idle (held while a plan waits for approval or after a Stop). */
   drainQueue(threadId, { overrideCards = false } = {}) {
     const list = this.messageQueues.get(threadId);
-    if (!list?.length || this.isThreadBusy(threadId)) return null;
+    if (!list?.length || (this.isThreadBusy(threadId) && !this.mayRunBesideBees(threadId, list[0]))) return null;
     if (!overrideCards && this.awaitingStop.has(list[0]?.id)) return null; // "stop everything, then do X": X waits for the stop
     if (this.updateHold)
       return null; // v2.1.4: an update is waiting - the queue resumes after the restart (or a Cancel)
@@ -1874,16 +2016,18 @@ export class Orchestrator {
     // overrideCards: an explicit "Send now" click beats a choice / permission card pause (the card stays answerable).
     // v2.10.3 (WRK-27): so does an answer or permission retry. Another card that is still open must never hold it back.
     if (!overrideCards && !list[0]?.bypassHold && (this.hasPendingQuestions(threadId) || this.hasPendingPermissions(threadId))) return null;
-    const item = list.shift();
-    if (!list.length) this.messageQueues.delete(threadId);
-    let msg;
-    try { msg = this.dispatchItem(threadId, item); } catch (e) {
-      this.emit("error", { threadId, error: `queued message not sent: ${String(e?.message || e)}` });
-      this.emitQueue(threadId);
-      return null;
+    const burst = overrideCards ? [list[0]] : selectRollingBurst(list, (q) => this.isTypedOrder(q)); // an explicit click sends exactly that message
+    list.splice(0, burst.length);
+    let r = null;
+    let failed = null;
+    try { r = this.dispatchItems(threadId, burst); failed = r.error; } catch (e) { failed = e; }
+    if (failed) {
+      list.unshift(...(r ? r.unsaved : burst)); // not saved = still waiting, in its old place
+      this.emit("error", { threadId, error: `queued message not sent: ${String(failed?.message || failed)}` });
     }
+    if (!list.length) this.messageQueues.delete(threadId);
     this.emitQueue(threadId);
-    return { queueId: item.id, messageId: msg.id };
+    return r ? { ...r.sent[0], sent: r.sent } : null;
   }
 
   /** Remove one queued message (the chip's ×). */
@@ -1922,10 +2066,14 @@ export class Orchestrator {
   /**
    * Send Now (queue chip) / Alt+Enter. v1.2.15:
    *  - thread idle: the message is dispatched now (a held queue is released);
-   *  - Queen / Direct running on this thread: her run is stopped (one click, confirmed) and this message's turn starts
-   *    at once (it waits on the per-thread Queen lock until the stopped process is gone);
+   *  - Queen / Direct writing a reply on this thread: that turn is ended (one click, confirmed) and this message's turn
+   *    starts when it is completely over, with the question it left open (WRK-45). When it does not end in time, the
+   *    message stays first in the queue;
+   *  - another Send now is ending that reply already: it owns the chat until it is done (queenHandover), and this
+   *    message is next in line, alone. Two clicks never start two turns;
    *  - only bees running: the bees KEEP working and the Queen turn for this message starts right away; their later
-   *    review waits for the Queen lock. The rest of the queue still goes one at a time, in order.
+   *    review waits for the Queen lock. A review that runs already is never stopped: the message is answered after it.
+   * Always exactly this one message; the rest of the queue follows in order.
    */
   async sendQueuedNow(threadId, queueId, { queued = true } = {}) {
     const list = this.messageQueues.get(threadId) || [];
@@ -1947,57 +2095,79 @@ export class Orchestrator {
     const [item] = list.splice(i, 1);
     if (!list.length) this.messageQueues.delete(threadId);
     const sending = this.beginSend(threadId); // Stop or END NOW while the running turn is being ended counts for this message too
-    // Placeholder busy count: while the stopped run unwinds, its turn ending must not drain the NEXT queued message.
+    const owner = this.queenHandover.get(threadId);
+    if (owner) {
+      owner.newest = sending;
+      this.queueClicked(threadId, item);
+      this.emitQueue(threadId);
+      return { ok: true, queueId, stopped: 0, dispatched: false, mode: "queen", waitingOn: "busy" };
+    }
+    // All before the first wait: while the stopped turn unwinds, nothing else may slip out of the queue, and a turn that is still being
+    // prepared must already see that it is over. A reply that is posted, bees, a picture and a review go on.
+    const mine = { item, queued, newest: null };
+    this.queenHandover.set(threadId, mine);
+    const replaced = [...(this.turns.get(threadId) || [])].filter((t) => !t.stopped && !t.outcome && !t.background && ["prep", "queen"].includes(t.phase) && t.text !== null);
+    for (const t of replaced) { t.superseded = true; t.stopped = true; }
+    const ending = [...(this.turns.get(threadId) || [])].filter((t) => t.superseded); // also one that an earlier Send now could not end in time
     this.markBusy(threadId, 1);
-    let stopped = 0;
-    let mode = "bees";
-    const errors = [];
+    const queens = this.queenRunsOf(threadId).filter((id) => !this.reviewRuns.has(id));
+    const mode = queens.length || replaced.length ? "queen" : this.queenRunsOf(threadId).length ? "review" : "bees";
+    let next = false; // does the queue go on by itself when this is done?
     try {
-      const queens = this.queenRunsOf(threadId);
-      if (queens.length) {
-        mode = "queen";
-        for (const id of queens) {
-          const r = await this.stopWorker(id, { reason: "send-now" });
-          if (r.ok) stopped++; else errors.push(r.error || "stop failed");
-        }
-        await new Promise((r) => setImmediate(r)); // let the stopped turn post its last line first
-      }
+      const { over, stopped, errors } = await this.endTurns(queens, ending);
+      const clicked = Boolean(mine.newest) && !this.sendCancelled(mine.newest); // a later click that nothing ended since
       const ended = this.sendCancelled(sending);
       if (ended) { // a message of the queue goes back to its place and waits; a new one was never saved
-        if (queued) { this.messageQueues.set(threadId, [item, ...(this.messageQueues.get(threadId) || [])]); this.heldQueues.add(threadId); }
+        if (queued && clicked) this.queueClicked(threadId, item);
+        else if (queued) this.messageQueues.set(threadId, [item, ...(this.messageQueues.get(threadId) || [])]);
+        if (!clicked && (queued || mine.newest)) this.heldQueues.add(threadId);
+        next = clicked;
         return { ok: false, queueId, stopped, dispatched: false, mode, error: ended, status: 409 };
       }
-      let msg;
-      try { msg = this.dispatchItem(threadId, item, { queued }); } catch (e) {
+      if (!over || this.updateHold) { // never a second Queen beside one that does not end, and nothing new before an update: it goes out first, alone
+        item.solo = true;
+        this.messageQueues.set(threadId, [item, ...(this.messageQueues.get(threadId) || [])]);
+        next = true;
+        return { ok: true, queueId, stopped, dispatched: false, mode, waitingOn: this.updateHold ? "update" : "busy", ...(errors.length ? { errors } : {}) };
+      }
+      const carried = this.openAsks.get(threadId)?.asks.length || 0;
+      let messageId;
+      try { messageId = this.dispatchItems(threadId, [item], { queued, typed: true, announce: true }).sent[0].messageId; } catch (e) {
+        if (queued && clicked) this.queueClicked(threadId, item); // not saved = still waiting, and a later click goes on without it
+        else if (queued) this.messageQueues.set(threadId, [item, ...(this.messageQueues.get(threadId) || [])]);
+        next = clicked;
         this.emit("error", { threadId, error: `message not sent: ${String(e?.message || e)}` });
         return { ok: false, queueId, stopped, dispatched: false, mode, error: String(e?.message || e) };
       }
       this.emit("orchestrator", { threadId, phase: "steer_queue", queueId, stopped, mode });
-      return { ok: true, queueId, stopped, dispatched: true, mode, messageId: msg.id, ...(errors.length ? { errors } : {}) };
+      return { ok: true, queueId, stopped, dispatched: true, mode, messageId, carried, ...(errors.length ? { errors } : {}) };
     } finally {
+      if (this.queenHandover.get(threadId) === mine) this.queenHandover.delete(threadId); // only its own
       this.markBusy(threadId, -1);
+      if (next) this.drainQueue(threadId); // the old turn may have ended just now
       this.emitQueue(threadId);
     }
   }
 
   /** v1.2.15 Alt+Enter: send this message right away with Send Now semantics (idle: a normal send). */
-  async submitNow(threadId, { text, prompt = text, meta = {}, options = {} } = {}) {
+  async submitNow(threadId, { text, prompt = text, meta = {}, options = {}, at = null } = {}) {
     const thread = this.store.getThread(threadId);
     if (!thread) throw Object.assign(new Error("unknown thread"), { status: 404 });
-    if (options.draftToNotes === true || thread.pendingApproval || this.updateHold) return this.submitMessage(threadId, { text, prompt, meta, options });
+    if (options.draftToNotes === true || thread.pendingApproval || this.updateHold) return this.submitMessage(threadId, { text, prompt, meta, options, at });
     this.heldQueues.delete(threadId);
     if (!this.isThreadBusy(threadId)) {
-      const msg = this.store.addMessage(threadId, { role: "user", text, meta });
-      this.handleMessage(threadId, prompt, options).catch((e) => this.emit("error", { threadId, error: String(e?.message || e) }));
+      const { messageId } = this.dispatchItems(threadId, [this.newQueueItem({ text, prompt, meta, options, at })], { queued: false, typed: at !== null }).sent[0];
       this.emitQueue(threadId);
-      return { queued: false, now: true, messageId: msg.id, mode: "idle", stopped: 0 };
+      return { queued: false, now: true, messageId, mode: "idle", stopped: 0 };
     }
-    const item = this.newQueueItem({ text, prompt, meta, options });
+    this.refuseFullQueue(threadId); // WRK-45: even a first Alt+Enter respects the queue cap if handover times out
+    const item = this.newQueueItem({ text, prompt, meta, options, at, stopSeq: this.stopSeq(threadId) });
     const list = this.messageQueues.get(threadId) || [];
     list.unshift(item);
     this.messageQueues.set(threadId, list);
     const r = await this.sendQueuedNow(threadId, item.id, { queued: false });
-    return { queued: false, now: true, messageId: r.messageId || null, mode: r.mode, stopped: r.stopped, ...(r.ok ? {} : { error: r.error, ...(r.status ? { status: r.status } : {}) }) };
+    if (r.ok && !r.dispatched) return { queued: true, now: true, queueId: item.id, position: Math.max(1, (this.messageQueues.get(threadId) || []).indexOf(item) + 1), mode: r.mode, stopped: r.stopped, waitingOn: r.waitingOn || null };
+    return { queued: false, now: true, messageId: r.messageId || null, mode: r.mode, stopped: r.stopped, ...(r.carried ? { carried: r.carried } : {}), ...(r.ok ? {} : { error: r.error, ...(r.status ? { status: r.status } : {}) }) };
   }
 
   /**
@@ -2027,6 +2197,8 @@ export class Orchestrator {
     // Mark the turns first, then stop the runs: a turn that wakes up in between must already see that it is over.
     for (const t of turns) t.stopped = true;
     this.abortImages(threadId);
+    this.openAsks.delete(threadId);
+    for (const q of this.messageQueues.get(threadId) || []) q.heldBeforeStop = true; // WRK-45: also known after an update restart
     if (this.messageQueues.get(threadId)?.length) {
       this.heldQueues.add(threadId);
       this.protocolHeldQueues.delete(threadId);
@@ -3160,6 +3332,7 @@ export class Orchestrator {
       this.runIdOf.delete(workerId);
       this.workerActivity.delete(workerId);
       if (role === "queen" || role === "direct") this.trackQueen(threadId, workerId, false);
+      this.reviewRuns.delete(workerId);
       this.activeWorkers.delete(workerId);
       this.heavyWorkers.delete(workerId);
       if (role !== "queen")
@@ -3377,7 +3550,7 @@ export class Orchestrator {
     const runHint = { providerId: pick.providerId, runner: pick.provider?.runner || null, model: (typeof runModel === "string" && runModel) || pick.model || null, localContextLength: pick.provider?.contextLength ?? null };
     // v1.3.35: the per-CLI byte cap is a HARD cap on the final prompt (builders already fit it; this is the safety net)
     // v2.14.0 (CTX-06): only the pictures of the user's current message are free; a prompt that names more says so at its end
-    const attached = attachedPicturePaths(threadId ? this.store.getMessages?.(threadId) : [], this.store.dataDir);
+    const attached = attachedPicturePaths(threadId ? this.store.getMessages?.(threadId) : [], this.store.dataDir, { messageIds: turnPictureIds(turn) });
     let opened = null; // the pictures of a run that was ended for opening too many
     let sessionLost = false; // v1.1.1 (CTX-09): her session ended without a rotated reply, so the fresh prompt gets the recap at once
     let asked = false; // was the final run asked for a handoff note?
@@ -3397,6 +3570,7 @@ export class Orchestrator {
       pictures = createPictureCounter({ attached });
       reads = runner === "claude" ? null : createReadWatch();
       const id = `queen_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      if (opts.kind === "review") this.reviewRuns.add(id); // WRK-45: Send now never stops a review
       this.emit("orchestrator", { threadId, phase: "queen", providerId: pick.providerId, resumed: Boolean(resume), web: web === true });
       const m = modelFor(resume);
       lastRunModel = startedModel(resume);
@@ -3898,6 +4072,11 @@ export class Orchestrator {
   // ==== Waves — run a batch of bees: isolation, waiting, retries and failover ====
   async runWorkers({ threadId, items, project, manual = false, saveOverride = true, unattended = false, approved = false, rework = false, turn = null, onSettled = null, steps = null, baseRef = null, reuseWorktree = null }) {
     this.queenIdle(threadId); // v2.6.2: from here on the bees work, not the Queen
+    if (turn) { // v1.3.0 (WRK-45): and she is free for the next message
+      turn.phase = "bees";
+      turn.writes = (items || []).some((it) => it && it.readOnly !== true);
+      this.drainQueue(threadId);
+    }
     const results = [];
     const initialProtocol = this.store.getProtocol();
     const wtEnabled = this.worktreesAllowed(project);
@@ -4038,7 +4217,7 @@ export class Orchestrator {
       // manual = a shortcut the user typed just now: neither an approved plan of the Queen nor a scheduled task (unattended).
       // Freed folders count only for a Studio task, which the server keeps inside its paths; "owns" of any other bee is just the
       // Queen's label, so such a bee names no folder here ([""] is covered by no exception).
-      const gateFor = productionGateOf(this.store).admit({ projectId: project?.id || null, kind: "bee", manual: manual && !approved && !unattended, items: [item], paths: item.studio?.paths?.length ? item.studio.paths : [""], proof: item.studio?.proof ? { pillarId: item.studio.proof, reserved: true } : null, repair: item.studio?.repair || null });
+      const gateFor = productionGateOf(this.store).admit({ projectId: project?.id || null, kind: "bee", manual: manual && !approved && !unattended, items: [item], paths: item.studio?.paths?.length ? item.studio.paths : [""], proof: item.studio?.proof ? { pillarId: item.studio.proof, reserved: true } : null, repair: item.studio?.repair || null, docs: item.studio?.docs || null });
       if (!gateFor.ok) { blocked(item, workerId, gateFor.reason, false, { gateBlocked: true, gateCode: gateFor.code }); settledSignals[idx]?.resolve(results[results.length - 1] || null); return; }
       if (gateFor.mode === "read_only" && item.readOnly !== true) item = { ...item, readOnly: true };
       const heavy = isHeavyItem(item);
@@ -4083,6 +4262,8 @@ export class Orchestrator {
         }
         return out;
       };
+      /** WRK-44: finished work waits on its branch. Its folder goes when the turn is over: reviews and later bees of the same turn still read it. */
+      const parkLater = (ownerId) => { if (turn && !item.studio && project?.path) (turn.parkable ||= new Map()).set(ownerId, project.path); };
       const bail = async () => {
         await cleanupWorktree();
         release?.();
@@ -4278,7 +4459,9 @@ export class Orchestrator {
           }
           if (g?.ok !== false) {
             const mode = this.mode(threadId);
-            if (mode === "readonly" || (mode === "review" && !approved)) {
+            // HST-32: a Studio task asks again at this very moment (approved is a question there), and its no counts in every mode: files outside the departments, an outdated approval
+            const yes = typeof approved === "function" ? approved() : approved;
+            if (mode === "readonly" || ((mode === "review" || typeof approved === "function") && !yes)) {
               release();
               blocked(item, workerId, "Conversation permission changed before dispatch");
               return;
@@ -4290,6 +4473,7 @@ export class Orchestrator {
             const wtAllowed = this.worktreesAllowed(project);
             const wantsWt = writes && wtAllowed && fileChoice?.choice !== "folder" && (iso.wants(item) || Boolean(baseRef) || otherDirectWriter || singleWritableReuse);
             let wtCreateFailed = false;
+            let wtReason = null; // WRK-44: why the chosen place cannot hold a copy
             if (wantsWt) {
               if (singleWritableReuse && reuseWorktree?.path && fs.existsSync(reuseWorktree.path)) {
                 worktree = { ...reuseWorktree, reused: true, ownerId: reuseWorktree.ownerId || reuseWorktree.workerId || workerId };
@@ -4303,6 +4487,7 @@ export class Orchestrator {
                     break decide;
                   }
                   wtCreateFailed = true;
+                  if (e?.code === PLACE_CODE) wtReason = e.message;
                 }
                 if (worktree) worktree = { ...worktree, ownerId: workerId };
               }
@@ -4332,7 +4517,7 @@ export class Orchestrator {
                 }
               }
               if (isGitRepo) {
-                release(); blocked(item, workerId, "could not create isolated git worktree — blocked unsafe write to main tree"); return;
+                release(); blocked(item, workerId, `could not create isolated git worktree — blocked unsafe write to main tree${wtReason ? `. ${wtReason}` : ""}`); return;
               }
             }
             const isolationLost = this.studioIsolationLost(item, { writes, baseRef, worktree, project });
@@ -4457,6 +4642,7 @@ export class Orchestrator {
           const prevWt = worktree;
           const cl = await cleanupWorktree();
           keptAttempt = cl?.removed ? null : prevWt;
+          if (keptAttempt) parkLater(prevWt.ownerId || workerId);
           // v2.2.1 (WRK-10 / WRK-11): if the failed attempt already produced edits, preserve its worktree under its
           // existing branch and isolate the retry in a fresh branch id; if creation fails, refuse main-tree fallback.
           retryAttempt++;
@@ -4589,6 +4775,7 @@ export class Orchestrator {
           if (ds?.empty && !worktree.reused) {
             await cleanupWorktree();
           } else {
+            parkLater(wtOwnerId);
             wtMeta = { branch: worktree.branch, path: worktree.path, cwd: worktree.cwd, ownerId: wtOwnerId, reused: Boolean(worktree.reused), ...(worktree.missingFiles ? { missingFiles: worktree.missingFiles } : {}) };
           }
         }
@@ -4777,11 +4964,14 @@ export class Orchestrator {
         entry(w.threadId).bees.push({ task: w.task || "", name: w.name || "", taskType: w.taskType || "", providerId: w.providerId || "", model: w.model || "", readOnly: Boolean(w.readOnly), state: live });
       }
     }
-    for (const [tid, list] of this.messageQueues) {
+    const waiting = new Map(this.messageQueues);
+    // WRK-45: a message that Send now is just about to send is in no queue and not in the chat yet. It is next in line after the restart.
+    for (const [tid, { item }] of this.queenHandover) if (!waiting.get(tid)?.includes(item)) waiting.set(tid, [{ ...item, solo: true }, ...(waiting.get(tid) || [])]);
+    for (const [tid, list] of waiting) {
       if (!list?.length) continue;
       const e = entry(tid);
       e.held = this.heldQueues.has(tid) && !this.protocolHeldQueues.has(tid);
-      e.queued = list.map((q) => ({ text: q.text, prompt: q.prompt, meta: q.meta || {}, options: q.options || {}, ...(q.bypassHold === true ? { bypassHold: true } : {}) }));
+      e.queued = list.map((q) => ({ text: q.text, prompt: q.prompt, meta: q.meta || {}, options: q.options || {}, at: q.at, ...(q.heldBeforeStop === true ? { heldBeforeStop: true } : {}), ...(q.bypassHold === true ? { bypassHold: true } : {}), ...(q.solo === true ? { solo: true } : {}) }));
     }
     const threads = [...byThread.values()].filter((t) => t.turns.length || t.bees.length || t.queued.length)
       .map(({ turnKeys, ...t }) => t);
@@ -4820,9 +5010,10 @@ export class Orchestrator {
       if (!thread || thread.kind === "dept") continue; // v2.6.0: a department thread never starts by itself
       if (!inProcess && t.queued?.length) {
         const list = this.messageQueues.get(tid) || [];
-        for (const q of t.queued) if (list.length < MESSAGE_QUEUE_MAX) {
+        for (const q of t.queued) { // WRK-45: all of them. Each was accepted before the restart, so a full queue only refuses new ones
           const item = this.newQueueItem(q);
           if (q.bypassHold === true) item.bypassHold = true;
+          if (q.solo === true) item.solo = true;
           list.push(item);
         }
         if (list.length) this.messageQueues.set(tid, list);
@@ -4833,10 +5024,8 @@ export class Orchestrator {
       if (extraTurns.length) {
         // Each one goes in front of the one added before, but never in front of a waiting card answer (WRK-27)
         for (let i = extraTurns.length - 1; i >= 0; i--) {
-          if ((this.messageQueues.get(tid)?.length || 0) < MESSAGE_QUEUE_MAX) {
-            const xt = extraTurns[i];
-            this.queueBehindCardReplies(tid, this.newQueueItem({ text: xt.text, prompt: xt.text, meta: { updateAutoResume: true }, options: xt.options || {} }));
-          }
+          const xt = extraTurns[i];
+          this.queueBehindCardReplies(tid, this.newQueueItem({ text: xt.text, prompt: xt.text, meta: { updateAutoResume: true }, options: xt.options || {} }));
         }
       }
       const prompt = buildUpdateResumePrompt(t);
@@ -5406,12 +5595,12 @@ export class Orchestrator {
     const deliverChoiceAnswer = (replyText, meta) => {
       this.quotaPaused.delete(threadId);
       const wasBusy = this.isThreadBusy(threadId);
-      const queenActive = wasBusy && this.queenRunsOf(threadId).length > 0;
+      const queenActive = wasBusy && this.queenMidReply(threadId); // also while her turn is still being prepared (WRK-45)
       const item = this.newQueueItem({ text: replyText, prompt: replyText, meta, options: choiceOptions() });
       if (!queenActive) {
-        const msg = this.dispatchItem(threadId, item, { queued: false });
+        const { messageId } = this.dispatchItems(threadId, [item], { queued: false, announce: true }).sent[0];
         this.emitQueue(threadId);
-        return { sent: true, queued: false, messageId: msg.id, mode: wasBusy ? "bees" : "idle", stopped: 0 };
+        return { sent: true, queued: false, messageId, mode: wasBusy ? "bees" : "idle", stopped: 0 };
       }
       const position = this.queueCardReply(threadId, item);
       this.emitQueue(threadId);
@@ -5513,7 +5702,7 @@ export class Orchestrator {
   }
 
   reviewPrompt({ context, userText, results, userStopped = 0, queenStopped = 0, autoRework = false, reworkRound = 0, earlyReviewed = 0, earlyFailed = [], checkpointDiffStat = null, failurePending = null, audit = null, unmergedWorktrees = [], maxBytes = Infinity }) {
-    const parts = [context, "", "## Original request", oneLine(userText, 2000) || "(none)", ""];
+    const parts = [context, "", "## Original request", oneLine(userText, 4000) || "(none)", ""];
     const n = Math.max(1, results.length);
     const total = this.reviewTotalChars;
     // v1.2.15 / v1.3.0: the whole worker-results bundle (heading, per-bee proof lines, Task lines and digests) stays <= total
@@ -5634,12 +5823,23 @@ export class Orchestrator {
   }
 
   pause(threadId, plan) {
-    if (this.store.getThread(threadId).pendingApproval) throw new Error("Resolve the existing approval first");
+    if (this.store.getThread(threadId).pendingApproval) { // v1.3.0 (WRK-45): two turns of a chat may both end with a plan
+      this.laterPlans.set(threadId, [...(this.laterPlans.get(threadId) || []), plan]);
+      this.store.addMessage(threadId, { role: "system", text: "Another plan already waits for your approval. This new one has not started; its card follows when you have decided on the first." });
+      this.emit("orchestrator", { threadId, phase: "done" });
+      return { ok: true, dispatched: 0, reason: "plan_waiting" };
+    }
     const pendingApproval = { ...plan, id: randomUUID(), createdAt: Date.now() };
     this.store.updateThread(threadId, { pendingApproval });
     this.emit("approval", { threadId, pendingApproval });
     this.emit("orchestrator", { threadId, phase: "done" });
     return { ok: true, dispatched: 0, pendingApproval };
+  }
+  /** The next plan that waited behind the one that was just decided. */
+  showLaterPlan(threadId) {
+    const [next, ...rest] = this.laterPlans.get(threadId) || [];
+    if (rest.length) this.laterPlans.set(threadId, rest); else this.laterPlans.delete(threadId);
+    if (next) this.pause(threadId, next);
   }
 
   async decide(threadId, decision, id) {
@@ -5656,9 +5856,11 @@ export class Orchestrator {
   }
 
   /** v1.2.15: a running turn of a thread ({ stopped } is set by the chat-box Stop). */
-  beginTurn(threadId, { text = null, options = null } = {}) {
+  beginTurn(threadId, { text = null, options = null, own = {} } = {}) {
     // v2.1.4: text / options let an update restart resume this exact turn
-    const turn = { id: randomUUID().slice(0, 8), threadId, stopped: false, startedAt: Date.now(), text, options, planRunAt: this.store.planRunForThread?.(threadId)?.startedAt ?? null };
+    // v1.3.0 (WRK-45): phase = prep | queen | bees | review; own = what dispatchItems() knows about its messages
+    const turn = { id: randomUUID().slice(0, 8), threadId, stopped: false, startedAt: Date.now(), text, options, planRunAt: this.store.planRunForThread?.(threadId)?.startedAt ?? null, phase: "prep", seq: this.stopSeq(threadId), messageIds: own.messageIds || [], replyIds: [], asks: own.asks || [], rolling: own.rolling || null, carried: own.carried || null, parallel: own.parallel === true };
+    turn.over = new Promise((r) => { turn.end = r; });
     const set = this.turns.get(threadId) || new Set();
     set.add(turn);
     this.turns.set(threadId, set);
@@ -5666,10 +5868,16 @@ export class Orchestrator {
   }
 
   endTurn(turn) {
+    if (turn?.superseded) { try { this.noteInterrupted(turn); } catch { /* the chat is gone */ } }
+    turn?.end?.();
     const set = this.turns.get(turn?.threadId);
     if (!set) return;
     set.delete(turn);
     if (!set.size) this.turns.delete(turn.threadId);
+    for (const [ownerId, dir] of turn.parkable || []) {
+      const p = Promise.resolve(this.worktrees?.park?.(dir, ownerId)).catch(() => {}).finally(() => this.parking.delete(p)); // one that must stay is listed in Settings › Storage
+      this.parking.add(p);
+    }
   }
 
   async decideTurn(threadId, decision, id, turn = null) {
@@ -5682,20 +5890,25 @@ export class Orchestrator {
     if (decision === "approve" && STOPPED_PROTOCOLS.includes(this.store.getProtocol()))
       this.chatProtocolSwitch(threadId, { chatStartIntent: { protocol: null, phrase: "plan approved" } }, { note: "because you approved the plan" });
     if (decision === "approve" && this.store.getProtocol() === "end_now") throw new Error("Dispatch is disabled");
+    const planProject = this.projectFor(thread);
+    const stale = decision === "approve" && plan.studio ? this.studio?.planProblem?.(planProject, threadId, plan.studio) : null;
+    if (stale) return this.askStudioAnew(threadId, planProject, plan, stale);
     this.store.updateThread(threadId, { pendingApproval: null });
     this.store.addMessage(threadId, { role: "system", text: decision === "approve" ? "Plan approved." : "Plan rejected." });
+    this.showLaterPlan(threadId);
     if (decision === "reject") return { ok: true, dispatched: 0, rejected: true };
-    const project = this.projectFor(thread);
+    const project = planProject;
     // HST-16: a job may have become ready since the card was made; a refused plan writes nothing, planned.md included
     const hold = plan.manual ? null : this.studio?.plainPlanHold?.(project, plan.items);
     if (hold) {
       this.sayPlainHold(threadId, hold);
       return { ok: true, dispatched: 0, reason: "studio" };
     }
+    if (plan.studio?.again) return this.goOnStudio(threadId, plan.studio);
     if (!plan.studio) this.applyOps(project, plan.plannedOps, threadId);
     else {
       this.applyStudioOps(threadId, project, plan.plannedOps, plan.studio.entries);
-      const r = this.startStudioJob(threadId, project, plan.studio);
+      const r = this.startStudioJob(threadId, project, plan.studio); // with the approval the card was made for: start() compares it once more
       if (r.ok) this.grantOnly(threadId, plan); // a job that did not start may still be asked for again
       return r;
     }
@@ -6017,9 +6230,13 @@ export class Orchestrator {
     if (this.updateHold || result?.held === "update" || result?.reason === "update_pending")
       return { action: "held", gate: "update" };
     // v1.1.10: a turn from before this Start says nothing about it. Its late stop or error must not hold or end the newer run.
-    const older = turn?.planRunAt !== undefined && turn.planRunAt !== run.startedAt;
-    if (!older && (turn?.stopped || result?.stopped || PLAN_RUN_STOP_REASONS.has(result?.reason)))
+    // v1.3.0 (WRK-45): nor does a message the user sent while the bees of the run were working.
+    const older = turn?.parallel === true || (turn?.planRunAt !== undefined && turn.planRunAt !== run.startedAt);
+    if (!older && (turn?.stopped || result?.stopped || PLAN_RUN_STOP_REASONS.has(result?.reason))) {
+      for (const t of this.turns.get(threadId) || []) t.planHeld = true; // a side chat that ends after it does not start the next wave either
       return { action: "held", gate: "stopped" };
+    }
+    if (turn?.planHeld) return { action: "held", gate: "stopped" };
     // v2.6.0: planned.md is only ticked when the user accepts the job, so an open job must not look like "no progress"
     if (this.studio?.holdFor?.(run.projectId)) {
       if (run.status !== "waiting" || run.reason !== STUDIO_HOLD_REASON)
@@ -6085,7 +6302,7 @@ export class Orchestrator {
   }
 
   // ==== Message turns — from the user's text to a plan, a direct answer or a batch ====
-  async handleMessage(threadId, text, options = {}) {
+  async handleMessage(threadId, text, options = {}, own = {}) {
     if (options.draftToNotes === true) return this.handleMessageTurn(threadId, text, options);
     // v2.1.4 pause-for-update: a turn started meanwhile (scheduler, timers) waits and runs after the restart
     if (this.updateHold) {
@@ -6094,7 +6311,7 @@ export class Orchestrator {
       return { ok: false, held: "update", dispatched: 0 };
     }
     if (options.scheduled !== true && options.autonomous !== true && options.planRun !== true) this.retryKeyLogins(); // v1.1.4 (HST-25)
-    const turn = this.beginTurn(threadId, { text, options });
+    const turn = this.beginTurn(threadId, { text, options, own });
     this.markBusy(threadId, 1);
     const exit = { turn, result: null, error: null };
     try {
@@ -6148,8 +6365,14 @@ export class Orchestrator {
   stoppedQueen(threadId, q, turn) {
     const parsed = parseQueenOutput(q.text || "");
     const partial = String(parsed.reply || "").trim();
+    if (partial && turn?.superseded && q.ok && !q.stopped && !ACTION_KEYS.some((k) => parsed[k]?.length) && !parsed.plannedOps?.ops?.length && !parseQueenDispatch(q.text).entries) { // WRK-45: it was finished before the stop reached it
+      this.noteReply(turn, this.store.addMessage(threadId, { role: "queen", text: shownReply(parsed, q.text), meta: { providerId: q.providerId, dispatch: [], ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage }));
+      this.emit("orchestrator", { threadId, phase: "done", ok: true });
+      return { ok: true, dispatched: 0 };
+    }
+    this.noteReply(turn, null, { outcome: partial ? "partial" : "empty", partial });
     if (partial) this.store.addMessage(threadId, { role: "queen", text: `${partial}\n\n_(stopped)_`, meta: { providerId: q.providerId, dispatch: [], stopped: true, ignoredDispatch: parsed.dispatch.length, ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
-    else if (!turn?.stopped) this.store.addMessage(threadId, { role: "system", text: "Queen Bee stopped." });
+    else if (!turn?.stopped || turn?.superseded) this.store.addMessage(threadId, { role: "system", text: "Queen Bee stopped." });
     this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "stopped" });
     return { ok: false, stopped: true, dispatched: 0, ignoredDispatch: parsed.dispatch.length };
   }
@@ -6183,6 +6406,7 @@ export class Orchestrator {
     if (turn && userTurn(options) && project?.id && this.store.projectMemory && this.mode(threadId) !== "readonly") turn.memoryFrom = true; // v1.2.0 (CTX-13)
     const originalText = text;
     const slash = parseSlash(text);
+    const typedLength = slash.text.length;
     // v2.0.0 Int 5A: a valid `/batch <template> :: a, b` in a Turbo chat fans out straight through planWave (no Queen plan)
     // v2.4 Wave C1: or in any writable chat once the user clicked Run Batch on the inline Batch Preview card (batchApproved)
     const batchPlan = (!slash.provider && options.deepResearch !== true && (this.mode(threadId) === "turbo" || (options.batchApproved === true && this.mode(threadId) !== "readonly"))) ? planBatchFromMessage(originalText) : null;
@@ -6219,6 +6443,11 @@ export class Orchestrator {
     if (rules && !String(rules.text || "").trim()) rules = null;
     const rulesBlock = rules ? `## User rules (follow them - writing style, honesty, safety)\n${workerRulesText(rules, WORKER_RULES_CHARS)}` : "";
     const correctionMode = isCorrectionTurn(slash.text);
+    // v1.3.0 (WRK-45): only the prompt shows when the messages were sent. slash.text stays plain for every check, retry and review.
+    const rolling = turn?.rolling || null;
+    const rollingNote = rolling ? `${rolling.note}\n\n` : "";
+    const askedText = rolling?.body ? `${rolling.body}${slash.text.slice(typedLength)}` : slash.text;
+    const ownRows = rolling ? new Set([...turn.messageIds, ...(turn.carried?.asks || []).filter((a) => !a.clipped).map((a) => a.id)]) : null;
     const briefWith = (summary) => [
       options.deepResearch === true ? "Research only. Compare multiple angles and synthesize findings without editing files." : "",
       options.webSearch === true ? "Use web search where available. Cite the sources you verify." : "",
@@ -6249,13 +6478,13 @@ export class Orchestrator {
     // routed it to - the same Direct execution path as a pinned model, for this turn only (thread.directModel untouched).
     const routed = options.capabilityRoute;
     if (routed && !slash.provider && !batchOk && options.planRun !== true && options.scheduled !== true && options.forceQueen !== true && options.draftToNotes !== true) {
-      if (routed.kind === "api" || routed.kind === "local_image") return this.withAskQueen(threadId, options, this.runImageApi(threadId, { route: routed, text: slash.text, turn }));
-      const body = routed.promptPrefix ? `${routed.promptPrefix}\n\n## The user's message\n${slash.text}` : slash.text;
-      return this.withAskQueen(threadId, options, this.runDirect(threadId, { project, text: body, effort: slash.effort, brief: workerBrief.replace(rulesBlock, "").trim(), rules: rulesBlock, readOnly: options.deepResearch === true, web: web || routed.web === true, turn, route: routed }));
+      if (routed.kind === "api" || routed.kind === "local_image") { if (turn) turn.background = true; return this.withAskQueen(threadId, options, this.runImageApi(threadId, { route: routed, text: slash.text, turn })); }
+      const body = routed.promptPrefix ? `${routed.promptPrefix}\n\n## The user's message\n${askedText}` : askedText;
+      return this.withAskQueen(threadId, options, this.runDirect(threadId, { project, text: body, effort: slash.effort, brief: workerBrief.replace(rulesBlock, "").trim(), rules: rulesBlock, readOnly: options.deepResearch === true, web: web || routed.web === true, turn, route: routed, rollingNote, ownRows }));
     }
     const pinned = this.store.getThread(threadId)?.directModel;
     if (pinned?.providerId && !slash.provider && !batchOk && options.planRun !== true && options.scheduled !== true && options.forceQueen !== true) {
-      return this.withAskQueen(threadId, options, this.runDirect(threadId, { project, text: slash.text, effort: slash.effort, brief: workerBrief.replace(rulesBlock, "").trim(), rules: rulesBlock, readOnly: options.deepResearch === true, web, turn }));
+      return this.withAskQueen(threadId, options, this.runDirect(threadId, { project, text: askedText, effort: slash.effort, brief: workerBrief.replace(rulesBlock, "").trim(), rules: rulesBlock, readOnly: options.deepResearch === true, web, turn, rollingNote, ownRows }));
     }
     if (turn?.stopped) return this.stoppedTurn(threadId);
     const telemetry = await this.getTelemetry();
@@ -6320,7 +6549,8 @@ export class Orchestrator {
     // v1.2.5: the prompt is built per attempt: a resumed CLI session gets no pasted history, a fresh one the handoff.
     let lastContext = null;
     const queenPrompt = (tail) => async ({ resuming, runHint = null, sessionLost = false }) => {
-      lastContext = await ctxFor({ resuming, runHint, sessionLost, tailTokens: estimateTokens(tail), tailBytes: Buffer.byteLength(String(tail || ""), "utf8") });
+      if (turn) turn.phase = "queen";
+      lastContext = await ctxFor({ resuming, runHint, sessionLost, excludeIds: ownRows, tailTokens: estimateTokens(tail), tailBytes: Buffer.byteLength(String(tail || ""), "utf8") });
       return fitPromptBytes(lastContext, tail, this.queenPromptBytes(runHint));
     };
     const unavailable = (q) => (q.stopped ? "Queen Bee stopped — switching to your next message." : `Queen Bee unavailable: ${q.error || "run failed"}`);
@@ -6332,7 +6562,7 @@ export class Orchestrator {
     const correctionTail = correctionMode ? `\n\n${PROPER_FIX_GUARD_RULES}` : "";
     if (this.mode(threadId) === "readonly" || (this.store.getProtocol() === "end_now" && !(slash.provider && !slash.queen))) {
       // END NOW: the Queen may still answer read-only questions, but nothing is dispatched and planned.md is untouched.
-      const q = await this.runQueenWithLookup(app, threadId, ctxFor.commit, (appTail) => this.runQueen({ threadId, turn, project, web, effort: slash.effort || undefined, tier: turnTier, buildPrompt: queenPrompt(`${appTail}## ${this.store.getProtocol() === "end_now" ? "END NOW is active" : "Read-only analysis"}\nAll workers are stopped. Answer the user read-only. Do not plan or dispatch any work (any DISPATCH_PLAN is ignored). If they want work run, tell them they can just say so in chat (e.g. \"start working\" or \"go full tilt\") and Royal-Swarm will switch the protocol for them.${correctionTail}\n\n## New message from the user\n${slash.text}\n\n${QUEEN_FORMAT}`) }));
+      const q = await this.runQueenWithLookup(app, threadId, ctxFor.commit, (appTail) => this.runQueen({ threadId, turn, project, web, effort: slash.effort || undefined, tier: turnTier, buildPrompt: queenPrompt(`${appTail}## ${this.store.getProtocol() === "end_now" ? "END NOW is active" : "Read-only analysis"}\nAll workers are stopped. Answer the user read-only. Do not plan or dispatch any work (any DISPATCH_PLAN is ignored). If they want work run, tell them they can just say so in chat (e.g. \"start working\" or \"go full tilt\") and Royal-Swarm will switch the protocol for them.${correctionTail}\n\n${rollingNote}## New message from the user\n${askedText}\n\n${QUEEN_FORMAT}`) }));
       if (q.stopped || turn?.stopped) return this.stoppedQueen(threadId, q, turn);
       ctxFor.commit(q);
       if (!q.ok && !q.text) {
@@ -6343,7 +6573,7 @@ export class Orchestrator {
       const parsed = parseQueenOutput(q.text);
       await this.runQueenActions(threadId, parsed, { turn, readOnly: options.deepResearch === true, fromUser: userTurn(options) });
       this.saveMemory(threadId, parsed, { project, turn, asked: q.memoryAsked });
-      this.store.addMessage(threadId, { role: "queen", text: shownReply(parsed, q.text) + (this.mode(threadId) === "readonly" ? "\n\nRead-Only mode active — no edits or workers dispatched." : ""), meta: { providerId: q.providerId, dispatch: [], readOnly: true, ...stepsMeta(parsed), ignoredDispatch: parsed.dispatch.length, ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage });
+      this.noteReply(turn, this.store.addMessage(threadId, { role: "queen", text: shownReply(parsed, q.text) + (this.mode(threadId) === "readonly" ? "\n\nRead-Only mode active — no edits or workers dispatched." : ""), meta: { providerId: q.providerId, dispatch: [], readOnly: true, ...stepsMeta(parsed), ignoredDispatch: parsed.dispatch.length, ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q) }, usage: q.usage }));
       // v1.2.15: a plan that END NOW / Read-Only blocked becomes a one-click approval card (never a silent no-op)
       const blockedBy = [];
       if (parsed.dispatch.length && this.store.getProtocol() === "end_now")
@@ -6368,7 +6598,7 @@ export class Orchestrator {
       this.store.addMessage(threadId, { role: "system", text: `Batch ${batchOk.batch.batchId}: ${batchOk.total} target(s) -> ${batchOk.integrationBranch}, then combined verification.`, meta: { batch: { batchId: batchOk.batch.batchId, total: batchOk.total, integrationBranch: batchOk.integrationBranch } } });
       results = await this.runWorkers({ threadId, items: withBrief(batchOk.items), project, turn });
     } else {
-      const userTail = `## New message from the user\n${slash.text}${correctionTail}\n\n${QUEEN_FORMAT}`;
+      const userTail = `${rollingNote}## New message from the user\n${askedText}${correctionTail}\n\n${QUEEN_FORMAT}`;
       // v2.6.0: with Hive Studio on, the departments go in front of the message (a warm session that already has them
       // gets one line). Off: exactly the prompt above.
       const studioTurn = studioOn(project) && this.studio && this.mode(threadId) !== "readonly" ? this.studioTurn(threadId, project) : null;
@@ -6416,6 +6646,7 @@ export class Orchestrator {
       const refused = plainHold(parsed.dispatch); // from here on this is a turn that starts nothing
       if (refused) { parsed.dispatch = []; parsed.steps = []; parsed.plannedOps = null; }
       const queenMsg = this.store.addMessage(threadId, { role: "queen", text: shownReply(parsed, q.text), meta: { providerId: q.providerId, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(q.session ? { cliSession: q.session } : {}), ...queenActivityMeta(q, dispatchActivitySteps(parsed.dispatch)) }, usage: q.usage });
+      this.noteReply(turn, queenMsg);
       if (refused) this.sayPlainHold(threadId, refused);
       await this.runQueenActions(threadId, parsed, { turn, readOnly: options.deepResearch === true, fromUser: userTurn(options) }); // before any new bee: "swap" = stop + dispatch
       this.saveMemory(threadId, parsed, { project, turn, asked: q.memoryAsked });
@@ -6429,7 +6660,10 @@ export class Orchestrator {
       // v1.2.24: never bury a question card above dispatched workers — only show it right away when no workers are
       // starting; if Queen emitted both workers and questions, defer the card until after finish() so it lands at the
       // bottom of the chat and pauses any queued follow-ups there.
-      if (willDispatch && parsed.userQuestions.length) deferredQuestions = parsed.userQuestions;
+      if (willDispatch && parsed.userQuestions.length) {
+        deferredQuestions = parsed.userQuestions;
+        if (turn) turn.deferredCard = true; // WRK-45: messages wait behind that card, as they did before
+      }
       else this.offerQuestions(threadId, parsed.userQuestions, options);
       if (this.mode(threadId) === "readonly") {
         this.store.addMessage(threadId, { role: "system", text: "Read-Only mode active — no edits or workers dispatched." });
@@ -6550,14 +6784,73 @@ export class Orchestrator {
     const resend = { text: directiveText, options: {} };
     const ops = parsed.plannedOps?.ops?.length ? { ...parsed.plannedOps, ops: parsed.plannedOps.ops.filter((o) => !["tick", "untick"].includes(o?.op)) } : null; // nothing is finished yet
     const studio = { entries, directiveText, messageId: msg?.id || null, planRun };
-    if (this.mode(threadId) === "review") {
+    // v1.3.0 (HST-32): files outside every department need the user's own click, in every mode. What cannot be approved is said at once
+    const shared = this.studio?.checkShared?.(project, entries) || { ok: true, files: [] };
+    if (!shared.ok) {
+      this.store.addMessage(threadId, { role: "system", text: `No Studio job was started. ${shared.message}`, meta: { studio: true } });
+      this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "studio" });
       ask(resend);
-      return this.pause(threadId, { items: [], plannedOps: ops, studio, userText: directiveText, ...(workflowRun ? { workflowRun } : {}), summary: `Start a Studio job with ${entries.length} department(s)?\n${entries.map((e) => `- ${e.dept}: ${oneLine(e.brief, 200)}`).join("\n")}` });
+      return { ok: false, dispatched: 0, error: shared.message };
+    }
+    if (this.mode(threadId) === "review" || shared.files.length) {
+      ask(resend);
+      return this.askStudio(threadId, { studio: { ...studio, approval: this.studio?.approvalScope?.(project, threadId, entries) || null }, ops, workflowRun });
     }
     this.applyStudioOps(threadId, project, ops, entries);
     const r = this.startStudioJob(threadId, project, studio);
     ask(r.ok ? noResend() : resend); // v2.6.2 (WRK-21): a job that runs is never asked for again; one that did not start may be
     return r;
+  }
+
+  /** The plan card of a Studio job. studio.approval is what a click on it counts for, and the files on the card are read from it, so both are always the same (HST-32). */
+  askStudio(threadId, { studio, ops = null, workflowRun = null, extra = "" }) {
+    const { entries, approval, again, directiveText } = studio;
+    const files = approval?.files || [];
+    return this.pause(threadId, {
+      items: [], plannedOps: ops, studio: { ...studio, ...(extra ? { extra } : {}) }, userText: directiveText, ...(workflowRun ? { workflowRun } : {}),
+      summary: [
+        again ? "Go on with this Studio job?" : `Start a Studio job with ${entries.length} department(s)?`, ...entries.map((e) => `- ${e.dept}: ${oneLine(e.brief, 200)}`), ...(extra ? [extra] : []),
+        ...(files.length ? ["These files outside the departments may be changed, and no others:", ...files.map((f) => `- ${f} (${approval.depts.filter((d) => d.files?.includes(f)).map((d) => d.name).join(", ")})`)] : []),
+      ].join("\n"),
+    });
+  }
+  /** What the card showed is not what would start now: nothing starts, and a card with what is true now takes its place. */
+  askStudioAnew(threadId, project, plan, why) {
+    const { studio, plannedOps, workflowRun } = plan;
+    this.store.updateThread(threadId, { pendingApproval: null });
+    const shared = studio.again ? { ok: true } : this.studio.checkShared(project, studio.entries); // work that goes on is looked at when it does
+    this.store.addMessage(threadId, { role: "system", text: `The plan was not started. ${why} ${shared.ok ? "Look at the new card and approve it again." : shared.message}`, meta: { studio: true } });
+    if (shared.ok) this.askStudio(threadId, { studio: { ...studio, approval: this.studio.approvalScope(project, threadId, studio.entries, studio.again) }, ops: plannedOps, workflowRun, extra: studio.extra || "" });
+    else {
+      this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "studio" });
+      this.showLaterPlan(threadId);
+    }
+    return { ok: true, dispatched: 0, reason: "approval_stale" };
+  }
+  /** The user approved work of an earlier job anew: the same button as before does the rest, now with the approval. */
+  async goOnStudio(threadId, { again, approval }) {
+    const { jobId, stuckId, action } = again;
+    try {
+      let id = jobId;
+      if (stuckId) id = (await this.studio.stuckAction(jobId, stuckId, action, { userInitiated: true, threadId, approval })).jobId || jobId;
+      else {
+        await this.studio.wake(jobId);
+        this.studio.resumeJob(jobId, { userInitiated: true, approval });
+      }
+      const card = stuckId && (this.store.getMessages(threadId) || []).find((m) => m?.meta?.questions?.status === "pending" && m.meta.questions.action?.stuckId === stuckId);
+      if (card) {
+        const q = card.meta.questions; const label = stuckLabel(action);
+        this.store.updateMessageMeta(threadId, card.id, { questions: { ...q, status: "answered", answers: [{ question: q.items[0]?.question, selected: [label] }], summary: label, resolvedAt: Date.now() } });
+        this.emitQueue(threadId);
+      }
+      this.emit("orchestrator", { threadId, phase: "done", ok: true, studioJobId: id });
+      return { ok: true, dispatched: 1, studioJobId: id };
+    } catch (e) {
+      await e?.pending;
+      this.store.addMessage(threadId, { role: "system", text: `The Studio work was not started. ${String(e?.message || e)}`, meta: { studio: true, studioJobId: jobId } });
+      this.emit("orchestrator", { threadId, phase: "done", ok: false, reason: "studio" });
+      return { ok: false, dispatched: 0, error: String(e?.message || e) };
+    }
   }
 
   /** The planned.md edits that come with a DEPT_DISPATCH. v1.1.4 (HST-28): a job that only reads leaves planned.md alone, too. */
@@ -6567,8 +6860,8 @@ export class Orchestrator {
     this.store.addMessage(threadId, { role: "system", text: "The edits Queen Bee wanted to make in planned.md were skipped, because this job only reads.", meta: { studio: true, planSkipped: true } });
   }
 
-  startStudioJob(threadId, project, { entries, directiveText, messageId = null }) {
-    const r = this.studio?.start ? this.studio.start({ threadId, project, entries, directiveText, messageId, planRunId: this.store.planRunForThread?.(threadId)?.active ? threadId : null }) : { ok: false, message: "Hive Studio is not available." };
+  startStudioJob(threadId, project, { entries, directiveText, messageId = null, approval = null }) {
+    const r = this.studio?.start ? this.studio.start({ threadId, project, entries, directiveText, messageId, approval, planRunId: this.store.planRunForThread?.(threadId)?.active ? threadId : null }) : { ok: false, message: "Hive Studio is not available." };
     this.store.addMessage(threadId, { role: "system", text: r.ok ? `Studio job started: ${r.departments.join(", ")}.` : `No Studio job was started. ${r.message}`, meta: { studio: true, ...(r.jobId ? { studioJobId: r.jobId } : {}) } });
     this.emit("orchestrator", { threadId, phase: "done", ok: r.ok, ...(r.ok ? { studioJobId: r.jobId } : { reason: "studio" }) });
     return { ok: r.ok, dispatched: r.ok ? r.departments.length : 0, ...(r.ok ? { studioJobId: r.jobId } : { error: r.message }) };
@@ -6598,7 +6891,7 @@ export class Orchestrator {
     let pad = { text: "", hash: "" };
     // v2.6.2: a Studio job reviews outside a chat turn, so no "done" follows her run
     return this.runQueen({
-      threadId, turn, project, onHandle,
+      threadId, turn, project, onHandle, kind: "review",
       buildPrompt: async ({ resuming, runHint, sessionLost }) => {
         const tail = typeof tailOf === "function" ? tailOf({ runHint, maxBytes: this.queenPromptBytes(runHint) }) : tailOf; // once per prompt, before it is measured
         let telemetry = null;
@@ -6849,7 +7142,7 @@ export class Orchestrator {
   }
 
   /** Prompt for a Direct model turn (a resumed native session gets only the new message, a fresh one the handoff). */
-  directPrompt(threadId, { resuming = false, project = null, readOnly = false, text = "", brief = "", label = "", rules = "", runHint = null, memoryText = "" } = {}) {
+  directPrompt(threadId, { resuming = false, project = null, readOnly = false, text = "", brief = "", label = "", rules = "", runHint = null, memoryText = "", rollingNote = "", ownRows = null } = {}) {
     const lines = [];
     if (resuming && memoryText) lines.push(memoryText, ""); // v1.2.0 (CTX-13): it changed since this session saw it
     if (!resuming) {
@@ -6872,13 +7165,13 @@ export class Orchestrator {
     if (!resuming && this.suggestionsOn()) lines.push("", SUGGEST_PROMPT_HINT);
     if (!resuming) {
       const all = this.store.getMessages(threadId) || [];
-      const prior = all.length && all[all.length - 1]?.role === "user" ? all.slice(0, -1) : all;
+      const prior = ownRows ? all.filter((m) => !ownRows.has(m?.id)) : all.length && all[all.length - 1]?.role === "user" ? all.slice(0, -1) : all;
       // v1.3.31: no 20-message / 4000-char caps - the whole thread since the last compaction goes out when it fits the
       // Context budget (newest first, oldest trimmed; only a single huge paste is middle-clipped), like the meter shows
-      const tail = `## New message from the user\n${text}`;
+      const tail = `${rollingNote}## New message from the user\n${text}`;
       const frame = SYSTEM_TOOLS_TOKENS + estimateTokens(lines.join("\n")) + estimateTokens(tail);
       const dMaxBytes = this.promptCap(runHint);
-      const dFrameBytes = Buffer.byteLength(lines.join("\n"), "utf8") + Buffer.byteLength(String(text || ""), "utf8") + 2048;
+      const dFrameBytes = Buffer.byteLength(lines.join("\n"), "utf8") + Buffer.byteLength(String(text || ""), "utf8") + Buffer.byteLength(rollingNote, "utf8") + 2048;
       const packed = packHistory(prior, { budgetTokens: historyBudgetTokens(this.historyLimit(threadId, runHint), frame), maxBytes: Number.isFinite(dMaxBytes) ? Math.max(0, dMaxBytes - dFrameBytes) : Infinity, render: directHistoryLine });
       if (packed.lines.length) {
         lines.push("", "## Recent thread history (handoff)");
@@ -6886,8 +7179,8 @@ export class Orchestrator {
           lines.push(`(${packed.trimmed} older message${packed.trimmed === 1 ? "" : "s"} left out to fit the Context budget.)`);
         lines.push(...packed.lines);
       }
-      lines.push("", "## New message from the user");
-    } else if (memoryText) lines.push("", "## New message from the user");
+      lines.push("", `${rollingNote}## New message from the user`);
+    } else if (memoryText || rollingNote) lines.push("", `${rollingNote}## New message from the user`);
     // v1.3.35: hard per-CLI byte cap - the frame / history is clipped in the middle first, the user's message stays last
     if (!lines.length) return String(text ?? "");
     return fitPromptBytes(lines.join("\n"), String(text ?? ""), this.promptCap(runHint), "\n");
@@ -6943,7 +7236,7 @@ export class Orchestrator {
    * runs get the strict empty MCP config), per-turn checkpoints, real usage + duration and native --resume continuity.
    * The run is a visible `role: "direct"` bee (Bees panel: Buzzing Now, Stop ■).
    */
-  async runDirect(threadId, { project = null, text = "", effort = null, brief = "", rules = "", readOnly: forceReadOnly = false, web = false, turn = null, route = null } = {}) {
+  async runDirect(threadId, { project = null, text = "", effort = null, brief = "", rules = "", readOnly: forceReadOnly = false, web = false, turn = null, route = null, rollingNote = "", ownRows = null } = {}) {
     // v1.2.18 Wave 4: `route` = a Smart Capability Routing turn ({ providerId, providerLabel, capability, saveOverride })
     // on that seat's default model; it never resumes or saves a native session (the next turn is the thread's own).
     const dm = route ? { providerId: route.providerId, model: "", label: route.providerLabel || route.providerId, effort: null } : (this.store.getThread(threadId)?.directModel || null);
@@ -6987,10 +7280,11 @@ export class Orchestrator {
       this.trackQueen(threadId, workerId, false);
       const byUser = reason === "cancelled by user";
       this.safeUpsertWorker({ id: workerId, status: "blocked", error: reason, endedAt: Date.now(), ...(byUser ? { stoppedByUser: true } : {}) });
-      if (byUser && turn?.stopped) {
+      if (byUser && turn?.stopped && !turn.superseded) {
         this.emit("orchestrator", { threadId, phase: "done", ok: false, direct: true, reason: "stopped" });
         return { ok: false, direct: true, stopped: true, reason: "stopped" };
       }
+      if (turn?.superseded) this.noteReply(turn, null, { outcome: "empty" });
       return stop(`${label} not started: ${reason}`, "blocked");
     };
     // Worker slot pool + hardware anti-lockup guards (same rules as Hive bees; no launch stagger for a live chat).
@@ -7087,7 +7381,7 @@ export class Orchestrator {
         const saw = this.store.getThread(threadId)?.directMemory;
         pad = this.notepad(project, { providerId: provider.id, runner: provider.runner, model: dm.model || null }, resume && saw?.session === resume ? saw.hash : null);
         this.emit("orchestrator", { threadId, phase: "direct", workerId, providerId: provider.id, model, resumed: Boolean(resume) });
-        const prompt = this.directPrompt(threadId, { resuming: Boolean(resume), project, readOnly, text, brief, label, rules, memoryText: pad.text, runHint: { providerId: provider.id, runner: provider.runner, model: dm.model || null, localContextLength: provider.contextLength ?? null } });
+        const prompt = this.directPrompt(threadId, { resuming: Boolean(resume), project, readOnly, text, brief, label, rules, memoryText: pad.text, rollingNote, ownRows, runHint: { providerId: provider.id, runner: provider.runner, model: dm.model || null, localContextLength: provider.contextLength ?? null } });
         // v1.2.26 audit: Direct mode gets the same folder grants as Queen Bee (read-only) / writable bees (project extra folders)
         return this.runProvider({ provider, model: dm.model || "", explicitModel: Boolean(dm.model), prompt, cwd: project?.path || this.standaloneCwd(threadId), effort: runEffort, readOnly, role: "direct", workerId, threadId, task, resume, record, web, imageRun: route?.capability === "image_gen", addDirs: readOnly ? this.grantedFolders(threadId) : this.projectExtraFolders(project) });
       };
@@ -7123,6 +7417,10 @@ export class Orchestrator {
       if (!ran) {
         this.safeUpsertWorker({ id: workerId, status: "stopped", stoppedByUser: true, endedAt: Date.now() });
         if (turn?.stopped) {
+          if (turn.superseded) {
+            this.noteReply(turn, null, { outcome: "empty" });
+            this.store.addMessage(threadId, { role: "system", text: `${label} stopped.` });
+          }
           this.emit("orchestrator", { threadId, phase: "done", ok: false, direct: true, reason: "stopped" });
           return { ok: false, direct: true, stopped: true, workerId };
         }
@@ -7155,6 +7453,8 @@ export class Orchestrator {
         ...(cp ? { checkpoint: { id: cp.checkpointId, filesChanged: cp.filesChanged } } : {}),
       };
       const msg = this.store.addMessage(threadId, { role: "worker", text: answer + note, meta, usage: res.usage });
+      const partial = res.stopped ? String(res.text || "").trim() : "";
+      this.noteReply(turn, msg, { outcome: res.stopped ? (partial ? "partial" : "empty") : res.ok ? "complete" : "failed", partial });
       this.linkCheckpoint(threadId, cp, msg);
       this.emit("orchestrator", { threadId, phase: "done", ok: Boolean(res.ok), direct: true });
       return { ok: Boolean(res.ok), direct: true, providerId: provider.id, model, effort: eff, workerId, messageId: msg.id, stopped: Boolean(res.stopped), usage: res.usage || null, durationMs, ...(session ? { session } : {}), ...(cp ? { checkpoint: cp } : {}) };
@@ -7225,7 +7525,7 @@ export class Orchestrator {
       r.earlyReviewed = true;
       reviews.push(this.failureReview({ threadId, project, result: r, userText, context, turn, pending }).catch((e) => {
         this.emit("error", { threadId, error: `failure review: ${String(e?.message || e)}` });
-      }).finally(() => this.queenIdle(threadId))); // v2.6.2: the siblings still run
+      }).finally(() => this.queenIdle(threadId)).finally(() => this.drainQueue(threadId))); // v2.6.2: the siblings still run
     };
     return { onSettled, reviews };
   }
@@ -7262,14 +7562,24 @@ export class Orchestrator {
     };
   }
 
+  /** Ids of what the user wrote while this turn's batch ran, and of the replies to it. They have their own turn (WRK-45). */
+  newerRows(threadId, turn) {
+    const own = Array.isArray(turn?.replyIds) ? new Set([...(turn.messageIds || []), ...turn.replyIds]) : null;
+    return threadId && typeof this.store.getMessages === "function" ? newerConversation(this.store.getMessages(threadId), { startedAt: turn?.startedAt, own }) : new Set();
+  }
+
   async failureReview({ threadId, project, result, userText, context, turn, pending }) {
     const msgId = this.postWorkerResult(threadId, result);
     this.emit("orchestrator", { threadId, phase: "review", failureReview: true, workerId: result.workerId });
-    const excludeIds = new Set(msgId ? [msgId] : []);
+    const excludeIds = this.newerRows(threadId, turn);
+    if (msgId) excludeIds.add(msgId);
     const ctxBuild = this.reviewContextBuilder(threadId, project, context, excludeIds);
     const tier = chooseQueenTier({ kind: "failure_review", text: userText, enabled: this.fastCoordinatorOn() });
-    const rv = await this.runQueen({ threadId, turn, project, tier, buildPrompt: async ({ resuming, runHint, sessionLost }) => this.reviewPrompt({ context: await ctxBuild({ resuming, runHint, sessionLost }), userText, results: [result], failurePending: pending, maxBytes: this.queenPromptBytes(runHint) }) });
-    if (turn?.stopped || (rv.stopped && !rv.text)) return;
+    const rv = await this.runQueen({ threadId, turn, project, tier, kind: "review", buildPrompt: async ({ resuming, runHint, sessionLost }) => this.reviewPrompt({ context: await ctxBuild({ resuming, runHint, sessionLost }), userText, results: [result], failurePending: pending, maxBytes: this.queenPromptBytes(runHint) }) });
+    if (turn?.stopped || rv.stopped) { // v1.3.0 (WRK-45): nothing of a stopped review counts, also not what it had written so far
+      if (!turn?.stopped) result.earlyReviewed = false; // so the final review covers this bee
+      return;
+    }
     if (typeof context?.commit === "function") context.commit(rv);
     if (!rv.text) {
       this.store.addMessage(threadId, { role: "system", text: `Queen failure review unavailable: ${rv.error || "run failed"}` });
@@ -7278,7 +7588,8 @@ export class Orchestrator {
     const dept = this.deptInReview(project, rv.text);
     const parsed = parseQueenOutput(dept ? dept.text : rv.text);
     result.earlyFailureDispatch = parsed.dispatch;
-    this.store.addMessage(threadId, { role: "queen", text: shownReply(parsed, rv.text), meta: { providerId: rv.providerId, review: true, failureReview: true, dispatch: parsed.dispatch, ...(parsed.dispatch.length ? { suggestedOnly: true } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv, reviewActivitySteps([result], parsed.dispatch, { proposed: true })) }, usage: rv.usage });
+    const reviewMsg = this.store.addMessage(threadId, { role: "queen", text: shownReply(parsed, rv.text), meta: { providerId: rv.providerId, review: true, failureReview: true, dispatch: parsed.dispatch, ...(parsed.dispatch.length ? { suggestedOnly: true } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv, reviewActivitySteps([result], parsed.dispatch, { proposed: true })) }, usage: rv.usage });
+    if (reviewMsg?.id) turn?.replyIds?.push(reviewMsg.id);
     this.recordReviews([result], parsed, rv.providerId);
     if (dept) this.sayDeptDropped(threadId, dept);
     await this.runQueenActions(threadId, parsed, { turn, fromUser: false });
@@ -7291,6 +7602,7 @@ export class Orchestrator {
     if (results?.reviewStarted)
       return { ok: true, dispatched: results.length, reviewed: false, reason: "already_reviewed" };
     if (results) results.reviewStarted = true;
+    if (turn) turn.phase = "review";
     // v1.2.32: an early failure review of this batch finishes first (the Queen lock would queue us behind it anyway)
     if (results?.earlyReviews?.length) await Promise.allSettled(results.earlyReviews);
     const batchIds = new Set(); // v1.2.15: this batch's worker messages (kept out of a fresh review's history)
@@ -7304,11 +7616,7 @@ export class Orchestrator {
     }
     // v1.3.32: exclude newer user messages that arrived while this batch was running so finish() never double-answers
     // them (they will be answered once in their own turn when the queue drains).
-    if (turn?.startedAt && threadId && typeof this.store.getMessages === "function") {
-      for (const m of this.store.getMessages(threadId) || []) {
-        if (m?.role === "user" && m.id && Number(m.at) > turn.startedAt) batchIds.add(m.id);
-      }
-    }
+    for (const id of this.newerRows(threadId, turn)) batchIds.add(id);
     // v1.2.5 Wave 3: the turn's file changes (checkpoint) ride on the turn's final assistant message
     const cp = results?.checkpoint || null;
     const cpMeta = cp ? { checkpoint: { id: cp.checkpointId, filesChanged: cp.filesChanged } } : {};
@@ -7399,14 +7707,14 @@ export class Orchestrator {
     const reviewTargets = reviewable.length ? reviewable : earlyFailed;
     const reviewTier = chooseQueenTier({ kind: "review", text: userText, enabled: this.fastCoordinatorOn(), results: allUnstopped, reworkRound });
     const rv = await this.runQueen({
-      threadId, turn, project, tier: reviewTier,
+      threadId, turn, project, tier: reviewTier, kind: "review",
       buildPrompt: async ({ resuming, runHint, sessionLost }) => this.reviewPrompt({
         context: await ctxBuild({ resuming, runHint, sessionLost }), userText, results: reviewTargets, userStopped: userStoppedCount, queenStopped: queenStoppedCount,
         autoRework: canAutoRework, reworkRound, earlyReviewed, earlyFailed, checkpointDiffStat: results?.checkpointDiffStat || null,
         audit: results?.audit || null, unmergedWorktrees, maxBytes: this.queenPromptBytes(runHint),
       }),
     });
-    if (turn?.stopped || (rv.stopped && !rv.text)) {
+    if (turn?.stopped || rv.stopped) { // v1.3.0 (WRK-45): also with partial text: a stopped review ticks, starts and decides nothing
       if (!turn?.stopped) {
         const m = this.store.addMessage(threadId, { role: "system", text: "Queen review stopped.", meta: cpMeta });
         this.linkCheckpoint(threadId, cp, m);
@@ -7446,6 +7754,7 @@ export class Orchestrator {
       const willAutoRework = canAutoRework && !turn?.stopped && !repeatedBlocker && !multiWtPause && parsed.dispatch.length > 0 && !parsed.userQuestions.length && !parsed.permissionRequests.length && !this.hasPendingPermissions(threadId) && !this.hasPendingQuestions(threadId);
       const reviewMsg = this.store.addMessage(threadId, { role: "queen", text: shownReply(parsed, rv.text), meta: { providerId: rv.providerId, review: true, dispatch: parsed.dispatch, ...stepsMeta(parsed), ...(parsed.dispatch.length && !willAutoRework ? { suggestedOnly: true } : {}), ...(willAutoRework ? { autoReworkRound: reworkRound + 1 } : {}), ...(rv.session ? { cliSession: rv.session } : {}), ...queenActivityMeta(rv, reviewActivitySteps(reviewTargets, parsed.dispatch, { proposed: !willAutoRework })), ...cpMeta }, usage: rv.usage });
       this.linkCheckpoint(threadId, cp, reviewMsg);
+      if (reviewMsg?.id) turn?.replyIds?.push(reviewMsg.id);
       this.recordReviews(reviewTargets, parsed, rv.providerId);
       if (plainHold) this.sayPlainHold(threadId, plainHold);
       if (dept) this.sayDeptDropped(threadId, dept);
@@ -7545,6 +7854,12 @@ const RETRY_TEXT_MAX = 20_000;
 const userTurn = (o) => o?.scheduled !== true && o?.autonomous !== true && o?.planRun !== true && (typeof o?.chatText === "string" || o?.chatStartIntent !== undefined);
 /** v1.1.10 (WRK-42): a model shortcut lifts SAVE when the user typed it. In a scheduled task only the task's own "Allow SAVE override" does. */
 const slashLiftsSave = (o) => o?.scheduled !== true || o?.overrideSave === true;
+/** v1.3.0 (WRK-45): a turn the app started by itself. Its text is nobody's open question. */
+const isAutomatedTurn = (o) => o?.scheduled === true || o?.autonomous === true || o?.planRun === true || Boolean(o?.workflowRun);
+/** The messages whose attached pictures are free in this turn: its own, and the ones it has to answer again. */
+const turnPictureIds = (turn) => [...(turn?.carried?.asks || []).map((a) => a.id), ...(turn?.messageIds || [])];
+/** The parts of a reply that start or ask something. */
+const ACTION_KEYS = ["dispatch", "userQuestions", "permissionRequests", "workerActions", "appActions", "appLookup", "steps"];
 const noResend = (o) => ({ text: "", options: retryOptions(o) });
 
 /** The message options a retry or a quota resume carries: its web access and what kind of run it is, never the chat's own words. */

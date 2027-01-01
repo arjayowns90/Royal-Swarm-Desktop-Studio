@@ -12,6 +12,7 @@ import { isObj } from "./shared_utils.mjs";
 import { SCAN_WORK_MAX, jsonEnd } from "./json_scan.mjs";
 import { safeParts, skippedNote } from "./diff_parts.mjs";
 import { isSourceCode, secretName, secretText } from "./uncommitted_files.mjs";
+import { ownedPrefix } from "./temp_owner.mjs";
 
 export const BLIND_MAX_REVIEWS = 2;
 export const BLIND_MAX_FIX_ROUNDS = 1;
@@ -100,32 +101,14 @@ export function buildPacket({ directive, diff, checks }) {
   };
 }
 
-/** Both kinds of packet folder: this file's reviews and the transcripts of fresh_start.mjs. */
-const PACKET_DIR_RE = /^hmd-(?:fresh-start|blind-review|notepad)-[A-Za-z0-9]{6}$/;
-/** Remove packet folders a crash or a locked file left behind. Best effort, only plain folders older than maxAgeMs. -> how many went. */
-export async function sweepStalePackets({ tmpRoot = os.tmpdir(), maxAgeMs = 60 * 60 * 1000, now = Date.now() } = {}) {
-  let gone = 0;
-  const names = await fs.promises.readdir(tmpRoot).catch(() => []);
-  for (const name of names.filter((n) => PACKET_DIR_RE.test(n))) {
-    const dir = path.join(tmpRoot, name);
-    try {
-      const st = await fs.promises.lstat(dir);
-      if (!st.isDirectory() || now - st.mtimeMs <= maxAgeMs) continue;
-      await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 });
-      gone++;
-    } catch { /* still held: the next start tries again */ }
-  }
-  return gone;
-}
-
-/** The packet in a folder of its own outside every project. It is removed again whatever happens. */
+/** The packet in a folder of its own outside every project. It is removed again whatever happens; what a crash leaves goes by its dead owner only (DAT-22). */
 export async function withPacket(packet, fn, { tmpRoot = os.tmpdir(), prefix = TMP_PREFIX } = {}) {
-  const dir = fs.mkdtempSync(path.join(tmpRoot, prefix));
+  const dir = fs.mkdtempSync(path.join(tmpRoot, ownedPrefix(prefix)));
   try {
     for (const f of packet.files) fs.writeFileSync(path.join(dir, f.name), f.text, "utf8");
     return await fn(dir);
   } finally {
-    // Windows may still hold a file. That must not cost a finished note or review; sweepStalePackets() removes the rest later.
+    // Windows may still hold a file. That must not cost a finished note or review; sweepRuntimeTemp() removes the rest later.
     try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* swept at the next start */ }
   }
 }

@@ -1,7 +1,8 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { RSDS_INTERNAL_SKIP_DIRS } from "./internal_dirs.mjs"; // HST-36
 
-const ignored = new Set([".git", "node_modules", "target", "dist"]);
+const ignored = new Set([".git", "node_modules", "target", "dist", ...RSDS_INTERNAL_SKIP_DIRS]);
 /** v1.2.2: a subfolder that fails with one of these is skipped; the rest of the @ file list still loads. */
 export const SKIPPABLE_DIR_ERRORS = Object.freeze(["EACCES", "EPERM", "EBUSY", "ENOENT", "ENOTDIR", "ELOOP"]);
 

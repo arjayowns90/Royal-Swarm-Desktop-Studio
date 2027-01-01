@@ -224,7 +224,7 @@ export async function run(ctx) {
   fresh(/text: clean\(m\?\.text\)/.test(draftFn) && draftFn.indexOf("clean(m?.text)") < draftFn.indexOf("transcriptFiles(messages)") && /scrub: \(s\) => scrubWorkerText\(orchestrator\.scrub\(s\)\)/.test(idx0), "server/fresh_start.mjs: secrets must leave the chat text before it is written into the temporary folder");
   fresh(/isServerLine\(l\) \? \(forged\+\+, false\)/.test(part(fs0, "export function buildNote(", "\n}\n")) && /\+ built\.forged/.test(draftFn), "server/fresh_start.mjs: only the server may write \"The user said:\" and \"Checked by Royal-Swarm:\" lines");
   fresh(/starts: true/.test(draftFn) && /"wind_down"/.test(fs0) && /updateHold/.test(fs0), "server/fresh_start.mjs: a draft starts no AI run under WIND DOWN or an update hold");
-  fresh(/try \{ fs\.rmSync\(dir/.test(ctx.text("server/blind_review.mjs") || "") && /void sweepStalePackets\(\)/.test(idx0), "server/blind_review.mjs: a locked temporary folder must not cost the result, and the next start removes it");
+  fresh(/try \{ fs\.rmSync\(dir/.test(ctx.text("server/blind_review.mjs") || "") && /await sweepRuntimeTemp\(\);/.test(idx0), "server/blind_review.mjs: a locked temporary folder must not cost the result, and the next start removes it");
   fresh(/isIdle: \(id\) => !threadIsBusy\(id\)/.test(ctx.text("web/app.js") || "") && /realMessageCount/.test(wid0) && /realMessages\(messages\) <= FRESH_KEEP_MESSAGES/.test(needFn), "web: the offer uses the same busy state and the same message count as the server");
   fresh(/verifiedQuotes\(answer\.quotes, messages\)/.test(draftFn) && /m\?\.role === "user"/.test(fs0) && /t\.includes\(q\)/.test(fs0), "server/fresh_start.mjs: a quote must stand in one of the user's own messages, character for character");
   fresh(/freshStart\.draft\(mm\[1\], \{ signal: gone\.signal \}\)/.test(idx0) && /freshStart\.apply\(mm\[1\],/.test(idx0), "server/index.mjs: both Fresh Start routes must go through fresh_start.mjs");
@@ -632,7 +632,7 @@ export async function run(ctx) {
     for (const [what, re] of [["diffTrees()", /return shown\(r\.stdout, secrets\);/], ["branchDiff()", /\.\.\.shown\(d\.stdout, secrets\)/], ["uncommittedDiff()", /let text = secrets \? maskSecretParts\(d\.stdout, secrets, /], ["uncommittedDiff() for new files", /untrackedPreview\(root, rel, \{ secrets \}\)/]]) if (!re.test(cp)) p.push(`${C}: ${what} must mask with the caller's secrets`);
     const named = cp.indexOf("if (secrets?.secretName(rel)) return"); const opened = cp.indexOf("fs.", cp.indexOf("export function untrackedPreview("));
     if (named < 0 || opened < named || !/if \(secrets\?\.secretText\(/.test(cp)) p.push(`${C}: untrackedPreview() must check the name before it opens the file, and then the text`);
-    if (!/diffTrees\(wt\.path, forkPoint, snap\.tree, \{ secrets \}\)/.test(wt)) p.push(`${W}: diff() must pass its secrets on`);
+    if (!/diffTrees\(snap\.cwd, forkPoint, snap\.tree, \{ secrets \}\)/.test(wt)) p.push(`${W}: diff() must pass its secrets on`);
     if (!/const SCREEN_SECRETS = Object\.freeze\(\{ secretName, secretText, isCode: isSourceCode \}\);/.test(ix)) p.push(`${I}: SCREEN_SECRETS must hold all three checks`);
     // Every call, on one line or on many, sent at once or kept in a variable first. A bare name (another name for the function) is refused too.
     const code = ix.replace(/^import\b[^;]*;/gm, "");

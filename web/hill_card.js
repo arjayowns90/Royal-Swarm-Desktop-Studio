@@ -156,9 +156,9 @@ const MERGE_ASKS = Object.freeze({ seal_unverified: "confirmUnverified", quality
  */
 export function acceptSender({ api, confirmBox, jobId, body }) {
   const said = { ...body }; // a yes counts for this click only, also when the files are asked about in between
-  return async (fileChoice) => {
+  return async (fileChoice, checklist = null) => {
     for (;;) {
-      try { return await api(`/api/v2/studio/jobs/${encodeURIComponent(jobId)}/accept`, { ...said, ...(fileChoice ? { fileChoice } : {}) }); } catch (e) {
+      try { return await api(`/api/v2/studio/jobs/${encodeURIComponent(jobId)}/accept`, { ...said, ...(fileChoice ? { fileChoice } : {}), ...(checklist ? { checklist } : {}) }); } catch (e) {
         const flag = said.action === "merge" && Object.hasOwn(MERGE_ASKS, String(e?.data?.code)) ? MERGE_ASKS[e.data.code] : null;
         if (!flag || said[flag] === true) throw e;
         if (!(await confirmBox({ title: "Merge anyway?", text: e.message, ok: "Merge", danger: true }))) return null;

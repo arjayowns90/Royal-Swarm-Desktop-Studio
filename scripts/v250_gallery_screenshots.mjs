@@ -1,6 +1,6 @@
-// Full-window (1440x900) GitHub visual gallery screenshots for Royal-Swarm Desktop Studio v2.5.0+ (13..53).
+// Full-window (1440x900) GitHub visual gallery screenshots for Royal-Swarm Desktop Studio v2.5.0+ (13..57).
 // 100% SYNTHETIC data in a throwaway Public temp directory, strict DOM privacy scan before every capture.
-// Usage: node scripts/v250_gallery_screenshots.mjs [--only-studio | --only-wizard | --only-media | --only-workflow | --only-sky] [output-folder] [browser-executable]
+// Usage: node scripts/v250_gallery_screenshots.mjs [--only-studio | --only-wizard | --only-media | --only-workflow | --only-sky | --only-v130] [output-folder] [browser-executable]
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -21,7 +21,8 @@ const onlyWizard = process.argv.includes("--only-wizard");
 const onlyMedia = process.argv.includes("--only-media");
 const onlyWorkflow = process.argv.includes("--only-workflow");
 const onlySky = process.argv.includes("--only-sky");
-const onlyStudio = onlyWizard || onlyMedia || onlyWorkflow || onlySky || process.argv.includes("--only-studio");
+const onlyV130 = process.argv.includes("--only-v130");
+const onlyStudio = onlyWizard || onlyMedia || onlyWorkflow || onlySky || onlyV130 || process.argv.includes("--only-studio");
 const argv = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const VW = 1440;
 const VH = 900;
@@ -278,6 +279,41 @@ try {
     await sleep(200);
   };
 
+  // ---- NEW v1.3.0: queued messages that go out together, and the working copies of the demo project
+  const v130Shots = async () => {
+    const need = async (expr) => { if (!(await waitFor(expr, 15000))) throw new Error(`timeout: ${expr}`); };
+    const { store, orchestrator: orch } = demo.app;
+    const project = store.state.projects.find((p) => p.id === demo.projectId);
+    const tid = store.addThread({ title: "Checkout page", projectId: project.id }).id;
+    const t0 = Date.now();
+    store.addMessage(tid, { role: "user", text: "Build a simple checkout page with a cart summary and a card form." });
+    store.addMessage(tid, { role: "queen", text: "The checkout page is ready. The cart summary is on the left, the card form on the right, and all 24 tests pass.\n\nShall I add the discount code field next?", meta: { providerId: "fable", model: "Claude Fable 5.2 High" } });
+    store.addMessage(tid, { role: "user", text: "Yes, add the discount code field." });
+    orch.markBusy(tid, 1);
+    const typed = (text, ago, options = {}) => orch.newQueueItem({ text, options: { webSearch: false, deepResearch: false, draftToNotes: false, chatText: text, ...options }, at: t0 - ago, stopSeq: orch.stopSeq(tid) });
+    orch.messageQueues.set(tid, [typed("Put it under the cart summary", 41_000), typed("Codes are not case sensitive", 27_000), typed("And show the saved amount in green", 12_000), typed("Which card types do most shops accept?", 4_000, { webSearch: true })]);
+    await evaluate(`localStorage.setItem("hmd_thread", ${JSON.stringify(tid)}); location.reload(); true`);
+    await sleep(600);
+    await need(`document.querySelectorAll("#queueRow .qchip").length === 4 && /Sent together/.test(document.querySelector("#queueRow").innerText)`);
+    demo.app.broadcast("orchestrator", { threadId: tid, phase: "queen" });
+    await need(`!!document.querySelector("#chatList [data-typing]")`);
+    await sleep(3000);
+    await shot("56-v130-rolling-messages.png");
+    orch.messageQueues.delete(tid);
+    orch.markBusy(tid, -1);
+
+    const git = (...a) => execFileSync("git", ["-c", "user.name=Demo", "-c", "user.email=demo@example.invalid", "-c", "commit.gpgsign=false", ...a], { cwd: project.path, stdio: "pipe", windowsHide: true, timeout: 15000 });
+    git("add", "-A"); // the throwaway demo repository: a copy is only made from saved files
+    git("commit", "--quiet", "--allow-empty", "-m", "Demo start");
+    store.upsertWorker({ id: "w_demo_copy", threadId: tid, projectId: project.id, name: "Discount code", task: "Add the discount code field", taskType: "code", providerId: "claude", status: "working", startedAt: t0 });
+    await orch.worktrees.create(project.path, "w_demo_copy");
+    await openSettings("storage", "!!document.querySelector('[data-wc-project] table')");
+    await evaluate(`document.querySelector("[data-wc]").scrollIntoView({ block: "start" }); true`);
+    await sleep(400);
+    await shot("57-v130-working-copies.png");
+    await closeSettings();
+  };
+
   if (!onlyStudio) {
   // 13. NEW v2.5.0: Plugins & Skills Storefront (Browse tab)
   await openSettings("extensions", "!!document.querySelector('.plg-store .plg-card')");
@@ -361,7 +397,7 @@ try {
     await clickTab("arcade", "20-arcade-games.png");
   }
 
-  if (!onlyWizard && !onlyMedia && !onlyWorkflow && !onlySky) {
+  if (!onlyWizard && !onlyMedia && !onlyWorkflow && !onlySky && !onlyV130) {
   // ---- NEW v2.6.0+: Royal-Swarm Studio showcase (100% synthetic Game Dev studio + Council run)
   const cfgRes = await apiCall("/api/v2/studio/config", { projectId: demo.projectId, patch: { enabled: true } });
   if (cfgRes?.error) throw new Error(`studio config failed: ${cfgRes.error}`);
@@ -513,6 +549,7 @@ try {
   pages: {
   // ---- NEW v1.1.0: Royal-Sky. The screen in the preview is an invented order program on a canvas (scripts/royal_sky_demo.mjs):
   // the desktop shell is a stand-in, so nothing of the real screen is read and nothing is clicked.
+  if (onlyV130) { await v130Shots(); break pages; }
   if (onlySky || !onlyStudio) {
     const must = async (expr) => { if (!(await waitFor(expr, 15000))) throw new Error(`timeout: ${expr}`); };
     const reload = async () => { await evaluate("location.reload(); true"); await sleep(400); await must("document.readyState === 'complete' && !!document.querySelector('#models .mcard') && !!window.__hmd"); };
@@ -744,6 +781,7 @@ try {
     await sleep(400);
     await shot("55-v120-project-memory.png");
   }
+  await v130Shots();
 
   }
   console.log("ALL_GALLERY_SCREENSHOTS_OK");

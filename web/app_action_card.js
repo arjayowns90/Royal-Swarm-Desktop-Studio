@@ -13,6 +13,8 @@ const button = (decision, label, kind = "") => `<button type="button" class="btn
 const openButton = (a, label, kind = "") => (a.panel ? `<button type="button" class="btn sm ${kind}" data-aac-open="${esc(a.panel)}">${esc(label)}</button>` : "");
 const wrap = (cls, a, m, threadId, inner) => `<div class="msg perm-row"><div class="aac ${cls}" data-aac-id="${esc(a.actionId)}" data-aac-msg="${esc(m.id || "")}" data-aac-thread="${esc(threadId || "")}">${inner}</div></div>`;
 
+/** v1.3.0 (MTH-15): every path a card touches, in full and as plain text. */
+const listsHtml = (lists) => (Array.isArray(lists) ? lists : []).map((l) => `<div class="aac-list"><div class="aac-label">${esc(l.label)} (${l.items.length})</div><ul>${l.items.map((f) => `<li>${esc(f)}</li>`).join("")}</ul></div>`).join("");
 /** One action card as in-flow chat content. */
 export function appActionCardHtml(m, { threadId = "", now = Date.now() } = {}) {
   const a = m?.meta?.appAction;
@@ -27,7 +29,7 @@ export function appActionCardHtml(m, { threadId = "", now = Date.now() } = {}) {
   }
   return wrap("aac-card", a, m, threadId, `
     <div class="aac-head"><b>${esc(a.title)}</b><span class="aac-pill">Confirm · 1 click</span></div>
-    <div class="aac-body"><div class="aac-label">${esc(a.detailLabel)}</div><div class="aac-change">${esc(a.before)} <span aria-label="changes to">→</span> ${esc(a.after)}</div><div class="aac-effect">${esc(a.effect)}</div>${a.note ? `<div class="aac-note">${esc(a.note)}</div>` : ""}</div>
+    <div class="aac-body"><div class="aac-label">${esc(a.detailLabel)}</div><div class="aac-change">${esc(a.before)} <span aria-label="changes to">→</span> ${esc(a.after)}</div>${listsHtml(a.lists)}<div class="aac-effect">${esc(a.effect)}</div>${a.note ? `<div class="aac-note">${esc(a.note)}</div>` : ""}</div>
     <div class="aac-actions">${button("dismiss", "Dismiss")}${button("apply", "Apply", "primary")}</div>`);
 }
 

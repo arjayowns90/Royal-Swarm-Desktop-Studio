@@ -22,7 +22,7 @@ import { applyTicks, createFileCheckCards, startTicks } from "../web/file_check_
 import { acceptSender, createStudioCards, incompleteText, studioChatCards } from "../web/hill_card.js";
 import { createPivotCard } from "../web/pivot_card.js";
 import { choicePanelHtml } from "../web/render_utils.js";
-import { T, closeAll, git, has, json, makeHive, makeRepo, script, until, write } from "./v2120_studio_rig.mjs";
+import { T, closeAll, dropAfter, git, has, json, makeHive, makeRepo, script, until, write } from "./v2120_studio_rig.mjs";
 
 after(closeAll);
 const MB = 1024 * 1024;
@@ -302,8 +302,8 @@ describe("5. unfinished work is never called proven or complete (HST-30)", { con
 
 describe("6. files GitHub refuses (HST-34)", { concurrency: 2 }, () => {
   const by = (list, p) => list.files.find((f) => f.path === p);
-  test("60 MB: the box for all files leaves it alone, and a tick by hand saves it", async () => {
-    const dir = await makeRepo(); big(dir, "movie.bin", 60 * MB); write(dir, "note.txt", "n\n"); const check = await listUncommitted(dir); const f = by(check, "movie.bin"); assert.deepEqual([f.big, f.locked, f.ticked], [true, false, false]);
+  test("60 MB: the box for all files leaves it alone, and a tick by hand saves it", async (t) => {
+    const dir = await makeRepo(); dropAfter(t, dir); big(dir, "movie.bin", 60 * MB); write(dir, "note.txt", "n\n"); const check = await listUncommitted(dir); const f = by(check, "movie.bin"); assert.deepEqual([f.big, f.locked, f.ticked], [true, false, false]);
     const boxes = [{ dataset: { fcAll: "" } }, ...check.files.map((x) => ({ dataset: { fcPath: x.path } }))];
     const root = { dataset: { fcCard: "c1" }, contains: () => false, querySelectorAll: (s) => (s === "[data-fc-path]" ? boxes.slice(1) : []), querySelector: (s) => (s === "[data-fc-all]" ? boxes[0] : null) }; for (const b of boxes) b.closest = () => root;
     const cards = createFileCheckCards({ api: async () => ({ check }), toast: () => {}, modal: () => {}, rerender: () => {} }); cards.open({ checkId: "c1", projectId: "p", threadId: "t", kind: "studio", folder: true, total: 2, writing: false, who: [], again: false });
@@ -312,30 +312,30 @@ describe("6. files GitHub refuses (HST-34)", { concurrency: 2 }, () => {
     const movie = boxes.find((b) => b.dataset.fcPath === "movie.bin"); cards.onChange({ target: Object.assign(movie, { checked: true }) }); assert.deepEqual(ticked().sort(), ["movie.bin", "note.txt"]); cards.onChange({ target: Object.assign(boxes[0], { checked: false }) }); assert.deepEqual(ticked(), ["movie.bin"], "a tick by hand stays"); assert.equal(boxes[0].indeterminate, true);
     const r = await saveTicked(dir, { paths: ["movie.bin"], fingerprint: check.fingerprint }); assert.ok(r.commit); assert.deepEqual([...startTicks(check)], ["note.txt"]); assert.equal(typeof applyTicks, "function");
   });
-  test("over 100 MB: locked with a reason, refused when saved anyway; exactly 100 MB is fine", async () => {
-    const dir = await makeRepo(); big(dir, "huge.bin", GITHUB_MAX_FILE_BYTES + 1); big(dir, "edge.bin", GITHUB_MAX_FILE_BYTES); const check = await listUncommitted(dir);
+  test("over 100 MB: locked with a reason, refused when saved anyway; exactly 100 MB is fine", async (t) => {
+    const dir = await makeRepo(); dropAfter(t, dir); big(dir, "huge.bin", GITHUB_MAX_FILE_BYTES + 1); big(dir, "edge.bin", GITHUB_MAX_FILE_BYTES); const check = await listUncommitted(dir);
     assert.equal(by(check, "huge.bin").locked, true); assert.match(by(check, "huge.bin").reason, /Larger than 100 MB\. GitHub refuses it/); assert.equal(by(check, "edge.bin").locked, false);
     const head = await git(dir, "rev-parse", "HEAD"); await assert.rejects(saveTicked(dir, { paths: ["huge.bin"], fingerprint: check.fingerprint }), (e) => e.code === "file_locked" && /100 MB/.test(e.message)); assert.equal(await git(dir, "rev-parse", "HEAD"), head);
   });
-  test("marked for Git LFS while LFS is not set up: Git would hold the whole file, so the save is refused", async () => {
-    const dir = await makeRepo(); for (const k of ["process", "clean", "smudge"]) await git(dir, "config", `filter.lfs.${k}`, ""); await git(dir, "config", "filter.lfs.required", "false");
+  test("marked for Git LFS while LFS is not set up: Git would hold the whole file, so the save is refused", async (t) => {
+    const dir = await makeRepo(); dropAfter(t, dir); for (const k of ["process", "clean", "smudge"]) await git(dir, "config", `filter.lfs.${k}`, ""); await git(dir, "config", "filter.lfs.required", "false");
     write(dir, ".gitattributes", "*.bin filter=lfs -text\n"); big(dir, "huge.bin", GITHUB_MAX_FILE_BYTES + 1); const check = await listUncommitted(dir); assert.equal(by(check, "huge.bin").locked, true, "a line in .gitattributes alone keeps nothing"); assert.doesNotMatch(by(check, "huge.bin").reason, /kept in Git LFS/);
     const head = await git(dir, "rev-parse", "HEAD"); await assert.rejects(saveTicked(dir, { paths: [".gitattributes", "huge.bin"], fingerprint: check.fingerprint }), (e) => e.code === "file_locked" && /huge\.bin cannot be saved: Larger than 100 MB/.test(e.message)); assert.equal(await git(dir, "rev-parse", "HEAD"), head);
   });
-  test("with Git LFS: the file is saved, and a branch with it is merged", { skip: !lfs && "Git LFS is not installed here" }, async () => {
-    const h = await makeHive({ run: script() }); for (const [k, v] of [["clean", "git-lfs clean -- %f"], ["smudge", "git-lfs smudge -- %f"], ["process", "git-lfs filter-process"], ["required", "true"]]) await git(h.dir, "config", `filter.lfs.${k}`, v); await git(h.dir, "config", "core.hooksPath", path.join(h.dir, ".git", "hooks")); /* Git LFS writes its own hooks there */ write(h.dir, ".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n"); big(h.dir, "huge.bin", GITHUB_MAX_FILE_BYTES + 1);
+  test("with Git LFS: the file is saved, and a branch with it is merged", { skip: !lfs && "Git LFS is not installed here" }, async (t) => {
+    const h = await makeHive({ run: script() }); dropAfter(t, h.dir); for (const [k, v] of [["clean", "git-lfs clean -- %f"], ["smudge", "git-lfs smudge -- %f"], ["process", "git-lfs filter-process"], ["required", "true"]]) await git(h.dir, "config", `filter.lfs.${k}`, v); await git(h.dir, "config", "core.hooksPath", path.join(h.dir, ".git", "hooks")); /* Git LFS writes its own hooks there */ write(h.dir, ".gitattributes", "*.bin filter=lfs diff=lfs merge=lfs -text\n"); big(h.dir, "huge.bin", GITHUB_MAX_FILE_BYTES + 1);
     const check = await listUncommitted(h.dir); assert.equal(by(check, "huge.bin").locked, false); assert.match(by(check, "huge.bin").reason, /Git LFS/); await saveTicked(h.dir, { paths: [".gitattributes", "huge.bin"], fingerprint: check.fingerprint }); assert.ok(Number(await git(h.dir, "cat-file", "-s", "HEAD:huge.bin")) < 1000);
     const wt = await h.worktrees.create(h.dir, "bee-lfs"); big(wt.path, "ui/other.bin", GITHUB_MAX_FILE_BYTES + 5); assert.equal((await h.worktrees.merge(h.dir, "bee-lfs")).merged, true); assert.equal(fs.statSync(path.join(h.dir, "ui/other.bin")).size, GITHUB_MAX_FILE_BYTES + 5);
   });
-  test("merge and integrate refuse it, also when a later commit deleted it again, and change nothing", async () => {
-    const h = await makeHive({ run: script() }); const w = h.worktrees; const head = await git(h.dir, "rev-parse", "HEAD"); const refused = (e) => e.status === 409 && e.code === "file_too_large" && e.files[0].path === "ui/huge.bin" && /Nothing was merged/.test(e.message) && !/filter-branch|filter-repo|rewrite/i.test(e.message);
+  test("merge and integrate refuse it, also when a later commit deleted it again, and change nothing", async (t) => {
+    const h = await makeHive({ run: script() }); dropAfter(t, h.dir); const w = h.worktrees; const head = await git(h.dir, "rev-parse", "HEAD"); const refused = (e) => e.status === 409 && e.code === "file_too_large" && e.files[0].path === "ui/huge.bin" && /Nothing was merged/.test(e.message) && !/filter-branch|filter-repo|rewrite/i.test(e.message);
     const open = await w.create(h.dir, "bee-open"); big(open.path, "ui/huge.bin", GITHUB_MAX_FILE_BYTES + 1); await assert.rejects(w.merge(h.dir, "bee-open"), refused); assert.equal(await git(open.path, "rev-parse", "HEAD"), head, "the bee's own branch is as it was");
     const gone = await w.create(h.dir, "bee-gone"); big(gone.path, "ui/huge.bin", GITHUB_MAX_FILE_BYTES + 1); await w.commitSnapshot(h.dir, "bee-gone", "add"); fs.rmSync(path.join(gone.path, "ui/huge.bin")); write(gone.path, "ui/ok.txt", "ok\n"); await w.commitSnapshot(h.dir, "bee-gone", "delete");
     await assert.rejects(w.merge(h.dir, "bee-gone"), refused); assert.equal(await git(h.dir, "rev-parse", "HEAD"), head); assert.equal(await git(h.dir, "status", "--porcelain"), "");
     const target = await w.create(h.dir, "bee-into"); const before = await git(target.path, "rev-parse", "HEAD"); await assert.rejects(w.integrate({ fromBranch: gone.branch, intoBranch: target.branch, root: h.dir }), refused); assert.equal(await git(target.path, "rev-parse", "HEAD"), before);
   });
-  test("a Studio bee that makes such a file is told why, and its next try starts without it", async () => {
-    let n = 0; const h = await makeHive({ run: script({ plans: { UI: [T("Movie")] }, worker: (o) => { if (++n === 1) big(o.cwd, "ui/huge.bin", GITHUB_MAX_FILE_BYTES + 1); else write(o.cwd, "ui/ok.txt", "ok\n"); return "done"; } }) });
+  test("a Studio bee that makes such a file is told why, and its next try starts without it", async (t) => {
+    let n = 0; const h = await makeHive({ run: script({ plans: { UI: [T("Movie")] }, worker: (o) => { if (++n === 1) big(o.cwd, "ui/huge.bin", GITHUB_MAX_FILE_BYTES + 1); else write(o.cwd, "ui/ok.txt", "ok\n"); return "done"; } }) }); dropAfter(t, h.dir);
     await h.go(); const job = await h.finish(); assert.equal(n, 2); assert.match(h.of("worker")[1].o.prompt, /larger than 100 MB, and GitHub refuses such files: ui\/huge\.bin \(101 MB\)/); await assert.rejects(h.show("ui/huge.bin", job.integrationRef));
     await h.studio.acceptJob(job.id, "merge", { confirmUnverified: true }); assert.equal(has(h.dir, "ui/ok.txt"), true);
     const objects = (await git(h.dir, "rev-list", "--objects", "HEAD")).split("\n").map((l) => /^(\S+) (.+)$/.exec(l)).filter(Boolean).map((m) => ({ blob: m[1], path: m[2] })); assert.deepEqual(await tooLargeOf(h.dir, objects), []);
@@ -446,8 +446,8 @@ describe("8. limits that hide nothing (MTH-09, HST-33, HST-34)", { concurrency: 
     await h.go(); const { id } = await h.finish("parked"); assert.equal(h.of("lead_review").length, 0); assert.equal(h.spent(id).told.length, 1); await h.restart(); h.store.setProtocol("full_tilt"); h.studio.resumeJob(id, { userInitiated: true }); await h.finish();
     for (const kind of ["lead_review", "queen_review"]) assert.match(h.of(kind)[0].o.prompt, /only the first 8 tasks of one plan count[^\n]*Job 9, Job 10/, kind); assert.deepEqual(h.spent(id).told, [], "both have read it");
   });
-  test("a small file that grew over 50 MB loses its automatic tick, and a tick made by hand while it was big stays", async () => {
-    const dir = await makeRepo(); write(dir, "movie.bin", "small"); write(dir, "note.txt", "n\n"); let check = await listUncommitted(dir); const saved = [];
+  test("a small file that grew over 50 MB loses its automatic tick, and a tick made by hand while it was big stays", async (t) => {
+    const dir = await makeRepo(); dropAfter(t, dir); write(dir, "movie.bin", "small"); write(dir, "note.txt", "n\n"); let check = await listUncommitted(dir); const saved = [];
     const cards = createFileCheckCards({ api: async (_url, body) => (body ? (saved.push([...body.paths].sort()), Promise.reject(new Error("not now"))) : { check }), toast: () => {}, modal: () => {}, rerender: () => {} }); cards.open({ checkId: "c1", projectId: "p", threadId: "t", kind: "studio", folder: true, total: 2 });
     const root = { dataset: { fcCard: "c1" }, contains: () => false, querySelectorAll: () => [], querySelector: () => null }; const html = () => cards.cards("t").join(""); const at = (data) => ({ dataset: data, closest: (s) => (s === "[data-fc-card]" ? root : s === "[data-fc-choice]" && data.fcChoice ? { dataset: data } : s === "[data-fc-reload]" && data.fcReload !== undefined ? {} : null) });
     const save = async () => { const n = saved.length; cards.onClick({ target: at({ fcChoice: "save" }) }); await until(() => saved.length > n && /not now/.test(html()), "the answer", 3000); return saved.at(-1); }; const again = async () => { check = await listUncommitted(dir); cards.onClick({ target: at({ fcReload: "" }) }); await until(() => /Checked at/.test(html()), "the new list", 3000); };

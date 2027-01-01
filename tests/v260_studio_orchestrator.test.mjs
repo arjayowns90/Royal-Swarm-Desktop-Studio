@@ -636,11 +636,11 @@ describe("Honey Climb and Ever-Buzz with the real engines", { concurrency: 2 }, 
     await eb.resume(id, { userInitiated: true }); await eb.whenDone(id);
     assert.equal(eb.get(id).reason, "stop_condition_met"); assert.equal(s.cycles, 1);
   });
-  test("a restart keeps Resume; a passed time limit or a missing folder refuses; Stop saves the work", async () => {
+  test("a restart keeps Resume; a passed time limit or a missing branch refuses; Stop saves the work", async () => {
     const { h, id, eb, row } = await parkedBuzz(); h.hive.registry.unregister(id); h.rows().updateHillRun(id, { status: "paused_on_restart" }); // what a new process finds
     const { deadlineAt, spent } = row();
     h.rows().updateHillRun(id, { deadlineAt: Date.now() - 1 }); await assert.rejects(eb.resume(id, { userInitiated: true }), status(409, /time limit/));
-    h.rows().updateHillRun(id, { deadlineAt, spent: { ...spent, worktree: { ...spent.worktree, path: path.join(h.dir, "nope") } } }); await assert.rejects(eb.resume(id, { userInitiated: true }), status(409, /folder/));
+    h.rows().updateHillRun(id, { deadlineAt, spent: { ...spent, worktree: { ...spent.worktree, ownerId: "buzz_nope" } } }); await assert.rejects(eb.resume(id, { userInitiated: true }), status(409, /branch this run worked on is gone/)); // WRK-44: a missing folder alone is made again
     h.rows().updateHillRun(id, { spent }); write(spent.worktree.cwd, "ui/score.txt", "3\n");
     assert.equal((await eb.stop(id, "now")).status, "stopped"); assert.equal(await git(h.dir, "show", `${spent.worktree.branch}:ui/score.txt`), "3");
     assert.ok(h.texts("system").some((t) => /Ever-Buzz \(∞\) stopped/.test(t)));

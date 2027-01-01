@@ -99,13 +99,13 @@ async function makeServer({ startRun = () => ({ runId: "r", promise: Promise.res
 
 // ================================================================================== 1. worktrees
 describe("1. isolated git worktrees per parallel writable bee", () => {
-  test("create under <dataDir>/worktrees/<hash>/<id> on hmd/<id>, parallel edits, diff, clean merge-back, cleanup", async () => {
+  test("create under <project>/.royalswarm/wt/<id> on hmd/<id>, parallel edits, diff, clean merge-back, cleanup", async () => {
     const repo = await initRepo("wt");
     const data = tmp("wt-data");
     const wt = createWorktreeManager({ dataDir: data });
     const A = await wt.create(repo, "w_a_0");
     const B = await wt.create(repo, "w_b_1");
-    assert.equal(A.path, path.join(data, "worktrees", projectHash(await (async () => path.resolve((await g(repo, "rev-parse", "--show-toplevel")).trim()))()), "w_a_0"));
+    assert.equal(A.path, path.join(repo, ".royalswarm", "wt", "w_a_0")); assert.ok(!fs.existsSync(path.join(data, "worktrees")), "nothing new in the data folder (WRK-44)");
     assert.equal(A.branch, "hmd/w_a_0"); assert.equal(A.base, "main"); assert.ok(fs.existsSync(path.join(A.path, "a.txt")));
     assert.equal(await g(repo, "status", "--porcelain=v1", "--untracked-files=all"), "", "the user's repo folder never gains worktree folders");
     // parallel non-conflicting edits
@@ -193,9 +193,9 @@ describe("1. isolated git worktrees per parallel writable bee", () => {
       const th = await s.ok("/api/threads", { projectId: pr.id, title: "par" });
       await s.ok(`/api/threads/${th.id}/message`, { text: "build A and B" });
       await waitFor(() => s.app.store.getMessages(th.id).some((m) => m.text === "Reviewed."), { timeout: 60_000, what: "review" });
-      const base = path.join(s.dataDir, "worktrees");
+      const base = path.join(repo, ".royalswarm", "wt");
       for (const t of ["A", "B"]) {
-        assert.ok(cwds[t].cwd.startsWith(base), `bee ${t} runs inside <dataDir>/worktrees`);
+        assert.ok(cwds[t].cwd.startsWith(base), `bee ${t} runs inside <project>/.royalswarm/wt`);
         assert.match(cwds[t].prompt, /Isolated git worktree: .* on branch hmd\//);
       }
       assert.notEqual(cwds.A.cwd, cwds.B.cwd);

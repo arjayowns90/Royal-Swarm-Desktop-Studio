@@ -10,7 +10,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { decodePng, luminance, meanAndDeviation } from "./image_metrics.mjs";
-import { BASELINE_FILE, EXPORT_DIR, EXPORT_FILES, matchesAny, matchesGlob, untouchedExports, validateGlob } from "./methods.mjs";
+import { BASELINE_FILE, EXPORT_DIR, EXPORT_FILES, isServerContractFile, matchesAny, matchesGlob, untouchedExports, validateGlob } from "./methods.mjs";
 import { SCAN_SKIP_DIRS } from "./studio_ownership.mjs";
 import { arr } from "./shared_utils.mjs";
 
@@ -391,7 +391,7 @@ export function runDetectors({ contract, root, files, grants = [], ownFiles = []
   // (restored bytes are no edit, and a foreign file that is gone again is none either: both can be settled)
   const policy = list.filter((file) => matchesGlob(file, EXPORT_DIR));
   const own = new Set((policy.length && contract ? [...untouchedExports(root, contract), ...arr(ownFiles)] : []).map((f) => f.toLowerCase()));
-  for (const file of policy) if (!own.has(file.toLowerCase()) && (SERVER_FILES.has(file.toLowerCase()) || insideFile(root, file))) hits.push({ key: `MTH-02|${file.toLowerCase()}`, ruleId: "MTH-02", pillarId: null, detector: "policy_files", tier: "block", file, line: null, detail: "only Royal-Swarm writes the production contract" });
+  for (const file of policy) if (!own.has(file.toLowerCase()) && (SERVER_FILES.has(file.toLowerCase()) || isServerContractFile(file, root))) hits.push({ key: `MTH-02|${file.toLowerCase()}`, ruleId: "MTH-02", pillarId: null, detector: "policy_files", tier: "block", file, line: null, detail: "only Royal-Swarm writes the production contract" });
   return { hits, blocks: hits.filter((h) => h.tier === "block"), flags: hits.filter((h) => h.tier === "flag"), waived, inherited, truncated: rest.length > 0, dropped: [...dropped] };
 }
 

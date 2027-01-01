@@ -19,6 +19,7 @@ import { execHiddenAsync } from "./subprocess.mjs";
 import { backupFile, backupLabel, backupsDir } from "./data_layout.mjs"; // v2.12.1 (DAT-12)
 import { RESERVED_SLASH_COMMANDS } from "./router.mjs"; // v2.13.0 (WRK-34)
 import { isPaidMcpDef, paidClaudeServers, paidMcpDenyNames } from "./paid_mcp.mjs"; // v2.11.0 (MED-05)
+import { ownedPrefix } from "./temp_owner.mjs";
 
 // ==== Limits, name patterns and defaults ====
 export const MASK = "••••";
@@ -1195,7 +1196,7 @@ export function installPluginFromDir(srcDir, dataDir) {
 /** Shallow-clone a public GitHub repo into a temp folder, validate its manifest, then install it. */
 export async function installPluginFromGithub(url, dataDir, { gitImpl = null } = {}) {
   if (typeof url !== "string" || !GITHUB_URL_RE.test(url.trim())) throw new Error("url must be a public GitHub repository URL (github.com/<owner>/<repo>)");
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-plugin-"));
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), ownedPrefix("hmd-plugin-")));
   const dir = path.join(tmpRoot, "repo");
   try {
     const clone = gitImpl || ((u, d) => execHiddenAsync("git", ["clone", "-c", "core.symlinks=false", "-c", "core.hooksPath=/dev/null", "--depth", "1", "--no-tags", "--single-branch", "--", u, d], { timeout: 120_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "" } }));

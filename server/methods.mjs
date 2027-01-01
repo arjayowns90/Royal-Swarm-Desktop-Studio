@@ -10,17 +10,18 @@
 // Does NOT own: storing revisions (db_store.mjs), opening the gate (production_gate.mjs), running detectors (method_checks.mjs).
 // Data flow: draft -> canonicalContract -> validateContract -> hash -> stored revision -> export files and role cards.
 // Partners: production_gate.mjs, project_wizard.mjs, methods_upgrade.mjs, git_worktrees.mjs (seeds the exports), studio.mjs.
-// Rules: MTH-01, MTH-02, MTH-03, MTH-05, MTH-06.
+// Rules: MTH-01, MTH-02, MTH-03, MTH-05, MTH-06, MTH-15.
 import fs from "node:fs";
 import path from "node:path";
 import { canonicalJson, sha256Hex } from "./db_store.mjs";
 import { validateCaptureCommand, validateVerifierCommand } from "./hill_verify.mjs";
+import { BASELINE_FILE, EXPORT_DIR, EXPORT_FILES, SERVER_CONTRACT_FILES } from "./contract_files.mjs";
 import { arr, isObj } from "./shared_utils.mjs";
+
+export { BASELINE_FILE, EXPORT_DIR, EXPORT_FILES, SERVER_CONTRACT_FILES, isProductionDoc, isServerContractFile } from "./contract_files.mjs";
 
 // ==== Names, limits and small checks ====
 export const METHODS_SCHEMA_VERSION = 1;
-export const EXPORT_DIR = "docs/production";
-export const EXPORT_FILES = Object.freeze({ methods: `${EXPORT_DIR}/methods.json`, assets: `${EXPORT_DIR}/assets.json`, readme: `${EXPORT_DIR}/PRODUCTION_METHODS.md` });
 export const OBLIGATION_ID_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/i;
 export const OBLIGATION_STATES = Object.freeze(["final", "missing", "placeholder"]);
 export const ENFORCED_BY = Object.freeze(["detector", "deliverable", "critic", "user"]);
@@ -34,6 +35,9 @@ export const PROOF_LIMITS = Object.freeze({ maxLaunches: 24, maxNewAssets: 24, d
 const MAX_LITERAL_CHARS = 60;
 const MAX_LIST = 40;
 const MAX_CONTRACT_BYTES = 512 * 1024;
+/** MTH-15: the obligation that lists the art a game already uses, and the most paths one contract may retire. */
+export const ART_CHECKLIST_ID = "existing_art_assets";
+export const MAX_RETIRED_ART = 200;
 
 const text = (v, max = 400) => typeof v === "string" && v.trim().length > 0 && v.length <= max;
 const deepFreeze = (v) => {
@@ -121,6 +125,33 @@ export function matchesGlob(file, glob) {
 export const matchesAny = (file, globs) => arr(globs).some((g) => matchesGlob(file, g));
 /** "**", "*", "*.*" ... = the whole project. */
 const catchAll = (glob) => !/[\p{L}\p{N}]/u.test(glob);
+
+// ==== Retired art — pictures the user took off the checklist for good (MTH-15) ====
+/** The one saved form of a list of paths: / between folders, sorted, each path once (Windows: upper and lower case are the same). */
+export function sortedPaths(list) {
+  const clean = arr(list).map((f) => String(f ?? "").trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "")).filter(Boolean);
+  return [...new Map(clean.map((f) => [f.toLowerCase(), f])).entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, f]) => f);
+}
+/** Everything a checklist change may change, in one comparable form: { files, retired, art }. art = the item without its files (required, state, consumers, …), or null. */
+export function artStateOf(contract) {
+  const item = arr(contract?.obligations).find((o) => o?.id === ART_CHECKLIST_ID) || null; const { files, ...rest } = item || {};
+  return { files: sortedPaths(files), retired: sortedPaths(contract?.retiredArt), art: item ? JSON.parse(canonicalJson(rest)) : null }; // keys in one order, whoever compares it
+}
+/** Is this picture retired? An entry is an exact path, a folder with everything in it, or a name with wildcards. */
+export const isRetired = (file, retired) => matchesAny(file, retired);
+function checkRetired(list, obligations, out) {
+  if (!Array.isArray(list)) { out.push("retiredArt must be a list"); return; }
+  if (list.length > MAX_RETIRED_ART) out.push(`retiredArt may name at most ${MAX_RETIRED_ART} paths`);
+  for (const g of list) {
+    const r = validateGlob(g);
+    if (!r.ok) out.push(`retiredArt: ${r.reason}`);
+    else if (catchAll(r.glob.split("/")[0])) out.push(`retiredArt: name a folder or a file, not the whole project: ${r.glob.slice(0, 60)}`);
+  }
+  if (out.length) return;
+  if (canonicalJson(list) !== canonicalJson(sortedPaths(list))) out.push("retiredArt must be sorted and name each path once");
+  for (const o of obligations.filter(isObj)) for (const f of arr(o.files))
+    if (isRetired(f, list)) out.push(`obligation ${String(o.id).slice(0, 64)}: ${String(f).slice(0, 120)} is retired and still on the checklist`);
+}
 
 // ==== Exceptions — the closed list, each with the test that must hold (MTH-02) ====
 
@@ -396,6 +427,8 @@ export function validateContract(contract) {
   const lost = BUILTIN_METHOD_RULES.filter((r) => !ruleIds.has(r.id)).map((r) => r.id);
   if (lost.length) out.push(`the built-in rules ${lost.join(", ")} are missing`);
 
+  if (contract.retiredArt !== undefined) { const found = []; checkRetired(contract.retiredArt, obligations, found); out.push(...found); }
+
   const checks = arr(contract.checks);
   ids(checks, "checks", out);
   for (const c of checks.filter(isObj)) {
@@ -416,6 +449,9 @@ export function canonicalContract(draft, { revision = null } = {}) {
   const d = isObj(draft) ? structuredClone(draft) : {};
   const given = arr(d.rules);
   const have = new Set(given.map((r) => r?.id));
+  // MTH-15: no retired art means no key at all, so a contract from before v1.3.0 keeps its bytes and its hash
+  if (Array.isArray(d.retiredArt)) d.retiredArt = sortedPaths(d.retiredArt);
+  if (d.retiredArt == null || (Array.isArray(d.retiredArt) && !d.retiredArt.length)) delete d.retiredArt;
   return {
     ...d, schemaVersion: d.schemaVersion ?? METHODS_SCHEMA_VERSION, status: d.status ?? (arr(d.pillars).every((p) => p?.methodId) ? "resolved" : "unresolved"),
     ...(revision ? { revision } : {}), pillars: arr(d.pillars), obligations: arr(d.obligations), checks: arr(d.checks),
@@ -438,6 +474,7 @@ export function renderExports(contract) {
     "# Production methods", "", `Revision ${contract.revision ?? "?"} · ${contract.status} · ${hash.slice(0, 12)}`, "",
     "Written by Royal-Swarm Desktop Studio from the approved contract in its own database. Edits here change nothing until they are approved as a new revision.", "",
     ...pillars.flatMap((p) => [`## ${line(p.title)}`, "", `- Method: ${line(arr(p.candidates).find((c) => c.id === p.methodId)?.title || p.methodId || "not decided yet")}`, ...arr(p.observables).map((o) => `- ${o.level === "must" ? "Must" : "Should"}: ${line(o.text)}`), ...obligations.filter((o) => o.pillarId === p.id).map((o) => `- Asset ${o.id}: ${o.state}${arr(o.files).length ? ` (${arr(o.files).map((f) => line(f, 120)).join(", ")})` : ""}`), ""]),
+    ...(arr(contract.retiredArt).length ? ["## Retired art", "", ...contract.retiredArt.map((f) => `- ${line(f, 200)}`), ""] : []),
     "## Rules", "",
     ...[...rules, ...BUILTIN_METHOD_RULES].flatMap((r) => [`- ${r.id}: ${line(r.title)}`, `  - Exceptions: ${arr(r.exceptions).map((x) => `${x.predicateId} (${x.grantedBy}, at most ${x.ceiling})`).join("; ")}`]), "",
   ].join("\n");
@@ -451,7 +488,8 @@ export function writeExports(projectDir, contract) {
   fs.mkdirSync(dir, { recursive: true });
   const back = path.relative(fs.realpathSync.native(projectDir), fs.realpathSync.native(dir));
   if (back.startsWith("..") || path.isAbsolute(back)) throw new Error(`${EXPORT_DIR} leads out of the project folder`);
-  for (const [rel, body] of Object.entries(files)) { const abs = path.join(projectDir, rel); const tmp = `${abs}.${process.pid}.tmp`; try { fs.writeFileSync(tmp, body); fs.renameSync(tmp, abs); } catch (e) { try { fs.unlinkSync(tmp); } catch { /* the first error counts */ } throw e; } }
+  // methods.json last: until it is there, the folder still counts as the older revision and the gate writes all of it again (MTH-15)
+  for (const [rel, body] of Object.entries(files).reverse()) { const abs = path.join(projectDir, rel); const tmp = `${abs}.${process.pid}.tmp`; try { fs.writeFileSync(tmp, body); fs.renameSync(tmp, abs); } catch (e) { try { fs.unlinkSync(tmp); } catch { /* the first error counts */ } throw e; } }
   return Object.keys(files);
 }
 
@@ -491,8 +529,14 @@ export function untouchedExports(projectDir, contract) {
   return Object.entries(renderExports(contract)).filter(([rel, body]) => { const now = read(rel); return now === body || now === oldName(body); }).map(([rel]) => rel);
 }
 
-/** What an upgrade found in an older project (server/methods_upgrade.mjs writes it): information for people, never policy. */
-export const BASELINE_FILE = `${EXPORT_DIR}/baseline.json`;
+/** MTH-15: does the folder hold nothing but what Royal-Swarm wrote for the older or the current contract, with the older methods.json? Then a write was cut off. */
+export function isCutOffExport(projectDir, older, current) {
+  const mine = untouchedExports(projectDir, older);
+  if (!mine.includes(EXPORT_FILES.methods)) return false;
+  const known = new Set([...mine, ...untouchedExports(projectDir, current)]);
+  return Object.values(EXPORT_FILES).every((rel) => known.has(rel) || !fs.existsSync(path.join(projectDir, rel)));
+}
+
 /**
  * Every file of docs/production that Royal-Swarm itself wrote: the unchanged exports, and the baseline of an upgrade when it names
  * a contract of this project (hashes: the contract hashes the database knows; a method switch leaves the older one in the file).
@@ -534,6 +578,6 @@ export function renderRoleCard(contract, deptKey = null, activeGrants = []) {
     ...obligations.slice(0, 20).map((o) => `- Still owed: ${o.id}${o.title ? ` (${line(o.title, 100)})` : ""} is ${o.state}${arr(o.files).length ? `, expected at ${arr(o.files).slice(0, 4).join(", ")}` : ""}. Set "produces": "${o.id}" on the task that delivers it.`),
     ...arr(activeGrants).filter((g) => g.predicateId !== "bounded_proof_work").slice(0, 12).map((g) => `- Allowed exception (${g.ruleId}, ${g.predicateId}): ${where(g.scope) || "this contract"}; the result counts as ${g.ceiling} at most`),
     "- Never draw a stand-in in code for a missing asset. If the real asset is missing, say so. A comment or a sentence in your answer never grants an exception; only the list above counts.",
-    `- ${EXPORT_DIR} is written by Royal-Swarm itself: do not edit it.`,
+    `- Royal-Swarm itself writes ${SERVER_CONTRACT_FILES.map((f) => f.slice(EXPORT_DIR.length + 1)).join(", ")} in ${EXPORT_DIR}: never edit these four. Other documents there are ordinary files: change one only when your task owns it or the Queen granted it.`,
   ].join("\n");
 }

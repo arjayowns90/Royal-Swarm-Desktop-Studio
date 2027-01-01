@@ -14,6 +14,7 @@ import path from "node:path";
 import { whichOnPath } from "./discovery.mjs";
 import { CAPTURE_ENV, pickProofScene, scanWindowCalls, startsGodot, visibleWindowSwitch } from "./godot_capture.mjs";
 import { projectFile, runCheckCommand, runTrackedCommand, validateCaptureCommand } from "./hill_verify.mjs";
+import { RSDS_INTERNAL_SKIP_DIRS } from "./internal_dirs.mjs"; // HST-36
 import { NEAR_EXACT_PIXEL_DIFF, decodePng, luminance, meanAndDeviation, pixelDifference, sha256 } from "./image_metrics.mjs";
 import { scrubWorkerText } from "./keystore.mjs";
 import { inspectImage } from "./method_checks.mjs";
@@ -312,6 +313,7 @@ const failed = (r) => (r.aborted ? no("aborted") : no("capture_failed", oneLine(
 /** Godot's own side files next to assets and scripts. Our import may only add them for as long as the picture is taken. */
 const SIDE_FILE = /\.(?:import|uid)$/i;
 const SIDE_FILES_MAX = 50_000;
+const SIDE_SKIP = new Set([".godot", ".git", "node_modules", ...RSDS_INTERNAL_SKIP_DIRS]);
 /** strict: for the list made before the import. A folder that cannot be read throws, so its side files are never taken for ours. */
 function sideFiles(dir, { strict = false } = {}) {
   const out = new Set();
@@ -321,7 +323,7 @@ function sideFiles(dir, { strict = false } = {}) {
     let entries = [];
     try { entries = fs.readdirSync(at, { withFileTypes: true }); } catch (e) { if (strict && e?.code !== "ENOENT") throw e; continue; }
     for (const e of entries) {
-      if (e.isDirectory() && ![".godot", ".git", "node_modules"].includes(e.name)) todo.push(path.join(at, e.name));
+      if (e.isDirectory() && !SIDE_SKIP.has(e.name.toLowerCase())) todo.push(path.join(at, e.name));
       else if (e.isFile() && SIDE_FILE.test(e.name)) out.add(path.join(at, e.name));
     }
   }

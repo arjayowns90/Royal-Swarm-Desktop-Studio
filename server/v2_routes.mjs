@@ -298,7 +298,7 @@ export const WORKFLOW_RUN_MAX_MS = 6 * 3600_000;
  * v2.4 Wave C1: orchestrator / scheduler (objects or getters) wire real workflow runs + schedules and the Remote
  * Companion approve / deny / answer / stop handlers. activeWorkerClis() -> Set of watched CLI ids busy right now.
  */
-export function createV2Router({ hive = null, wizard = null, media = null, sendFileStream = null, authOn = undefined, dataDir, store = null, send, readBody, claimRegistry = null, noteBoard = null, orchestrator = null, scheduler = null, activeWorkerClis = null, accountStore = null, localQuotaSnapshot = null, readPlanned = null, pluginFrameToken = null, fetchImpl = null, getDiscovery = null, cliLock = null, modelUpdates = null, cliPlugins = null } = {}) {
+export function createV2Router({ hive = null, worktrees = null, wizard = null, media = null, sendFileStream = null, authOn = undefined, dataDir, store = null, send, readBody, claimRegistry = null, noteBoard = null, orchestrator = null, scheduler = null, activeWorkerClis = null, accountStore = null, localQuotaSnapshot = null, readPlanned = null, pluginFrameToken = null, fetchImpl = null, getDiscovery = null, cliLock = null, modelUpdates = null, cliPlugins = null } = {}) {
   if (typeof dataDir !== "string" || !dataDir) throw new Error("createV2Router needs a dataDir");
   if (typeof send !== "function" || typeof readBody !== "function")
     throw new Error("createV2Router needs send + readBody");
@@ -323,6 +323,8 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
     previewsLoaded = m.createPreviewManager();
     return previewsLoaded;
   });
+  /** WRK-44: does a preview run in this checkout? */
+  const previewIn = (dir) => (previewsLoaded?.list() || []).some((p) => p.status !== "failed" && (path.relative(dir, p.worktreePath) === "" || (!path.relative(dir, p.worktreePath).startsWith("..") && !path.isAbsolute(path.relative(dir, p.worktreePath)))));
   const live = (x) => { try { return (typeof x === "function" ? x() : x) || null; } catch { return null; } };
   const handoff = async () => { // v2.3: the orchestrator's live registry / board first; empty fallbacks only when none was passed in
     const claims = live(claimRegistry);
@@ -834,8 +836,8 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
         const i = await input(c === "accept" ? 1024 * 1024 : undefined); // v2.12.2: accept may carry the list of ticked files
         ownedBy(store?.studioStore?.getJob?.(b), i); // an unknown job is answered by the action itself
         if (c === "stop") return done({ job: await studio.stopJob(b, i.mode ?? "now") });
-        if (c === "resume") try { return done({ job: studio.resumeJob(b, { userInitiated: true }) }); } catch (e) { await e?.pending; throw e; } // MTH-12
-        if (c === "accept") return done(await studio.acceptJob(b, i.action, { confirmUnverified: i.confirmUnverified === true, confirmQualityUnproven: i.confirmQualityUnproven === true, confirmIncomplete: i.confirmIncomplete === true, fileChoice: i.fileChoice || null }));
+        if (c === "resume") try { await studio.wake(b); return done({ job: studio.resumeJob(b, { userInitiated: true }) }); } catch (e) { await e?.pending; throw e; } // MTH-12
+        if (c === "accept") return done(await studio.acceptWithChecklist(b, i.action, { confirmUnverified: i.confirmUnverified === true, confirmQualityUnproven: i.confirmQualityUnproven === true, confirmIncomplete: i.confirmIncomplete === true, fileChoice: i.fileChoice || null, checklist: i.checklist || null }));
         if (c === "wax-seal") { // the project's tests can take minutes: answer at once, the result arrives as studio_update
           const run = studio.sealJob(b);
           run.catch(() => {});
@@ -1046,7 +1048,7 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
       } catch (e) {
         const status = [400, 403, 404, 409, 413, 415].includes(e?.status) ? e.status : e?.status ? 500 : 400;
         if (!res.headersSent)
-          send(res, status, { error: String(e?.message || e).split("\n")[0].slice(0, 500), ...(e?.status && typeof e.code === "string" ? { code: e.code } : {}), ...(e?.jobId ? { jobId: e.jobId } : {}), ...(e?.details ? { details: e.details } : {}), ...(e?.conflicts ? { conflicts: e.conflicts } : {}), ...(e?.check ? { check: e.check } : {}) });
+          send(res, status, { error: String(e?.message || e).split("\n")[0].slice(0, 500), ...(e?.status && typeof e.code === "string" ? { code: e.code } : {}), ...(e?.jobId ? { jobId: e.jobId } : {}), ...(e?.details ? { details: e.details } : {}), ...(e?.conflicts ? { conflicts: e.conflicts } : {}), ...(e?.check ? { check: e.check } : {}), ...(e?.checklist ? { checklist: e.checklist } : {}) });
         return true;
       }
     }
@@ -1138,7 +1140,13 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
     if (m === "GET" && p === "/api/v2/previews") return ok(res, { previews: (await previews()).list() });
     if (m === "POST" && p === "/api/v2/previews/start") {
       const b = await body(req);
-      const wt = b?.worktreePath;
+      let wt = b?.worktreePath;
+      if (wt === undefined && typeof b?.workerId === "string") { // WRK-44: the page names the copy, and one that was put away is made again first
+        const project = store?.getProject?.(b.projectId);
+        if (!project?.path || !worktrees?.materialize) throw httpError(404, "unknown project");
+        wt = (await worktrees.materialize(project.path, b.workerId)).cwd;
+        hive?.keeper?.touch(b.workerId);
+      }
       if (isUnc(wt)) throw httpError(400, "UNC worktree paths are not allowed");
       const wp = await import("./worktree_preview.mjs");
       const noCmd = b?.cmd === undefined || b?.cmd === null || b?.cmd === "";
@@ -1751,5 +1759,5 @@ export function createV2Router({ hive = null, wizard = null, media = null, sendF
     try { return (await plugins()).frameDocument(id); } catch { return null; }
   }
 
-  return { handle, close, startBackground, runWorkflow, settleRuns, machineQuotas, pluginFrame, localSnapshot: () => localSnapshot() };
+  return { previewIn, handle, close, startBackground, runWorkflow, settleRuns, machineQuotas, pluginFrame, localSnapshot: () => localSnapshot() };
 }

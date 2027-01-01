@@ -10,6 +10,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { ownedPrefix } from "./temp_owner.mjs";
 
 export const AGY_ANNOTATIONS_DIR = "annotations";
 export const AGY_SUMMARIES_DB = "conversation_summaries.db";
@@ -61,23 +62,13 @@ async function fingerprint(db) {
 }
 
 const TEMP_PREFIX = "rsds-agy-";
-const STALE_TEMP_MS = 3_600_000;
-/** Remove our own temp copies a crash left behind more than an hour ago. Best effort: never throws, never looks outside the temp folder. */
-export async function sweepAgyTemp({ tmpRoot = os.tmpdir(), now = Date.now() } = {}) {
-  try {
-    for (const e of await fsp.readdir(tmpRoot, { withFileTypes: true })) {
-      if (!e.isDirectory() || !e.name.startsWith(TEMP_PREFIX) || !/^[A-Za-z0-9]{6}$/.test(e.name.slice(TEMP_PREFIX.length))) continue; // the exact shape of mkdtemp()
-      const dir = path.join(tmpRoot, e.name);
-      try { if (now - (await fsp.stat(dir)).mtimeMs > STALE_TEMP_MS) await fsp.rm(dir, { recursive: true, force: true }); } catch { /* in use or gone */ }
-    }
-  } catch { /* the next start tries again */ }
-}
-let swept = null; // once per run of the app
 
-/** Copy the database and its -wal, then read the copy. The -shm is left out on purpose: SQLite builds a new one beside the copy. */
+/**
+ * Copy the database and its -wal, then read the copy. The -shm is left out on purpose: SQLite builds a new one beside the copy. The folder names
+ * its owner (DAT-22), so sweepRuntimeTemp() deletes what a crash leaves; one of an older version names none and stays.
+ */
 async function readCopy(db) {
-  await (swept ||= sweepAgyTemp());
-  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), TEMP_PREFIX));
+  const dir = await fsp.mkdtemp(path.join(os.tmpdir(), ownedPrefix(TEMP_PREFIX)));
   let copy = null;
   try {
     const dst = path.join(dir, "summaries.db");

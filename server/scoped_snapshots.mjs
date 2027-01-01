@@ -17,6 +17,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { RSDS_INTERNAL_SKIP_DIRS } from "./internal_dirs.mjs"; // HST-36
 import { defaultCaseInsensitive, normalizeDeptPath } from "./studio_ownership.mjs";
 
 export const SNAPSHOT_DIR = "studio-snapshots";
@@ -36,7 +37,7 @@ const SHA_RE = /^[a-f0-9]{64}$/;
 
 /** Unreal's generated folders, matched with their exact spelling so a web app's own `saved/` folder still counts. */
 const UE_CHURN_DIRS = new Set(["Binaries", "Intermediate", "DerivedDataCache", "Saved"]);
-const TOOL_CHURN_DIRS = new Set([".git", "node_modules"]);
+const TOOL_CHURN_DIRS = new Set([".git", "node_modules", ...RSDS_INTERNAL_SKIP_DIRS]);
 const isChurnDir = (name) => UE_CHURN_DIRS.has(name) || TOOL_CHURN_DIRS.has(name.toLowerCase());
 
 const refuse = (error, message, extra = {}) => ({ ok: false, error, message, ...extra });

@@ -717,7 +717,7 @@ describe("5. Git Worktree Hygiene, Conflict-Before-Commit & Project Write Lock",
 
     assert.equal(path.resolve(cwds.t1), path.resolve(repo), "first thread writes in repo");
     assert.notEqual(path.resolve(cwds.t2), path.resolve(repo), "second concurrent thread automatically isolated into a worktree");
-    assert.ok(cwds.t2.startsWith(path.join(data, "worktrees")), "thread 2 cwd is inside managed worktrees dir");
+    assert.ok(path.resolve(cwds.t2).startsWith(path.join(path.resolve(repo), ".royalswarm", "wt") + path.sep), "thread 2 cwd is inside the project's managed worktrees folder");
 
     resolvers.t1();
     resolvers.t2();

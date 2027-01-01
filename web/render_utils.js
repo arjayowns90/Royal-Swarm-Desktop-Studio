@@ -559,14 +559,31 @@ export function usagePillHtml(u) {
   return `<span class="mf-usage" data-tip="${esc(`Real CLI usage for this turn: ${tip}`)}">${esc(text)}</span>`;
 }
 
-/** Queued-message chips above the composer (Send now / steer + Cancel ×). items: [{ id, text, position, attachments }]. */
+const sentClock = (at) => { const d = new Date(Number(at)); return Number(at) > 0 && Number.isFinite(d.getTime()) ? [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":") : ""; };
+/**
+ * v1.3.0 (WRK-45): buttons rest while their request runs and work again after it, whatever came back. A redraw never does that: the queue
+ * row and the chat keep what did not change, and after a failed click nothing changed. Returns what work() returns.
+ */
+export async function whileBusy(buttons, work) {
+  const all = [...buttons];
+  for (const b of all) b.disabled = true;
+  try { return await work(); } finally { for (const b of all) b.disabled = false; }
+}
+
+/**
+ * Queued-message chips above the composer (Send now / steer + Cancel ×). items: [{ id, text, position, attachments, at, group, groupSize }].
+ * v1.3.0 (WRK-45): the server says which of them go out together; the sent time is fixed text, nothing here ticks.
+ */
 export function queueChipsHtml(items) {
   const list = Array.isArray(items) ? items : [];
   if (!list.length) return "";
-  return `<span class="qchip-h">Queued for Queen Bee</span>` + list.map((q) => {
+  return `<span class="qchip-h">Queued for Queen Bee</span>` + list.map((q, i) => {
     const t = String(q.text || "").replace(/\s+/g, " ").trim();
+    const together = Number(q.groupSize) > 1;
+    const head = together && q.group !== list[i - 1]?.group ? `<span class="qchip-g">Sent together · ${esc(q.groupSize)}</span>` : "";
+    const at = sentClock(q.at);
     const short = t.length > 90 ? `${t.slice(0, 89)}…` : t;
-    return `<span class="qchip" data-qid="${esc(q.id)}"><span class="qchip-n">${esc(q.position || "")}</span><span class="qchip-t" data-tip="${esc(t.slice(0, 600))}">${esc(short || "(attachments)")}</span>${q.attachments ? `<span class="qchip-a">+${esc(q.attachments)}</span>` : ""}<button type="button" class="qchip-send" data-qsend="${esc(q.id)}" data-tip="Send now (Alt+Enter on an empty chat box sends the oldest queued message) — stops a running Queen Bee / Direct reply; bees keep working">Send now</button><button type="button" class="qchip-x" data-qcancel="${esc(q.id)}" aria-label="Cancel queued message" data-tip="Cancel">×</button></span>`;
+    return `${head}<span class="qchip${together ? " qchip-in" : ""}" data-qid="${esc(q.id)}"><span class="qchip-n">${esc(q.position || "")}</span><span class="qchip-t" data-tip="${esc(t.slice(0, 600))}">${esc(short || "(attachments)")}</span>${q.attachments ? `<span class="qchip-a">+${esc(q.attachments)}</span>` : ""}${at ? `<span class="qchip-time">sent ${esc(at)}</span>` : ""}<button type="button" class="qchip-send" data-qsend="${esc(q.id)}" data-tip="Send now (Alt+Enter on an empty chat box sends the oldest queued message) — stops a running Queen Bee / Direct reply; bees keep working">Send now</button><button type="button" class="qchip-x" data-qcancel="${esc(q.id)}" aria-label="Cancel queued message" data-tip="Cancel">×</button></span>`;
   }).join("");
 }
 

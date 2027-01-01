@@ -13,8 +13,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DIFF_CONFIG, DIFF_FLAGS, HIDDEN_NOTE, maskSecretParts } from "./diff_parts.mjs";
+import { ceilingEnv } from "./internal_dirs.mjs"; // HST-36
 import { writeFileAtomic } from "./state_store.mjs";
 import { execHiddenAsync, findGitRoot } from "./subprocess.mjs";
+import { ownedPrefix } from "./temp_owner.mjs";
 
 export const CHECKPOINTS_MAX = 50;
 export const DIFF_MAX_CHARS = 1_500_000;
@@ -38,7 +40,7 @@ export function gitEnv(env = null) {
   return { ...inherited, GIT_TERMINAL_PROMPT: "0", ...(env || {}) };
 }
 export function git(args, { cwd, env = null, timeout = 60_000, maxBuffer = 64 * 1024 * 1024, runProc = execHiddenAsync, disableFsmonitor = true } = {}) {
-  const fullEnv = gitEnv(env);
+  const fullEnv = gitEnv({ ...ceilingEnv(cwd), ...(env || {}) }); // HST-36: a checkout without its .git link never falls through to the project around it
   const prefix = disableFsmonitor ? ["--no-optional-locks", "-c", "core.fsmonitor=false"] : ["--no-optional-locks"];
   return runProc("git", [...prefix, ...args.map(String)], { cwd, env: fullEnv, timeout, maxBuffer, windowsHide: true });
 }
@@ -315,7 +317,7 @@ async function treeEntries(root, tree) {
  */
 async function ignoredBefore(root, tree, entries, paths) {
   const rules = entries.filter((e) => e.mode.startsWith("100") && /(?:^|\/)\.gitignore$/i.test(e.path)).map((e) => e.path);
-  const box = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-ignore-")); const idx = tempIndexPath();
+  const box = fs.mkdtempSync(path.join(os.tmpdir(), ownedPrefix("hmd-ignore-"))); const idx = tempIndexPath();
   try {
     const must = async (args, opts) => { const r = await git(args, opts); if (!r.ok) throw new Error((r.stderr || r.error || "git failed").trim().slice(0, 200)); return r.stdout; };
     await must(["init", "-q", "--template="], { cwd: box });

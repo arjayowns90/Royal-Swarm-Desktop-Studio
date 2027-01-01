@@ -10,6 +10,7 @@ import crypto from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { cleanHttpUrl } from "./browser_store.mjs";
 import { safeSlice } from "./context_meter.mjs"; // v1.2.1 (B2): a cut never leaves half an emoji
+import { ownedPrefix } from "./temp_owner.mjs";
 
 const CHROME_EPOCH_OFFSET_MS = 11644473600000; // ms between 1601-01-01 and 1970-01-01
 
@@ -186,7 +187,7 @@ export function readChromiumBookmarksFile(filePath, sourceLabel = "", { onProble
  */
 function withTempSqliteCopy(dbFilePath, fn) {
   if (!dbFilePath || !fs.existsSync(dbFilePath) || !fs.statSync(dbFilePath).size) return null; // nothing there, or nothing in it yet
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-bimp-"));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), ownedPrefix("hmd-bimp-")));
   const dst = path.join(tmpDir, `db_${crypto.randomBytes(4).toString("hex")}.sqlite`);
   let db = null;
   try {

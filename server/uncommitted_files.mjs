@@ -10,6 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { git, gitEnv, headCommit, repoRoot } from "./checkpoints.mjs";
+import { MANAGED_DIR } from "./internal_dirs.mjs";
 import { PRIVATE_KEY, SECRET_TEXT, isSourceCode, secretName, secretText } from "./secret_patterns.mjs";
 import { spawnHidden } from "./subprocess.mjs";
 
@@ -339,7 +340,8 @@ export async function listUncommitted(projectPath, { ownFiles = [], scan = true 
     if (!pre.ok) throw fail(errText(pre, "git rev-parse failed"), 500);
     mine = new Set(ownFiles.map((f) => pre.stdout.replace(/\r?\n$/, "") + f));
   }
-  const all = parseStatus(r.stdout).filter((f) => !mine.has(f.path)); // unchanged copies the server wrote itself (docs/production)
+  const ours = (f) => f.state === "new" && !f.staged && f.path.split("/").some((d) => d.toLowerCase() === MANAGED_DIR); // WRK-44: our own checkouts, also when the exclude line is gone
+  const all = parseStatus(r.stdout).filter((f) => !mine.has(f.path) && !ours(f)); // and unchanged copies the server wrote itself (docs/production)
   const told = (word) => r.stdout.split("\0").find((l) => l.startsWith(`# branch.${word} `))?.slice(`# branch.${word} `.length) || null; // from the same answer as the files
   const startBlocked = told("oid") === "(initial)" ? NO_COMMIT : null;
   const on = { ref: told("head") && told("head") !== "(detached)" ? `refs/heads/${told("head")}` : null, head: startBlocked ? null : told("oid") };

@@ -41,7 +41,7 @@ export function createUpdateUi({ button, api, toast, confirmStart = async () => 
     const act = e.target.closest?.("[data-upd]")?.dataset.upd; if (!act) return;
     if (act === "close") { last = { stage: "idle" }; drop(); }
     else if (act === "retry") start();
-    else if (act === "cancel") { e.target.disabled = true; try { await api("/api/updates/cancel", {}); } catch { /* it just finished: the next event says so */ } }
+    else if (act === "cancel") { e.target.disabled = true; try { await api("/api/updates/cancel", {}); } catch { /* it just finished: the next event says so */ } finally { e.target.disabled = false; } }
     else if (act === "restart") { // v2.1.4: stop the working bees now (their tasks are saved and resume after the restart)
       e.target.disabled = true;
       try { await api("/api/updates/restart-now", {}); } catch (err) { e.target.disabled = false; toast(`Could not restart: ${err?.message || err}`, { ms: 2600 }); }

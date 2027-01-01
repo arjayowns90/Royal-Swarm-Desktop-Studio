@@ -18,6 +18,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { openTestTemp } from "../server/temp_owner.mjs";
 import { runGuardsGate, TIME_BUDGET_MS } from "./run_guards.mjs";
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -95,6 +96,9 @@ export function tierFiles(root = REPO_ROOT) {
   return out;
 }
 
+/** The exit code of a run: the tests' own failure first. A temp folder that could not be deleted fails a run that passed (DAT-22). */
+export const runExitCode = (results, leftover, mode) => (mode === "all" ? (results.some(([, s]) => s !== 0) ? 1 : 0) : results[0][1]) || (leftover ? 1 : 0);
+
 export function tierConcurrency(tier) {
   return tier === "browser" ? 1 : Math.max(2, Math.min(os.availableParallelism?.() || 4, 8));
 }
@@ -131,11 +135,16 @@ if (isMain) {
     const r = spawnSync(process.execPath, ["--test", `--test-concurrency=${tierConcurrency(t)}`, ...tiers[t]], { cwd: REPO_ROOT, stdio: "inherit", windowsHide: true });
     return r.error ? 1 : (r.status ?? 1);
   };
-  if (tier !== "all") process.exit(runTier(tier));
-  const results = modeTiers.map((t) => {
-    console.log(`\n=== test:all -> ${t} (${tiers[t].length} files, --test-concurrency=${tierConcurrency(t)}) ===`);
-    return [t, runTier(t)];
-  });
+  const temp = openTestTemp(); // DAT-22: every tier runs in one temp folder of this process, which goes whatever happened in it
+  let results; let leftover = null;
+  try {
+    results = modeTiers.map((t) => {
+      if (tier === "all") console.log(`\n=== test:all -> ${t} (${tiers[t].length} files, --test-concurrency=${tierConcurrency(t)}) ===`);
+      return [t, runTier(t)];
+    });
+  } finally { leftover = temp.close(); }
+  if (leftover) console.error(`\ntest:${tier}: FAILED - ${leftover}`);
+  if (tier !== "all") process.exit(runExitCode(results, leftover, tier));
   console.log(`\ntest:all: ${results.map(([t, s]) => `${t} ${s === 0 ? "passed" : `FAILED (exit ${s})`}`).join(", ")}`);
-  process.exit(results.some(([, s]) => s !== 0) ? 1 : 0);
+  process.exit(runExitCode(results, leftover, tier));
 }

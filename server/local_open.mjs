@@ -241,11 +241,11 @@ const isBlockedWorktreePath = (rel) => rel.split(/[\\/]+/).some((seg) => {
   const s = seg.replace(/[. ]+$/, "").toLowerCase(); // Windows ignores trailing dots / spaces
   return WORKTREE_BLOCKED_FOLDERS.has(s) || (SECRET_FILE_RE.test(s) && !ENV_TEMPLATE_RE.test(s));
 });
-/** Is `abs` (as written, links not resolved) inside worktreesDir? */
-function inWorktrees(abs, worktreesDir, platform) {
-  if (!worktreesDir) return false;
-  const real = realOrNull(worktreesDir);
-  return inside(abs, worktreesDir, platform) || Boolean(real && inside(abs, real, platform));
+/** Every folder that holds checkouts: one path or a list of them (v1.3.0: one .royalswarm per project, and the old place in the data folder). */
+const strictRoots = (worktreesDir) => (Array.isArray(worktreesDir) ? worktreesDir : [worktreesDir]).filter((d) => typeof d === "string" && d);
+/** The one of them `abs` (as written, links not resolved) lies in, or null. A folder that does not exist yet still counts by its name, so it blocks nothing else. */
+function strictRootOf(abs, worktreesDir, platform) {
+  return strictRoots(worktreesDir).find((d) => { const real = realOrNull(d); return inside(abs, d, platform) || Boolean(real && inside(abs, real, platform)); }) || null;
 }
 /** Real path of worktreesDir, or 403 when it is missing or is itself a link / junction: it must be a real folder inside dataDir. */
 function realWorktreesDir(worktreesDir, platform) {
@@ -287,10 +287,12 @@ export function resolveVizFile(raw, { roots = [], worktreesDir = null, maxBytes 
   if (!VIZ_EXTENSIONS.includes(effectiveExtension(s))) throw httpError(415, "only .html / .htm visualizations can be shown");
   const abs = path.resolve(s);
   const okRoots = roots.map((r) => ({ lexical: path.resolve(r), real: realOrNull(r) })).filter((r) => r.real);
-  const inWt = inWorktrees(abs, worktreesDir, platform); // v2.8.1
+  const inWt = strictRootOf(abs, worktreesDir, platform); // v2.8.1
   if (!inWt && !okRoots.some((r) => inside(abs, r.lexical, platform) || inside(abs, r.real, platform))) throw httpError(403, "outside the allowed visualization folders");
-  const real = inWt ? containedWorktreeFile(abs, worktreesDir, platform) : realOrNull(abs);
+  let real = inWt ? containedWorktreeFile(abs, inWt, platform) : realOrNull(abs);
   if (!real) throw httpError(404, "visualization file not found");
+  const ledTo = inWt ? null : strictRootOf(real, worktreesDir, platform); // HST-36: a link in the project may lead into a copy
+  if (ledTo) real = containedWorktreeFile(real, ledTo, platform);
   if (!inWt && !okRoots.some((r) => inside(real, r.real, platform))) throw httpError(403, "visualization resolves outside the allowed folders (symlink)");
   if (!VIZ_EXTENSIONS.includes(effectiveExtension(real))) throw httpError(415, "only .html / .htm visualizations can be shown");
   let st;
@@ -317,7 +319,8 @@ export function assertContainedReadableFile(abs, { allowedRoots = [], attachment
     if (!attReal || !inside(real, attReal, platform)) throw httpError(403, "path resolves outside attachments folder");
     return real;
   }
-  if (inWorktrees(resolvedAbs, worktreesDir, platform)) return containedWorktreeFile(resolvedAbs, worktreesDir, platform);
+  const strict = strictRootOf(resolvedAbs, worktreesDir, platform); // HST-36: before the project rule, because .royalswarm lies inside the project
+  if (strict) return containedWorktreeFile(resolvedAbs, strict, platform);
   const okRoots = (Array.isArray(allowedRoots) ? allowedRoots : [])
     .filter((r) => typeof r === "string" && r.trim())
     .map((r) => ({ lexical: path.resolve(r), real: realOrNull(r) }))
@@ -350,6 +353,8 @@ export function assertContainedReadableFile(abs, { allowedRoots = [], attachment
   if (!okRoots.some((r) => inside(real, r.real, platform))) {
     throw httpError(403, "path resolves outside allowed project folders");
   }
+  const ledTo = strictRootOf(real, worktreesDir, platform); // HST-36: the rule goes by what the path leads to, not by how it is written
+  if (ledTo) return containedWorktreeFile(real, ledTo, platform);
   if (typeof sensitiveCheck === "function") {
     if (sensitiveCheck(real) || sensitiveCheck(path.dirname(real))) {
       throw httpError(403, "access to sensitive path is forbidden");

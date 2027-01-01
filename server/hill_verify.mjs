@@ -16,6 +16,7 @@ import { nonRenderingSwitch } from "./headless_rules.mjs";
 import { isUncPath } from "./local_open.mjs";
 import { spawnTracked, stopRun } from "./runners.mjs";
 import { resolveDirectCommand } from "./subprocess.mjs";
+import { ownedPrefix } from "./temp_owner.mjs";
 
 export const VERIFIER_TIMEOUT_CEILING_SEC = 600;
 export const VERIFIER_DEFAULT_TIMEOUT_SEC = 120;
@@ -395,7 +396,7 @@ export function findFfmpeg(selected = null, { which = whichOnPath } = {}) {
 const ffmpegCommand = (ffmpegPath, args) => ({ file: ffmpegPath, args: [...FFMPEG_BASE, ...args], timeoutMs: 120_000, maxOutputBytes: VERIFIER_MAX_OUTPUT_BYTES });
 
 async function withTempDir(fn) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-verify-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), ownedPrefix("hmd-verify-")));
   try { return await fn(dir); } finally { try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }); } catch { /* the OS cleans temp */ } }
 }
 

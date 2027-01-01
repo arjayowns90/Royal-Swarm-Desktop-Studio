@@ -31,10 +31,13 @@ export async function run(ctx) {
   for (const step of ["store.updateSettings(patch)", "toolCooldowns.publish()", "applySafety()", "orchestrator.pumpSlots()", "orchestrator.wakeGuardWaiters()", 'reason: "settings"', 'reason: "model_pins"', 'reason: "plan_labels"'])
     need(RULE.registry, shared.includes(step), `${IDX}: applySettingsPatch() must keep ${step}`);
   for (const name of ["settings", "safety", "priority", "protocol", "context", "metrics"]) need(RULE.registry, new RegExp(`send\\(res, 200, (?:await )?sharedApply\\.${name}\\(`).test(idx), `${IDX}: the ${name} route must go through sharedApply.${name}()`);
-  for (const name of ["settings", "safety", "protocol", "context", "metrics", "priority", "studio", "proofBudget"]) need(RULE.registry, new RegExp(`\\b${name}: \\([^)]*\\) => sharedApply\\.${name}\\(`).test(idx), `${IDX}: a card's ${name} change must go through sharedApply.${name}()`);
+  for (const name of ["settings", "safety", "protocol", "context", "metrics", "priority", "studio", "proofBudget", "checklistArt"]) need(RULE.registry, new RegExp(`\\b${name}: \\([^)]*\\) => sharedApply\\.${name}\\(`).test(idx), `${IDX}: a card's ${name} change must go through sharedApply.${name}()`);
   need(RULE.registry, !/\bstore\.(?:updateSettings|setSafety|setPriority|setProtocol|setContextSettings|updateProject|state\.settings\s*=)/.test(act) && !/\bfs\b/.test(act), `${ACT}: a card never writes the store itself`);
   const prio = body(src("server/state_store.mjs"), "setPriority({");
   need(RULE.registry, prio.indexOf("isKnownProvider") >= 0 && prio.indexOf("isKnownProvider") < prio.indexOf("this.state."), "server/state_store.mjs: setPriority() must refuse an unknown provider before it changes anything");
+
+  const artEntry = act.slice(act.indexOf("const artChecklist = {"), act.indexOf("\n};", act.indexOf("const artChecklist = {")));
+  need(RULE.registry, /id: "art_checklist"[^\n]*tier: "confirm", scope: "project"[^\n]*undo: false/.test(artEntry) && /return \[artStateOf\(s\.contract\), s\.revision, s\.contractHash\]/.test(artEntry), `${ACT}: the art checklist is a confirm card without Undo, bound to the contract it was made for`);
 
   // ---- ACT-02: the names are control markers everywhere, quotes do not count, and offering never applies
   for (const [rel, name] of Object.entries(MARKER_LISTS)) need(RULE.consent, /\bAPP_LOOKUP\|APP_ACTIONS\b/.test(line(src(rel), `const ${name}`)), `${rel}: ${name} must list APP_LOOKUP and APP_ACTIONS`);

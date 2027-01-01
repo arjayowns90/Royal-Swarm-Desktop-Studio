@@ -19,7 +19,7 @@ import { execHiddenAsync } from "../server/subprocess.mjs";
 import { GITHUB_MAX_FILE_BYTES, listUncommitted, saveTicked } from "../server/uncommitted_files.mjs";
 import { createV2Router } from "../server/v2_routes.mjs";
 import { auditBatchChanges } from "../server/wave_planner.mjs";
-import { T, closeAll, git, json, makeHive, makeRepo, script, until, write } from "./v2120_studio_rig.mjs";
+import { T, closeAll, dropAfter, git, json, makeHive, makeRepo, script, until, write } from "./v2120_studio_rig.mjs";
 
 const lfs = (await execHiddenAsync("git", ["lfs", "version"], {})).ok;
 const routers = [];
@@ -134,8 +134,8 @@ describe("35 and 45. what could not be read is never called clean", { concurrenc
     const r = scan(dir, ["ui/le.gd", "ui/be.gd", "ui/big.gd", "ui/bin.gd", "ui/data.pck", "gone/x.gd"]); assert.deepEqual(r.hits.map((h) => [h.file, h.line]), [["ui/le.gd", 2], ["ui/be.gd", 1], ["ui/big.gd", 1]]); assert.equal(r.truncated, false);
     assert.equal(decodeText(utf16("\u4e16", true)), "\u4e16"); assert.equal(decodeText(Buffer.from([0xff, 0xfe, 0x41, 0, 0x42])), "A", "half a sign at the end hides nothing");
   });
-  test("a locked and an oversized script are named, the readable ones still count, and an exception answers for its files", async () => {
-    const dir = await makeRepo(); write(dir, "ui/ok.gd", "draw_rect(x)\n"); write(dir, "ui/locked.gd", "draw_rect(x)\n"); write(dir, "ui/locked.bin", "x"); write(dir, "ui/huge.gd", ""); fs.truncateSync(path.join(dir, "ui/huge.gd"), 17 * 1024 * 1024); const files = ["ui/ok.gd", "ui/locked.gd", "ui/huge.gd", "ui/locked.bin"];
+  test("a locked and an oversized script are named, the readable ones still count, and an exception answers for its files", async (t) => {
+    const dir = await makeRepo(); dropAfter(t, dir); write(dir, "ui/ok.gd", "draw_rect(x)\n"); write(dir, "ui/locked.gd", "draw_rect(x)\n"); write(dir, "ui/locked.bin", "x"); write(dir, "ui/huge.gd", ""); fs.truncateSync(path.join(dir, "ui/huge.gd"), 17 * 1024 * 1024); const files = ["ui/ok.gd", "ui/locked.gd", "ui/huge.gd", "ui/locked.bin"];
     const free = lockFile("locked.gd"); try {
       const r = scan(dir, files); assert.deepEqual(r.blocks.map((b) => b.file), ["ui/ok.gd"]); assert.deepEqual(r.hits.find((h) => h.key === LIMIT_KEY)?.rest, ["ui/locked.gd", "ui/huge.gd"]);
       const grant = { ruleId: "NO-RECTS", predicateId: "registered_vector_or_hud", scope: { paths: ["ui/**"] } }; assert.deepEqual(scan(dir, files, { grants: [grant] }).hits, []);
@@ -257,13 +257,13 @@ describe("33. a project that is a folder of its repository", { concurrency: 2 },
 
 describe("40 and 51. files over 100 MB", { concurrency: 1 }, () => {
   const huge = (dir, rel) => { write(dir, rel, ""); fs.truncateSync(path.join(dir, rel), GITHUB_MAX_FILE_BYTES + 1); };
-  test("the job's branch never gets one: it is named, nothing is committed, and the job goes on when it is gone", async () => {
-    const h = await makeHive({ run: script() }); const w = h.worktrees; const wt = await w.create(h.dir, "job-x"); const head = await git(wt.path, "rev-parse", "HEAD"); huge(wt.path, "build/out.pck"); write(wt.path, "ui/ok.txt", "ok\n");
+  test("the job's branch never gets one: it is named, nothing is committed, and the job goes on when it is gone", async (t) => {
+    const h = await makeHive({ run: script() }); dropAfter(t, h.dir); const w = h.worktrees; const wt = await w.create(h.dir, "job-x"); const head = await git(wt.path, "rev-parse", "HEAD"); huge(wt.path, "build/out.pck"); write(wt.path, "ui/ok.txt", "ok\n");
     const save = () => w.commitSnapshot(h.dir, "job-x", "Studio integration", { refuseLarge: true }); await assert.rejects(save(), (e) => e.status === 409 && e.code === "file_too_large" && /build\/out\.pck \(101 MB\)/.test(e.message) && !/[A-Z]:[\\/]/.test(e.message)); assert.equal(await git(wt.path, "rev-parse", "HEAD"), head); assert.equal(await git(wt.path, "diff", "--cached", "--name-only"), ""); assert.ok(fs.existsSync(path.join(wt.path, "build/out.pck")), "nothing is deleted");
     fs.rmSync(path.join(wt.path, "build/out.pck")); assert.equal((await save()).committed, true);
   });
-  test("a reading bee leaves a build in the job's folder: the seal names it, and after it is deleted the job is merged", async () => {
-    const h = await makeHive({ run: script({ plans: { UI: [T("Edit"), T("Look", { needs: ["Edit"], taskType: "audit", readOnly: true })] }, worker: (o, rec) => { if (rec.task !== "Look") return undefined; huge(o.cwd, "build/out.pck"); return "looked"; } }) });
+  test("a reading bee leaves a build in the job's folder: the seal names it, and after it is deleted the job is merged", async (t) => {
+    const h = await makeHive({ run: script({ plans: { UI: [T("Edit"), T("Look", { needs: ["Edit"], taskType: "audit", readOnly: true })] }, worker: (o, rec) => { if (rec.task !== "Look") return undefined; huge(o.cwd, "build/out.pck"); return "looked"; } }) }); dropAfter(t, h.dir);
     await h.go(); const job = await settled(h); assert.match(JSON.stringify(h.studio.job(job.id).waxSeal), /build\/out\.pck/); const it = h.spent(job.id).integration; assert.equal(await git(it.path, "log", "--all", "--oneline", "--", "build/out.pck"), ""); fs.rmSync(path.join(it.path, "build/out.pck"));
     await h.studio.sealJob(job.id); assert.equal(await h.show("ui/Edit.txt", it.branch), "Edit");
   });
@@ -271,17 +271,17 @@ describe("40 and 51. files over 100 MB", { concurrency: 1 }, () => {
   const ownFilters = (t) => { for (const [k, v] of [["GIT_CONFIG_GLOBAL", path.join(os.tmpdir(), "rsds-no-such-gitconfig")], ["GIT_CONFIG_NOSYSTEM", "1"]]) { const was = process.env[k]; process.env[k] = v; t.after(() => { if (was === undefined) delete process.env[k]; else process.env[k] = was; }); } };
   test("a Git LFS filter that hands the file on as it is keeps nothing: no way to commit takes it", async (t) => {
     ownFilters(t);
-    const h = await makeHive({ run: script() }); const w = h.worktrees; for (const [k, v] of [["clean", "cat"], ["smudge", "cat"]]) await git(h.dir, "config", `filter.lfs.${k}`, v); await commit(h, { ".gitattributes": "*.pck filter=lfs -text\n" }); const head = () => git(h.dir, "rev-parse", "HEAD"); const was = await head(); const tooBig = (e) => e.status === 409 && ["file_too_large", "file_locked"].includes(e.code) && /build\/out\.pck/.test(e.message);
+    const h = await makeHive({ run: script() }); dropAfter(t, h.dir); const w = h.worktrees; for (const [k, v] of [["clean", "cat"], ["smudge", "cat"]]) await git(h.dir, "config", `filter.lfs.${k}`, v); await commit(h, { ".gitattributes": "*.pck filter=lfs -text\n" }); const head = () => git(h.dir, "rev-parse", "HEAD"); const was = await head(); const tooBig = (e) => e.status === 409 && ["file_too_large", "file_locked"].includes(e.code) && /build\/out\.pck/.test(e.message);
     huge(h.dir, "build/out.pck"); const list = await listUncommitted(h.dir); await assert.rejects(saveTicked(h.dir, { paths: ["build/out.pck"], fingerprint: list.fingerprint }), tooBig, "the file card"); await assert.rejects(gitCommit(h.dir, { message: "x", stageAll: true }), tooBig, "the Git panel"); assert.equal(await head(), was); await git(h.dir, "reset", "-q"); fs.rmSync(path.join(h.dir, "build"), { recursive: true });
     const wt = await w.create(h.dir, "job-p"); huge(wt.path, "build/out.pck"); await assert.rejects(w.commitSnapshot(h.dir, "job-p", "x", { refuseLarge: true }), tooBig, "the branch of a job"); await assert.rejects(w.merge(h.dir, "job-p", {}), (e) => e.status === 409, "a merge"); assert.equal(await head(), was); assert.equal(await git(h.dir, "log", "--all", "--oneline", "--", "build/out.pck"), "");
   });
   test("a filter that stores half a file or a made-up pointer is no Git LFS either", async (t) => {
     ownFilters(t);
-    const h = await makeHive({ run: script() }); await commit(h, { ".gitattributes": "*.pck filter=lfs -text\n" }); const wt = await h.worktrees.create(h.dir, "job-q"); huge(wt.path, "out.pck"); const save = () => h.worktrees.commitSnapshot(h.dir, "job-q", "x", { refuseLarge: true });
+    const h = await makeHive({ run: script() }); dropAfter(t, h.dir); await commit(h, { ".gitattributes": "*.pck filter=lfs -text\n" }); const wt = await h.worktrees.create(h.dir, "job-q"); huge(wt.path, "out.pck"); const save = () => h.worktrees.commitSnapshot(h.dir, "job-q", "x", { refuseLarge: true });
     for (const clean of ["echo not-a-pointer", "head -c 50"]) { await git(h.dir, "config", "filter.lfs.clean", clean); await assert.rejects(save(), (e) => e.code === "file_too_large", clean); }
   });
-  test("a real Git LFS file is small in Git, so the branch takes it", { skip: !lfs && "Git LFS is not installed here" }, async () => {
-    const h = await makeHive({ run: script() }); for (const [k, v] of [["clean", "git-lfs clean -- %f"], ["smudge", "git-lfs smudge -- %f"], ["process", "git-lfs filter-process"], ["required", "true"]]) await git(h.dir, "config", `filter.lfs.${k}`, v);
+  test("a real Git LFS file is small in Git, so the branch takes it", { skip: !lfs && "Git LFS is not installed here" }, async (t) => {
+    const h = await makeHive({ run: script() }); dropAfter(t, h.dir); for (const [k, v] of [["clean", "git-lfs clean -- %f"], ["smudge", "git-lfs smudge -- %f"], ["process", "git-lfs filter-process"], ["required", "true"]]) await git(h.dir, "config", `filter.lfs.${k}`, v);
     await commit(h, { ".gitattributes": "*.pck filter=lfs diff=lfs merge=lfs -text\n" }); const wt = await h.worktrees.create(h.dir, "job-l"); huge(wt.path, "build/out.pck"); assert.equal((await h.worktrees.commitSnapshot(h.dir, "job-l", "x", { refuseLarge: true })).committed, true); assert.ok(Number(await git(wt.path, "cat-file", "-s", "HEAD:build/out.pck")) < 1000);
   });
 });

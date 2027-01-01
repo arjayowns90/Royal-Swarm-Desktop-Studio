@@ -5,6 +5,7 @@ import { test, describe, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import * as CI from "../server/chat_import.mjs";
@@ -423,12 +424,16 @@ describe("V2M-09: cleanup of what an earlier version imported", () => {
     } finally { fs.promises.readFile = real; }
   });
 
-  test("old temp copies are swept, only ours and only after an hour", async () => {
-    const dir = tmp("sweep"); const old = new Date(Date.now() - 2 * 3_600_000);
-    const make = (name, aged) => { const d = path.join(dir, name); fs.mkdirSync(d); fs.writeFileSync(path.join(d, "summaries.db"), "x"); if (aged) fs.utimesSync(d, old, old); };
-    make("rsds-agy-old123", true); make("rsds-agy-new123", false); make("other-old123", true); make("rsds-agy-notes-of-mine", true); fs.writeFileSync(path.join(dir, "rsds-agy-file12"), "x"); fs.utimesSync(path.join(dir, "rsds-agy-file12"), old, old);
-    await META.sweepAgyTemp({ tmpRoot: dir }); assert.deepEqual(fs.readdirSync(dir).sort(), ["other-old123", "rsds-agy-file12", "rsds-agy-new123", "rsds-agy-notes-of-mine"]);
-    await META.sweepAgyTemp({ tmpRoot: path.join(dir, "none") });
+  test("DAT-22: a temp folder that names no owner is never deleted, however old it is; one of an ended run goes at the start", async () => {
+    const { home, data, store } = setup({ claude: false }); const dataRoot = agyDir(home); store.close(); const box = tmp("sweep"); const old = new Date(Date.now() - 5 * 3_600_000); const keep = Object.fromEntries(["TEMP", "TMP", "TMPDIR"].map((k) => [k, process.env[k]]));
+    const noOwner = ["rsds-agy-old123", "hmd-blind-review-Abc123", "hmd-fresh-start-Abc123", "hmd-notepad-Abc123"]; const ended = spawnSync(process.execPath, ["-e", ""], { windowsHide: true }).pid;
+    for (const name of [...noOwner, `rsds-agy-${ended}-abcDEF`]) { const d = path.join(box, name); fs.mkdirSync(d); fs.writeFileSync(path.join(d, "x.md"), "x"); fs.utimesSync(d, old, old); }
+    for (const k of Object.keys(keep)) process.env[k] = box;
+    try {
+      const fresh = await import(`../server/agy_metadata.mjs?ownerless=${Date.now()}`); await fresh.readAgySummaries(dataRoot, { fresh: true }); // the first read of a run of the app
+      const app = await bootApp(home, data); try { for (let i = 0; i < 300 && fs.existsSync(path.join(box, `rsds-agy-${ended}-abcDEF`)); i++) await new Promise((ok) => setTimeout(ok, 10)); } finally { await app.close(); }
+      const left = fs.readdirSync(box); for (const name of noOwner) assert.ok(left.includes(name), `${name} stays`); assert.ok(!left.includes(`rsds-agy-${ended}-abcDEF`), "its owner ended");
+    } finally { for (const [k, v] of Object.entries(keep)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } }
   });
 
   test("nothing to clean: no file is opened, the marker is set in memory; the real home is off limits in tests", async () => {

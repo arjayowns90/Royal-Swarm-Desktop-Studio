@@ -102,7 +102,7 @@ describe("card revisions and the restart after an update", () => {
 
   test("work resumed after an update goes behind waiting card answers, and the answers go out although another card is open", async () => {
     const t = setup(); t.ask("Still open?");
-    const sent = []; const drain = t.orch.dispatchItem.bind(t.orch); t.orch.dispatchItem = (tid, item, o) => { sent.push(item.text); return drain(tid, item, o); };
+    const sent = []; const drain = t.orch.dispatchItems.bind(t.orch); t.orch.dispatchItems = (tid, items, o) => { sent.push(...items.map((x) => x.text)); return drain(tid, items, o); };
     t.orch.resumeAfterUpdate({ threads: [{ threadId: t.tid, held: false, bees: [], turns: [{ text: "turn one", options: {} }, { text: "turn two", options: {} }, { text: "turn three", options: {} }], queued: [{ text: "answer A", bypassHold: true }, { text: "answer B", bypassHold: true }, { text: "typed earlier" }] }] });
     await t.idle();
     assert.deepEqual(sent, ["answer A", "answer B"]);

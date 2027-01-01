@@ -1,5 +1,5 @@
 // Mechanism: Production Methods — exceptions are mandatory data, only the server grants them, proof comes before scaling, the
-// verdict has one order and a merge is never a proof (docs/DESIGN_RULES.md MTH-01..MTH-14). Structure and pure self-tests only:
+// verdict has one order and a merge is never a proof (docs/DESIGN_RULES.md MTH-01..MTH-15). Structure and pure self-tests only:
 // anything with files, git, a database or fake bees lives in tests/v290_methods_and_gate.test.mjs.
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,7 +9,7 @@ import { blockAfter, matchParen, stripJsComments, verdict } from "./_scan.mjs";
 export const guardMeta = {
   id: "methods",
   mechanism: "Production Methods",
-  rules: ["methods:contract-and-exceptions", "methods:server-only-grants", "methods:rejected-methods-stay-out", "methods:one-admission", "methods:detectors-and-obligations", "methods:current-real-capture", "methods:verdict-order", "methods:merge-is-not-proof", "methods:only-new-findings-count", "methods:unread-is-open", "methods:left-check-survives", "methods:expired-resume-waits", "methods:asset-debt-ends-by-budget", "methods:limit-has-no-measure"],
+  rules: ["methods:contract-and-exceptions", "methods:server-only-grants", "methods:rejected-methods-stay-out", "methods:one-admission", "methods:detectors-and-obligations", "methods:current-real-capture", "methods:verdict-order", "methods:merge-is-not-proof", "methods:only-new-findings-count", "methods:unread-is-open", "methods:left-check-survives", "methods:expired-resume-waits", "methods:asset-debt-ends-by-budget", "methods:limit-has-no-measure", "methods:checklist-one-click"],
 };
 
 const METHODS = "server/methods.mjs"; const GATE = "server/production_gate.mjs"; const CHECKS = "server/method_checks.mjs"; const STUDIO = "server/studio.mjs"; const ORCH = "server/orchestrator.mjs"; const ROUTES = "server/v2_routes.mjs"; const DB = "server/db_store.mjs";
@@ -66,7 +66,21 @@ export async function run(ctx) {
     need(/g\.revision === rev\.revision && !g\.revokedAt && !\(g\.expiresAt && g\.expiresAt <= now\(\)\)/.test(gate), `${GATE}: a grant ends with its revision, its time or a revoke`);
     need(/!alive\(g, rev\)/.test(fn(gate, "evaluateGrants")), `${GATE}: evaluateGrants() must ask alive() at every use`);
     for (const [rel, text] of [[METHODS, methods], [GATE, gate], [CHECKS, checks], [STUDIO, studio], [ORCH, orch]]) need(!/METHOD_OK/.test(text), `${rel}: a marker in code must never count as permission`);
-    need(/matchesGlob\(file, EXPORT_DIR\)/.test(fn(checks, "runDetectors")), `${CHECKS}: a bee's edit of docs/production must be refused`);
+    need(/isServerContractFile\(file, root\)/.test(fn(checks, "runDetectors")), `${CHECKS}: a bee's edit of a contract file must be refused`);
+    // v1.3.0: four layers, one answer
+    const own = src("server/studio_ownership.mjs"); const M = await load(METHODS); const wt = src(TREES);
+    need(M.SERVER_CONTRACT_FILES.join() === "docs/production/methods.json,docs/production/assets.json,docs/production/PRODUCTION_METHODS.md,docs/production/baseline.json", "server/contract_files.mjs: exactly the four contract files are locked");
+    for (const f of ["docs/production/methods.json", "DOCS\\Production\\Assets.JSON", "./docs/production/baseline.json", "docs/production/methods.json.", "docs/production/methods.json ", "docs/production/methods.json::$DATA", "docs/x/../production/production_methods.md"]) need(M.isServerContractFile(f), `server/contract_files.mjs: "${f}" is a contract file`);
+    for (const f of ["docs/production/plan.md", "docs/methods.json", "docs/production"]) need(!M.isServerContractFile(f), `server/contract_files.mjs: "${f}" is an ordinary path`);
+    const C = await import(`data:text/javascript,${encodeURIComponent(ctx.text("server/contract_files.mjs") || "")}`); // only Node built-ins, so the very text that is checked runs
+    for (const f of ["../docs/production/methods.json", "a/../../docs/production/methods.json", "../x/docs/production/baseline.json"]) need(!C.isServerContractFile(f), `server/contract_files.mjs: "${f}" leads out of the project`);
+    need(C.isServerContractFile("\\\\server\\share\\game\\docs\\production\\methods.json") && C.isServerContractFile("\\\\?\\UNC\\server\\share\\docs\\production\\assets.json"), "server/contract_files.mjs: a network path is an absolute path");
+    need(M.isProductionDoc("docs/production/plan.md") && M.isProductionDoc("docs/production/a/b.TXT") && !["docs/production/PRODUCTION_METHODS.md", "docs/production/a.json", "docs/plan.md", "docs/production/*.md", "docs/production/../a.md"].some((f) => M.isProductionDoc(f)), "server/contract_files.mjs: isProductionDoc() is for exact .md and .txt documents only");
+    need(/!isServerContractFile\(f, root\)/.test(fn(gate, "repairFilesOf")), `${GATE}: a repair never names a contract file`);
+    for (const name of ["merge", "integrate"]) need(/const edits = await contractEdits\([^\n]*\n\s*if \(edits\.length\) throw contractRefusal\(/.test(fn(wt, name)), `${TREES}: ${name}() must refuse changed contract files, also without a seed`);
+    need(/"merge-base", target, candidate/.test(fn(wt, "contractEdits")) && /"--no-renames"/.test(fn(wt, "contractEdits")) && /if \(!seed\) return files;/.test(fn(wt, "contractEdits")), `${TREES}: contractEdits() looks from the merge base, and a deletion or rename counts`);
+    need(/\|\| isServerContractFile\(violation\.path\) \|\| isServerContractFile\(file\.path\)\) return false;/.test(fn(own, "coveredByGrant")), "server/studio_ownership.mjs: no grant covers a contract file");
+    need(/isServerContractFile\(/.test(fn(studio, "arbitrateShared")) && /isServerContractFile\(/.test(fn(studio, "checkShared")), `${STUDIO}: a request and a shared file are never a contract file`);
     // v2.9.1: worktrees get the approved files, a diff hides them only while unchanged, and a merge leaves them behind
     const trees = src(TREES); const index = src("server/index.mjs"); const merge = fn(trees, "merge");
     need(/createWorktreeManager\(\{ dataDir, productionFiles: /.test(index), "server/index.mjs: worktrees must be created with the approved production files");
@@ -268,6 +282,43 @@ export async function run(ctx) {
   // MTH-14 (v1.1.7)
   await check("methods:limit-has-no-measure", async (need) => {
     need(/TEXT_DETECTORS\.includes\(/.test(fn(gate, "allowedOf")) && /restOf\(d\)/.test(fn(gate, "allowedOf")) && /if \(!out\.has\(key\)\) out\.set\(key, null\);/.test(fn(gate, "allowedOf")), `${GATE}: every finding in a file nobody looked at counts`);
+  });
+  // MTH-15 (v1.3.0)
+  await check("methods:checklist-one-click", async (need) => {
+    const M = await load(METHODS); const sync = src("server/checklist_sync.mjs"); const up = src(UPGRADE); const index = src("server/index.mjs");
+    const art = { id: M.ART_CHECKLIST_ID, pillarId: "world", state: "final", required: true, files: ["art/a.png"] };
+    const made = (retiredArt) => M.canonicalContract({ ...DRAFT(), obligations: [art], ...(retiredArt === undefined ? {} : { retiredArt }) }); const ok = (list) => M.validateContract(made(list)).ok;
+    need(M.serializeContract(made([])) === M.serializeContract(made()) && !("retiredArt" in made([])), `${METHODS}: no retired art means the same bytes as before`);
+    need(/Array\.isArray\(d\.retiredArt\) && !d\.retiredArt\.length\)\) delete d\.retiredArt;/.test(methods) && /d\.retiredArt = sortedPaths\(d\.retiredArt\);/.test(methods), `${METHODS}: canonicalContract() sorts retiredArt and leaves an empty one out`);
+    need(made(["b.png", "a.png", "B.png"]).retiredArt.length === 2 && made(["b.png", "a.png"]).retiredArt[0] === "a.png", `${METHODS}: retiredArt is sorted and names each path once`);
+    need(ok(["old"]) && !ok(["**"]) && !ok(["*/x.png"]) && !ok(["art"]) && !ok(["art/a.png"]) && !ok(Array.from({ length: 201 }, (_, i) => `old/${i}.png`)), `${METHODS}: retiredArt needs a limit, no catch-all and nothing that is still on the checklist`);
+    const amend = fn(gate, "amendChecklist"); const write = amend.slice(amend.indexOf("s.transaction("));
+    need(/^\{\s*if \(userInitiated !== true\) throw/.test(amend), `${GATE}: amendChecklist() starts with the user's click`);
+    need(/expectedRevision !== rev\.revision \|\| expectedContractHash !== rev\.contractHash/.test(amend) && /if \(jobWorks\(projectId\)\) throw/.test(amend) && /drift\(projectId, rev\)\.stale\) throw/.test(amend), `${GATE}: amendChecklist() needs the contract the user saw, no working job and an unedited export`);
+    need(before(amend, /const rejected = rejectedIn\(projectId, next\); if \(rejected\.length\) throw/, /return \{ changed: false/), `${GATE}: amendChecklist() refuses a rejected method before it can say that nothing changed`);
+    need(/if \(rulesOf\(next\) !== rulesOf\(rev\.contract\)\) throw/.test(amend) && /o\?\.id !== ART_CHECKLIST_ID/.test(gate), `${GATE}: amendChecklist() changes nothing but the checklist`);
+    need(/catch \{ return true; \}/.test(fn(gate, "jobWorks")), `${GATE}: jobs that cannot be read count as working`);
+    need(/placeGate\(/.test(write) && /\{ \.\.\.g, details: prunedDetails\(/.test(write) && /s\.moveToRevision\(projectId, rev\.revision, draft\.revision, inForce\)/.test(write) && /filter\(\(g\) => alive\(g, rev\)\)/.test(write), `${GATE}: gate rows, exceptions in force and used tries go along in one database step`);
+    need(!/addGrant|issueGrant|open_proven|open_accepted/.test(amend) && /state: old\?\.state \?\? "locked"/.test(gate), `${GATE}: a checklist change never grants or opens anything`);
+    need(before(amend, /s\.transaction\(/, /exportContract\(projectId\)/), `${GATE}: the files follow the database`);
+    need(/UPDATE method_grants SET revision = \?[^"]*AND revoked_at IS NULL/.test(db) && /UPDATE method_attempts SET revision = \?[^"]*observable_id <> ''/.test(db), `${DB}: exceptions and tries are moved, an ended one is left behind`);
+    need(/if \(!older \|\| !isCutOffExport\(/.test(gate), `${GATE}: only a cut-off export is written again`);
+    need(/!isRetired\(f, retired\)\)\.slice\(0, MAX_ART_CANDIDATES\)/.test(fn(up, "proposeArt")) && /!isRetired\(f, retired\)/.test(fn(up, "repairFor")), `${UPGRADE}: retired art leaves before the limits and never comes back`);
+    need(!/checklist|amendChecklist/i.test(fn(studio, "acceptJob")) && before(fn(studio, "acceptWithChecklist"), /checklistAnswer\(/, /await acceptJob\(/) && before(fn(studio, "acceptWithChecklist"), /await acceptJob\(/, /syncDeleted\(/) && /if \(choice !== "update"\) return/.test(fn(studio, "acceptWithChecklist")), `${STUDIO}: the question stands before the merge, the change after it, and acceptJob() knows nothing of it`);
+    need(/studio\.acceptWithChecklist\(/.test(routes) && !/studio\.acceptJob\(/.test(routes), `${ROUTES}: a click on Merge or Keep goes through the question`);
+    need(/const choice = checklistAnswer\(seen, body\.checklist\);/.test(index) && /out\.merged && choice === "update" \? syncDeleted\(/.test(index), "server/index.mjs: merging a bee's copy asks the same question");
+    need(/known && answer\.token === seen\.token/.test(fn(sync, "checklistAnswer")) && /gate\.isGone\(/.test(fn(sync, "syncDeleted")) && /canonicalJson\(plan\.state\) !== canonicalJson\(seen\.state\)/.test(fn(sync, "syncDeleted")), "server/checklist_sync.mjs: the answer counts for what the user saw, and the files are looked at again");
+    const asked = fn(sync, "askDeleted");
+    need(/files, plan\.state\]\)\)/.test(fn(sync, "previewDeleted")) && (asked.match(/throw unread\(e\);/g) || []).length === 2 && !/catch[^\n]*(?:return null|\{\s*\})/.test(asked), "server/checklist_sync.mjs: deleted art that cannot be read stops the merge, and the token covers the whole result");
+    need(/recheck: \(now\) => recheck\(inFolder\(now\)\) \}\);/.test(index) && /recheck: \(now = null\) => recheck\(/.test(fn(studio, "acceptWithChecklist")) && /if \(cmp\?\.ok !== true\) throw/.test(fn(studio, "deletedArt")), "server/index.mjs, server/studio.mjs: what the user confirmed is looked at once more right before it is taken over");
+    need(/if \(!merge && recheck\) await recheck\(\);/.test(fn(studio, "acceptJob")) && /if \(recheck\) \{ try \{ await recheck\([^\n]*catch \(e\) \{ await rollBack\(\); throw e; \} \}\s*const m = await git\(/.test(src("server/git_worktrees.mjs")), "server/git_worktrees.mjs: merge() asks its caller once more behind the lock, right before git merge");
+    need(/isRetired\("assets\/hero\.png", retired\) \? \[\]/.test(fn(up, "proposeArt")) && (up.match(/withRetired\(/g) || []).length === 3, `${UPGRADE}: a proposal, a model's version and an upgrade keep everything that is retired`);
+    need(/if \(e\?\.code !== "not_checklist_only"\) throw e;/.test(fn(up, "persistApprovedContract")) && !/if \(done\.changed\) return/.test(up), `${UPGRADE}: an edited contract file is never approved over, and no change is no new revision`);
+    need(/=> artStateOf\(gateStatus\(d, c\)\.contract\)/.test(src("server/app_actions.mjs")) && /artPlan\(d, c, wish\)\.state/.test(src("server/app_actions.mjs")), "server/app_actions.mjs: a card compares and applies the whole item, required or not included");
+    const page = src("web/methods_upgrade.js"); need(/const seq = \+\+auditSeq;/.test(page) && /if \(seq !== auditSeq\) return;/.test(page) && (page.match(/keepTyped\(\);/g) || []).length >= 4, "web/methods_upgrade.js: a redraw keeps the typed text, and an older audit never answers over a newer one");
+    const callers = ctx.list({ under: "server", ext: [".mjs"] }).map((f) => (typeof f === "string" ? f : f.rel)).filter((rel) => /\.amendChecklist\(/.test(src(rel))).sort().join();
+    need(callers === "server/checklist_sync.mjs,server/index.mjs,server/methods_upgrade.mjs", `amendChecklist() is called from ${callers}: only the user's clicks may`);
+    need(/const click = body\.approvedBy === "user_click";/.test(up) && /hashInputs\(plan\.state\) !== body\.planHash/.test(up), `${UPGRADE}: the checklist route only shows until the user clicks on that result`);
   });
   return out;
 }

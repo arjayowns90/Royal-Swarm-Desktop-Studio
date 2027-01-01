@@ -2,6 +2,20 @@
 
 All notable changes to Royal-Swarm Desktop Studio (RSDS). Build files are on the GitHub releases page.
 
+## v1.3.0
+
+**Smooth rolling messages, working copies inside your project, and an art checklist you can change with one click**
+
+- **Messages sent close together are answered together:** up to 8 plain messages that wait in the queue go out as one turn, and Queen Bee or the Direct model answers them in one reply. Each message keeps its own place in the chat. The chips show which ones belong together and when you sent each of them. Commands, notes, deep research, typed orders and messages with another web search setting still go out on their own, and nothing is merged across a Stop.
+- **Honest times:** when a message was sent before the last reply appeared, the model is told so. It no longer apologizes for missing something it could not have seen. The time you pressed Enter is kept, also through an update restart.
+- **Send now never loses a question:** when Send now or Alt+Enter stops a reply, the question it was working on is answered together with your new message. A review of finished bees is never cut off. If a reply does not stop in time, your message stays first in the queue instead of running beside it.
+- **Keep chatting while bees work:** with only bees at work, a message goes out at once and the bees keep working. Their review comes later and does not answer your new message a second time. A second plan waits for your decision on the first, and a stopped review can no longer start or tick anything.
+- **Working copies live in your project:** a bee that needs its own copy now works in a hidden folder inside your project, or beside it if you choose that in Settings, Storage. Finished copies are put away by themselves: the work stays on its Git branch and only the folder goes. Settings shows the size of every open copy, and you can park copies of older versions or delete old test folders with one click each.
+- **Safer copies:** nothing done in a working copy can reach the project around it, also when its Git link is damaged. A copy with unsaved or ignored files that exist nowhere else is never removed.
+- **Art checklist with one click:** retire pictures, bring them back or take them off the list in Audit and Upgrade, or ask Queen Bee for a card. You see the full result first, and your proofs and permissions stay. A merge that would delete pictures on the checklist asks you before it starts.
+- **Plans and documents are ordinary files again:** only the four contract files in docs/production stay locked. Bees can write other documents there once you approve them by name, and Queen Bee can ask for exact shared files outside a department.
+- **Studio jobs in Request Review chats:** a Studio job you approved no longer stops with "Conversation permission changed before dispatch". Read-Only still stops every edit. Your approval counts for exactly the files, departments and permission mode on the card. When one of them changes, you get a new card.
+
 ## v1.2.1
 
 **Cycle 1 4-model QA sweep (46 fixes + 2 Royal-Sky safety fixes) and SkyStrike v0.5.0 Royal-Sky voice, workflow & accessibility updates**

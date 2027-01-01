@@ -31,11 +31,15 @@ export const isPicturePath = (p) => typeof p === "string" && PICTURE_RE.test(p.t
 /** One rule, stated in every fresh Queen session. */
 export const QUEEN_PICTURE_RULE = `PICTURES: open at most ${QUEEN_PICTURE_LIMIT} full-size pictures yourself in one turn; Royal-Swarm ends the run at the next one. Pictures the user attached to this message are always fine and do not count. For more, pick the ${QUEEN_PICTURE_LIMIT} that matter most and dispatch read-only scout bees that look at the rest and report in words.`;
 
-/** The full paths of the pictures attached to the user's current message (saved under <dataDir>/attachments). */
-export function attachedPicturePaths(messages, dataDir) {
-  const last = (Array.isArray(messages) ? messages : []).findLast((m) => m?.role === "user");
-  const list = Array.isArray(last?.meta?.attachments) ? last.meta.attachments : [];
-  return list.map((a) => /^\/api\/attachments\/([\w.-]+)$/.exec(String(a?.url || ""))?.[1]).filter(Boolean).map((f) => path.join(dataDir || "", "attachments", f));
+/**
+ * The full paths of the pictures attached to the user's current message (saved under <dataDir>/attachments). messageIds (WRK-45): the
+ * messages of this turn, which may be several and need not be the newest ones; without them it is the last user message.
+ */
+export function attachedPicturePaths(messages, dataDir, { messageIds = null } = {}) {
+  const users = (Array.isArray(messages) ? messages : []).filter((m) => m?.role === "user");
+  const own = messageIds?.length ? users.filter((m) => messageIds.includes(m.id)) : [];
+  const list = (own.length ? own : users.slice(-1)).flatMap((m) => (Array.isArray(m.meta?.attachments) ? m.meta.attachments : []));
+  return [...new Set(list.map((a) => /^\/api\/attachments\/([\w.-]+)$/.exec(String(a?.url || ""))?.[1]).filter(Boolean))].map((f) => path.join(dataDir || "", "attachments", f));
 }
 
 /** Split pictures into the ones the Queen may open and the ones a scout gets. Attached ones always pass, on top of the limit. */

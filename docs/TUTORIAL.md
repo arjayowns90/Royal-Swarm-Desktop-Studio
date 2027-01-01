@@ -187,12 +187,17 @@ If you stop every bee of a turn, Queen Bee skips her review and the chat says so
 **Stop, Send now and Alt+Enter.** While a chat is busy (Queen Bee thinking, a Direct reply running, or its bees queued
 or buzzing), a red **Stop** button sits next to Send. It stops that chat's Queen Bee / Direct reply and all of its bees,
 and skips the review. Other chats keep running. Messages you sent while it was busy stay **held** as chips above the
-chat box until you click **Send now** on one or send a new message; then they go out one at a time, in order.
+chat box until you click **Send now** on one or send a new message; then they go out in order.
 
-- **Enter** sends. While the chat is busy, the message waits in the queue.
+- **Enter** sends. While Queen Bee is writing a reply, the message waits in the queue. While only bees work, it goes out
+  at once and the bees keep working.
+- **Messages sent close together** are answered together, in one reply: up to 8 plain messages. The chips show which ones
+  ("Sent together") and when you sent each of them. Commands, notes, deep research and messages with another web search
+  setting go out on their own.
 - **Alt+Enter** sends right away. If Queen Bee (or the Direct model) is writing a reply, that reply is stopped and your
-  message goes now. If only bees are working, they keep working and Queen Bee starts on your message at once; their
-  review follows when she is free (only one Queen Bee run per chat at a time). **Send now** on a queued chip does the same.
+  message goes now, together with the question she had not answered yet. If only bees are working, they keep working and
+  Queen Bee starts on your message at once; their review follows when she is free (only one Queen Bee run per chat at a
+  time). A review that already runs is finished first. **Send now** on a queued chip does the same.
   With an empty chat box, **Alt+Enter** sends the oldest queued message now (like its chip's **Send now**).
 - **Shift+Enter** adds a new line.
 

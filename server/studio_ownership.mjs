@@ -10,6 +10,8 @@
 // Node built-ins only; read-only (the scanner never writes and never follows links).
 import fs from "node:fs";
 import path from "node:path";
+import { isServerContractFile } from "./contract_files.mjs"; // MTH-02
+import { RSDS_INTERNAL_SKIP_DIRS } from "./internal_dirs.mjs"; // HST-36
 import { APP_HINTS, GAME_HINTS, hintRank } from "./studio_folder_hints.mjs";
 
 export const MAX_OWNED_PATHS_PER_DEPT = 64;
@@ -210,12 +212,12 @@ export const insideGitFolder = (p) => String(p ?? "").normalize("NFC").replace(/
  * v1.1.6 (HST-32): the only judge of "may this bee write a file that its department does not own?". violation = one entry of
  * effectiveAuditChanges(). True only for a file no department owns, or one behind a Queen-only path, that is the granted path or lies
  * inside the granted folder. A folder grant never opens a folder another department owns inside it, nor one two departments fight over,
- * and a grant with a wildcard, "..", or the whole project opens nothing.
+ * and a grant with a wildcard, "..", or the whole project opens nothing. MTH-02: no grant ever opens one of the four contract files.
  */
 export function coveredByGrant(violation, grants, opts = {}) {
   if (!violation || violation.deptId || !["shared", "unowned"].includes(violation.reason)) return false;
   const file = normalizeRel(violation.path);
-  if (!file.ok || insideGitFolder(file.path)) return false;
+  if (!file.ok || insideGitFolder(file.path) || isServerContractFile(violation.path) || isServerContractFile(file.path)) return false;
   const fold = foldOf(opts);
   return (Array.isArray(grants) ? grants : []).some((g) => { const n = normalizeDeptPath(g); return n.ok && !insideGitFolder(n.path) && isInside(fold(file.path), fold(n.path)); });
 }
@@ -286,7 +288,7 @@ export function fencedChanges(changedFiles, { leaveAlone = [], files = [] } = {}
 
 // ------------------------------------------------------------------------------------------------ repo scanner
 /** Folders the setup scanner never enters (lowercase). */
-export const SCAN_SKIP_DIRS = Object.freeze([".git", "node_modules", "binaries", "intermediate", "deriveddatacache", "saved", "target", "dist"]);
+export const SCAN_SKIP_DIRS = Object.freeze([".git", "node_modules", "binaries", "intermediate", "deriveddatacache", "saved", "target", "dist", ...RSDS_INTERNAL_SKIP_DIRS]);
 const SKIP = new Set(SCAN_SKIP_DIRS);
 /** Folders that only group real source folders, so the scanner suggests their children instead (max depth 3). */
 const CONTAINERS = new Set(["source", "src", "plugins", "packages", "apps", "crates", "modules", "libs", "lib", "services", "features"]);

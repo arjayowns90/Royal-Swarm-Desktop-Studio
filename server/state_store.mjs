@@ -968,7 +968,8 @@ export function normalizeUpdateResume(raw, threads = null) {
       .slice(0, 50).map((q) => ({
         text: q.text.slice(0, 200_000), prompt: typeof q.prompt === "string" ? q.prompt.slice(0, 200_000) : q.text.slice(0, 200_000),
         meta: isPlainObject(q.meta) ? jsonCopy(q.meta) : {}, options: isPlainObject(q.options) ? jsonCopy(q.options) : {},
-        ...(q.bypassHold === true ? { bypassHold: true } : {}),
+        ...(Number.isFinite(q.at) && q.at > 0 ? { at: q.at } : {}), ...(q.heldBeforeStop === true ? { heldBeforeStop: true } : {}), // v1.3.0 (WRK-45)
+        ...(q.bypassHold === true ? { bypassHold: true } : {}), ...(q.solo === true ? { solo: true } : {}),
       }));
     if (!turns.length && !bees.length && !queued.length) continue;
     out.push({ threadId: t.threadId, turns, bees, queued, held: t.held === true });
@@ -2676,7 +2677,7 @@ export class StateStore {
   }
 
   setSafety(patch = {}) {
-    this.state.settings.safety = normalizeSafety(patch, this.state.settings.safety);
+    this.keepSafety(normalizeSafety(patch, this.state.settings.safety));
     this.saveRows({ kv: ["settings"] });
     this.emit("safety", this.state.settings.safety);
     return this.getSafety();
@@ -3314,7 +3315,7 @@ export class StateStore {
     }
     Object.assign(this.state.settings, ui);
     for (const k of allowed) if (k in patch) this.state.settings[k] = patch[k];
-    if (safety) this.state.settings.safety = safety;
+    if (safety) this.keepSafety(safety);
     if (localModel != null) this.state.settings.localModel = localModel;
     this.save();
     this.emit("settings", this.state.settings);
@@ -3517,6 +3518,7 @@ export class StateStore {
     const thread = this.getThread(id);
     if (!thread) throw new Error("unknown thread");
     const previous = { ...thread };
+    if (Object.hasOwn(patch, "permissionMode") && (patch.permissionMode ?? null) !== (thread.permissionMode ?? null)) patch = { ...patch, permissionRev: (thread.permissionRev || 0) + 1 }; // see permissionStamp()
     Object.assign(thread, patch);
     try { this.saveRows({ threads: [id] }); } catch (error) {
       for (const key of Object.keys(patch)) delete thread[key];
@@ -3525,6 +3527,21 @@ export class StateStore {
     }
     this.emit("thread", thread);
     return thread;
+  }
+
+  /**
+   * v1.3.0 (HST-32): which permission this chat has right now, as one text: the mode and how often it was changed. An approval keeps the text it
+   * was given under and counts only while it is still the same, so a mode that was changed and changed back needs a new click. A chat that
+   * follows the default also follows the changes of the default.
+   */
+  permissionStamp(id) {
+    const own = this.getThread(id)?.permissionMode || null;
+    return [own || this.getSafety().defaultPermissionMode || "turbo", this.getThread(id)?.permissionRev || 0, own ? "own" : `default ${this.state.settings.permissionDefaultRev || 0}`].join("/");
+  }
+  /** Every change of the safety settings goes through here, so the default mode cannot change without being counted. */
+  keepSafety(next) {
+    if (next.defaultPermissionMode !== this.state.settings.safety?.defaultPermissionMode) this.state.settings.permissionDefaultRev = (this.state.settings.permissionDefaultRev || 0) + 1;
+    this.state.settings.safety = next;
   }
 
   setPermission(id, mode) {
@@ -3778,6 +3795,10 @@ export class StateStore {
         patch.plannedPath = path.join(f, "planned.md");
         break;
       }
+    }
+    if ("worktreeLocation" in body) { // v1.3.0 (WRK-44): where new working copies go. Two places, never a free folder
+      if (!["project", "sibling"].includes(body.worktreeLocation)) throw new Error("worktreeLocation must be project or sibling");
+      patch.worktreeLocation = body.worktreeLocation;
     }
     if ("studio" in body) patch.studio = normalizeProjectStudio(body.studio, { prev: p.studio, strict: true });
     if (!Object.keys(patch).length) throw new Error("nothing to update (name, pinned, extraFolders or plannedPath)");

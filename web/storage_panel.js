@@ -75,6 +75,50 @@ export function cleanResultHtml(r, esc = defaultEsc) {
   return `<span data-st-result>Done: ${esc(parts.join(", "))}.</span>${errs}`;
 }
 
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+/** Pure: v1.3.0 (WRK-44) the working copies of every project, the ones of older versions, and old test folders. All numbers come from one read-only preview. */
+export function workingCopiesHtml(p, esc = defaultEsc) {
+  if (!p) return `<p class="desc" data-wc-loading role="status">Measuring working copies…</p>`;
+  if (p.error) return `<p class="desc" data-wc-error role="alert">The working copies could not be measured (${esc(p.error)}).</p>`;
+  const b = fmtStorageBytes;
+  const head = (text, align = "left") => `<th scope="col" style="text-align:${align};font-weight:600;padding:3px ${align === "right" ? 8 : 0}px 3px 0">${text}</th>`;
+  const table = (caption, rows) => `<table aria-label="${esc(caption)}" style="width:100%;font-size:12px;border-collapse:collapse;margin-top:8px"><thead><tr>${head("Work")}${head("Size", "right")}${head("Branch and state")}</tr></thead><tbody>${rows.join("")}</tbody></table>`;
+  const row = (name, bytes, note) => `<tr><td style="padding:3px 8px 3px 0">${esc(name)}</td><td style="text-align:right;white-space:nowrap;padding:3px 8px">${b(bytes)}</td><td style="padding:3px 0;overflow-wrap:anywhere">${esc(note)}</td></tr>`;
+  const note = (c) => [c.branch, c.inUse ? `in use: ${c.inUse}` : c.stays ? c.stays : c.status === "ready" ? "waits for your Merge or Keep" : "goes after 30 minutes without use"].filter(Boolean).join(" · ");
+  const projects = (p.projects || []).map((x) => `<div class="opt-card opt-card-pad" data-wc-project="${esc(x.id)}" style="margin-bottom:8px">
+      <div class="bi-opts" style="justify-content:space-between"><b>${esc(x.name)}</b><span>${x.copies.length ? `${plural(x.copies.length, "open copy", "open copies")}, ${b(x.bytes)}` : "No open copies"}${x.parked ? ` · ${x.parked} put away on ${x.parked === 1 ? "its branch" : "their branches"}` : ""}</span></div>
+      <fieldset style="border:0;padding:0;margin:8px 0 0"><legend style="font-size:12px;padding:0;margin-bottom:4px">New copies go</legend>
+        <div class="bi-opts"><label class="bi-chk"><input type="radio" name="wc-loc-${esc(x.id)}" value="project" data-wc-loc="${esc(x.id)}"${x.location === "project" ? " checked" : ""}> Inside the project</label>
+        <label class="bi-chk"><input type="radio" name="wc-loc-${esc(x.id)}" value="sibling" data-wc-loc="${esc(x.id)}"${x.location === "sibling" ? " checked" : ""}> Beside the project</label></div></fieldset>
+      <p class="desc" style="margin:6px 0 0;overflow-wrap:anywhere"><code>${esc(x.folders?.[x.location] || "")}</code></p>
+      ${x.copies.length ? table(`Open copies of ${x.name}`, x.copies.map((c) => row(c.label, c.bytes, note(c)))) : ""}
+    </div>`).join("");
+  const old = p.legacy || {}; const items = old.items || [];
+  const legacy = items.length ? `<div class="opt-card opt-card-pad" data-wc-legacy style="margin-bottom:8px">
+      <b>Copies of older versions</b>
+      <p class="desc" style="margin:4px 0 0;overflow-wrap:anywhere">${b(old.bytes)} in <code>${esc(old.folder)}</code>. Parking saves each one on its own branch in your project, then removes the folder. Nothing is moved to another drive, and nothing is merged.</p>
+      ${table("Copies of older versions", items.map((i) => row(i.project ? `${i.project}: ${i.label}` : i.workerId, i.bytes, i.why ? `${i.why}${i.folder ? ` ${i.folder}` : ""}` : `can be parked · ${i.branch}`)))}
+      ${old.parkCount ? `<div class="bi-opts" style="margin-top:8px"><button type="button" class="btn sm" data-wc-ask="legacy">Park in place (${plural(old.parkCount, "copy", "copies")}, ${b(old.parkBytes)})</button></div>
+      <div class="bi-summary" data-wc-confirm="legacy" hidden><p class="desc" style="margin:0 0 8px">Save ${plural(old.parkCount, "copy", "copies")} on ${old.parkCount === 1 ? "its branch" : "their branches"} and remove the ${old.parkCount === 1 ? "folder" : "folders"}?</p>
+        <div class="bi-opts"><button type="button" class="btn sm" data-wc-yes="legacy">Yes, park ${old.parkCount === 1 ? "it" : "them"}</button><button type="button" class="btn sm" data-wc-no="legacy">Cancel</button></div></div>` : ""}
+    </div>` : "";
+  const t = p.temp || {};
+  const temp = t.count ? `<div class="opt-card opt-card-pad" data-wc-temp>
+      <b>Old test folders</b>
+      <p class="desc" style="margin:4px 0 8px">${plural(t.count, "folder", "folders")} named <code>hmd-v2120-studio-…</code> in the temp folder, ${b(t.bytes)}. Royal-Swarm's own test runs left them. ${t.skipped ? `${plural(t.skipped, "more is", "more are")} still in use and stay${t.skipped === 1 ? "s" : ""}.` : ""}</p>
+      <div class="bi-opts"><button type="button" class="btn sm" data-wc-ask="temp">Delete old test folders</button></div>
+      <div class="bi-summary" data-wc-confirm="temp" hidden><p class="desc" style="margin:0 0 8px">Delete ${plural(t.count, "old test folder")} for good?</p>
+        <div class="bi-opts"><button type="button" class="btn sm" data-wc-yes="temp">Yes, delete</button><button type="button" class="btn sm" data-wc-no="temp">Cancel</button></div></div>
+    </div>` : "";
+  return `${projects || `<p class="desc">No project with a Git repository yet.</p>`}${legacy}${temp}`;
+}
+/** Pure: what a click on one of the two buttons did. */
+export function copiesResultHtml(r, esc = defaultEsc) {
+  const n = r.parked ?? r.removed ?? 0;
+  const stayed = (r.stayed || []).map((s) => `<li>${esc(s.label)}: ${esc(s.why)}</li>`).join("");
+  return `${r.parked === undefined ? `Deleted ${plural(n, "folder")}` : `Parked ${plural(n, "copy", "copies")}`}, ${fmtStorageBytes(r.freedBytes)} freed.${stayed ? `<div style="margin-top:6px">These stay:</div><ul style="margin:4px 0 0;padding-left:18px">${stayed}</ul>` : ""}`;
+}
+
 export function storagePanelHtml() {
   const cats = Object.entries(STORAGE_CATEGORY_LABELS).map(([id, label]) => `<label class="bi-chk"><input type="checkbox" data-st-cat="${id}"> ${label}</label>`).join("");
   return `
@@ -96,6 +140,13 @@ export function storagePanelHtml() {
         </div>
         <div class="bi-summary" data-st-msg hidden></div>
       </div>
+    </div>
+    <div class="set-sec" data-wc style="--muted:var(--text-2)">
+      <h3>Working Copies</h3>
+      <p class="desc">Bees that work side by side each get a copy of the project. A finished copy is put away by itself: its work stays on a Git branch, only the folder goes. If you run <code>git clean -ffdx</code> yourself, open copies are deleted too; saved branches stay.</p>
+      <div data-wc-body>${workingCopiesHtml(null)}</div>
+      <div class="bi-summary" data-wc-msg role="status" hidden></div>
+      <div class="bi-opts" style="margin-top:8px"><button type="button" class="btn sm" data-wc-refresh>Measure again</button></div>
     </div>
     <div class="set-sec" data-st-auto>
       <h3>Automatic cleanup</h3>
@@ -137,7 +188,7 @@ export function mountStoragePanel(host, { api = defaultApi, toast = defaultToast
   if (!host) return null;
   host.innerHTML = storagePanelHtml();
   const $ = (sel) => host.querySelector(sel);
-  let sum = null;
+  let sum = null; let sumSeq = 0; // of several questions that run at once only the last one may answer
   const show = (el, html) => { if (!el) return; el.innerHTML = html; el.hidden = !html; };
   const renderModelsDir = (md) => {
     const line = $("[data-st-md-line]");
@@ -147,8 +198,10 @@ export function mountStoragePanel(host, { api = defaultApi, toast = defaultToast
   };
   async function refresh() {
     show($("[data-st-msg]"), "");
-    try { sum = await api("/api/storage/summary"); } catch (e) { sum = { error: e?.message || "request failed" }; }
-    if (!host.isConnected) return;
+    const seq = ++sumSeq; let got;
+    try { got = await api("/api/storage/summary"); } catch (e) { got = { error: e?.message || "request failed" }; }
+    if (seq !== sumSeq || !host.isConnected) return;
+    sum = got;
     $("[data-st-summary]").innerHTML = storageSummaryHtml(sum, esc);
     const reclaim = { backups: sum?.categories?.backups?.prunableCount, attachments: sum?.categories?.attachments?.reclaimableCount, temp: sum?.categories?.temp?.count };
     host.querySelectorAll("[data-st-cat]").forEach((cb) => { const n = Number(reclaim[cb.dataset.stCat]) || 0; cb.checked = n > 0 && cb.dataset.stCat !== "attachments"; cb.disabled = n === 0; });
@@ -187,6 +240,44 @@ export function mountStoragePanel(host, { api = defaultApi, toast = defaultToast
   $("[data-st-auto-backups]").onchange = (e) => setCfg({ autoCleanBackups: e.target.checked });
   $("[data-st-auto-attachments]").onchange = (e) => setCfg({ autoCleanAttachments: e.target.checked });
 
+  // ---- v1.3.0 (WRK-44) working copies: one read-only preview, and every click sends back its plan id
+  let copies = null; let measureSeq = 0; let placing = Promise.resolve(); // places are saved one after the other, in the order they were chosen
+  const wcMsg = (html) => show($("[data-wc-msg]"), html);
+  async function measure() {
+    const seq = ++measureSeq; const body = $("[data-wc-body]"); let got;
+    body.innerHTML = workingCopiesHtml(null);
+    await placing; if (seq !== measureSeq) return; // a place that is being saved goes first, or the answer would still have the old one
+    try { got = await api("/api/storage/worktrees"); } catch (e) { got = { error: e?.message || "request failed" }; }
+    if (seq !== measureSeq || !host.isConnected) return; // an older list must not come back over a newer one or a place that was just chosen
+    copies = got; body.innerHTML = workingCopiesHtml(copies, esc);
+  }
+  $("[data-wc-refresh]").onclick = () => { wcMsg(""); measure(); };
+  $("[data-wc-body]").onclick = async (e) => {
+    const btn = e.target.closest("[data-wc-ask],[data-wc-no],[data-wc-yes]");
+    if (!btn) return;
+    const { wcAsk, wcNo, wcYes } = btn.dataset; const kind = wcAsk || wcNo || wcYes;
+    $(`[data-wc-confirm="${kind}"]`).hidden = !wcAsk;
+    if (wcAsk) $(`[data-wc-yes="${kind}"]`).focus();
+    if (wcNo) $(`[data-wc-ask="${kind}"]`).focus();
+    if (!wcYes) return;
+    $(`[data-wc-ask="${kind}"]`).disabled = true;
+    wcMsg("Working… You can keep using Royal-Swarm.");
+    try { wcMsg(copiesResultHtml(await api(wcYes === "temp" ? "/api/storage/worktrees/temp" : "/api/storage/worktrees/park-legacy", { planId: copies?.planId, confirm: true }), esc)); } catch (err) { wcMsg(esc(err?.message || "That did not work")); }
+    if (host.isConnected) measure();
+  };
+  $("[data-wc-body]").onchange = async (e) => {
+    const id = e.target.dataset?.wcLoc; const place = e.target.value;
+    if (!id) return;
+    const seq = ++measureSeq; const saved = placing.then(() => api(`/api/projects/${encodeURIComponent(id)}/update`, { worktreeLocation: place })); placing = saved.catch(() => {});
+    let failed = null; try { await saved; toast("Saved. Copies that are open now stay where they are."); } catch (err) { failed = err; toast(err.message, { error: true }); }
+    if (!host.isConnected) return;
+    const project = copies?.projects?.find((x) => x.id === id);
+    if (failed || seq !== measureSeq || !project) { measure(); return; } // something newer runs, and its list may be from before this was saved
+    project.location = place;
+    $("[data-wc-body]").innerHTML = workingCopiesHtml(copies, esc);
+    [...host.querySelectorAll("[data-wc-loc]")].find((r) => r.dataset.wcLoc === id && r.checked)?.focus();
+  };
+
   // ---- SET-06 machine-local custom models folder
   const mdMsg = (html) => show($("[data-st-md-msg]"), html);
   const applyDir = async (body) => {
@@ -212,5 +303,6 @@ export function mountStoragePanel(host, { api = defaultApi, toast = defaultToast
   }
   api("/api/voice/models").then((r) => { if (host.isConnected) renderModelsDir(r?.modelsDir); }).catch(() => {});
   refresh();
+  measure();
   return { refresh };
 }

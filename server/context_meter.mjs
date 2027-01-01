@@ -403,15 +403,17 @@ function pinnedBytes(head) {
 const historyText = (m) => (m?.meta?.freshHandoff === true && m.meta.freshNote ? "Fresh Start: older messages were replaced by the Fresh Start note above." : String(m?.text ?? ""));
 
 const flat = (v, max) => safeSlice(String(v || "").replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").trim(), 0, max);
+/** v1.3.0 (WRK-45): a queued message is saved below a reply it could not know about, so the history says so. */
+const earlyTag = (m) => (m?.role === "user" && m.meta?.typedEarly === true ? " [sent before the reply above]" : "");
 /** One Queen / Fast Coordinator history line ([worker] output clipped: the review digest carries the full batch). */
 export function queenHistoryLine(m) {
   if (m?.meta?.appAction) return `[${m.role}] ${String(m.text ?? "")} (card: ${flat(m.meta.appAction.state, 20)})`; // what became of it
-  if (m?.role !== "worker") return `[${m?.role}] ${historyText(m)}`;
+  if (m?.role !== "worker") return `[${m?.role}]${earlyTag(m)} ${historyText(m)}`;
   const t = flat(m.text, HISTORY_WORKER_CHARS + 1);
   return `[worker] ${t.length > HISTORY_WORKER_CHARS ? `${safeSlice(t, 0, HISTORY_WORKER_CHARS)} …[clipped - full output on the worker record]` : t}`;
 }
 /** One Direct-model handoff history line ("[role · model] text"). */
-export const directHistoryLine = (m) => `[${m?.role}${m?.meta?.modelLabel ? ` · ${flat(m.meta.modelLabel, 60)}` : ""}] ${historyText(m)}`;
+export const directHistoryLine = (m) => `[${m?.role}${m?.meta?.modelLabel ? ` · ${flat(m.meta.modelLabel, 60)}` : ""}]${earlyTag(m)} ${historyText(m)}`;
 
 /** Index of the newest compaction summary (history starts there; older messages are folded into it), else 0. */
 export function historyStart(messages) {

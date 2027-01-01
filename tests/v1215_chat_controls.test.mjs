@@ -438,11 +438,13 @@ describe("v1.2.15 chat-box Stop: POST /api/threads/:id/stop", { timeout: 60_000 
     } finally { await s.close(); }
   });
 
+  // v1.3.0 (WRK-45): a message only waits behind a thinking Queen, so "aside" keeps her busy while the two bees of "first" exist.
   test("stops buzzing bees, cancels queued bees, skips the review; a new message releases a held queue in order", async () => {
     const run = scriptedRunner((c) => {
       if (c.providerId === "claude") return HOLD;
       if (isReview(c)) return ok(plan("reviewed"));
       if (newMsg(c) === "first") return ok(plan("two bees", twoBees));
+      if (newMsg(c) === "aside") return HOLD;
       return ok(plan(`re ${newMsg(c)}`));
     });
     const s = await makeServer({ startRun: (o) => run.startRun(o), stopRun: (id) => run.stopRun(id) });
@@ -452,9 +454,11 @@ describe("v1.2.15 chat-box Stop: POST /api/threads/:id/stop", { timeout: 60_000 
       const a = (await s.json("/api/threads", { title: "A" })).body.id;
       await s.json(`/api/threads/${a}/message`, { text: "first" });
       await waitFor(() => s.app.store.state.workers.some((w) => w.task === "Task A" && w.status === "working"), { what: "A buzzing" });
-      await s.json(`/api/threads/${a}/message`, { text: "q1" });
+      await s.json(`/api/threads/${a}/message`, { text: "aside" });
+      await waitFor(() => run.calls.some((c) => newMsg(c) === "aside"), { what: "Queen Bee thinking again" });
+      assert.equal((await s.json(`/api/threads/${a}/message`, { text: "q1" })).body.queued, true, "it waits behind a thinking Queen");
       const r = await s.json(`/api/threads/${a}/stop`, {});
-      assert.deepEqual([r.status, r.body.stopped, r.body.cancelled, r.body.held], [200, 1, 1, true]);
+      assert.deepEqual([r.status, r.body.stopped, r.body.cancelled, r.body.held], [200, 2, 1, true], "the buzzing bee and the Queen are stopped");
       await waitFor(() => !s.app.orchestrator.isThreadBusy(a), { what: "turn ended" });
       const ws = s.app.store.state.workers.filter((w) => w.threadId === a && w.role === "worker");
       assert.deepEqual(ws.map((w) => w.status).sort(), ["blocked", "stopped"]);
@@ -462,7 +466,23 @@ describe("v1.2.15 chat-box Stop: POST /api/threads/:id/stop", { timeout: 60_000 
       assert.equal(run.calls.filter(isReview).length, 0, "no Queen review");
       await s.json(`/api/threads/${a}/message`, { text: "q2" }); // a new message releases the held queue
       await waitFor(() => !s.app.orchestrator.isThreadBusy(a) && !s.app.orchestrator.listQueue(a).length && s.app.store.getMessages(a).filter((m) => m.role === "queen" && /^re q/.test(m.text)).length === 2, { what: "q1 then q2" });
-      assert.deepEqual(s.app.store.getMessages(a).filter((m) => m.role === "user").map((m) => m.text), ["first", "q1", "q2"]);
+      assert.deepEqual(s.app.store.getMessages(a).filter((m) => m.role === "user").map((m) => m.text), ["first", "aside", "q1", "q2"]);
+    } finally { await s.close(); }
+  });
+
+  test("v1.3.0 (WRK-45): with only bees at work a message goes out at once, and the bees keep working", async () => {
+    const run = scriptedRunner((c) => (c.providerId === "claude" ? HOLD : isReview(c) ? ok(plan("reviewed")) : ok(newMsg(c) === "first" ? plan("one bee", [twoBees[0]]) : plan(`re ${newMsg(c)}`))));
+    const s = await makeServer({ startRun: (o) => run.startRun(o), stopRun: (id) => run.stopRun(id) });
+    try {
+      const a = (await s.json("/api/threads", { title: "A" })).body.id;
+      await s.json(`/api/threads/${a}/message`, { text: "first" });
+      const bee = await waitFor(() => s.app.store.state.workers.find((w) => w.task === "Task A" && w.status === "working"), { what: "the bee" });
+      const r = await s.json(`/api/threads/${a}/message`, { text: "how is it going?" });
+      assert.deepEqual([r.status, Boolean(r.body.queued), Boolean(r.body.messageId)], [202, false, true]);
+      await waitFor(() => s.app.store.getMessages(a).some((m) => m.role === "queen" && m.text === "re how is it going?"), { what: "the answer" });
+      assert.equal(s.app.store.getWorker(bee.id).status, "working"); assert.deepEqual(run.stops, []);
+      run.finish((c) => c.providerId === "claude", ok("done"));
+      await waitFor(() => s.app.store.getMessages(a).some((m) => m.text === "reviewed"), { what: "the review of the batch" });
     } finally { await s.close(); }
   });
 

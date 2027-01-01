@@ -540,7 +540,7 @@ describe("post-build audit: Royal-Swarm's own files", () => {
     assert.deepEqual(h.gate.checkFiles(h.pid, h.dir, [EXPORT_FILES.methods]).hits, []);
     fs.writeFileSync(file, good.replace("World art", "Easy art")); touch(h, [EXPORT_FILES.methods]); assert.equal(debt(h).length, 1); h.gate.refreshDebt(h.pid, h.dir); assert.equal(debt(h).length, 1, "still edited");
     fs.writeFileSync(file, good.replace(/\n/g, "\r\n")); h.gate.refreshDebt(h.pid, h.dir); assert.deepEqual(debt(h), []);
-    write(h.dir, "docs/production/extra.md", "x"); touch(h, ["docs/production/extra.md"]); assert.equal(debt(h).length, 1); fs.rmSync(path.join(h.dir, "docs/production/extra.md")); h.gate.refreshDebt(h.pid, h.dir); assert.deepEqual(debt(h), []);
+    write(h.dir, "docs/production/extra.md", "x"); touch(h, ["docs/production/extra.md"]); assert.deepEqual(debt(h), [], "v1.3.0: a human document is no part of the contract");
     fs.rmSync(file); touch(h, [EXPORT_FILES.methods]); assert.equal(debt(h).length, 1, "a deleted export is a change");
   });
   test("a changed baseline.json is a finding, and it can be settled", () => {

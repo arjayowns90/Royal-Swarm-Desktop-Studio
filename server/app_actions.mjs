@@ -14,6 +14,7 @@ import { PROVIDER_CATALOG, MODEL_EFFORTS, closestEffort, findCatalogModel } from
 import { STYLES, STYLE_LABELS, FONTS, DENSITIES, SEASON_MODES, PATTERNS, SURFACES, BG_SCOPES, WINDOW_EFFECTS, APPEARANCE_RANGES } from "./appearance.mjs";
 import { fmtTokens, optionLabel } from "./context_meter.mjs";
 import { PALETTES, AI_HEAD_MODES, AI_HEAD_PALETTE_CHOICES, AI_HEAD_MATERIALS, PERMISSION_MODES, SAFETY_RANGES, STALL_RANGES, RUN_CEILING_RANGES, VOICE_AUTO_MUTE_RANGE, normalizeProjectStudio, settleAppAction } from "./state_store.mjs";
+import { artStateOf } from "./methods.mjs";
 import { LINK_CLICK_TYPES, LINK_CLICK_OPTIONS, LINK_CLICK_DEFAULTS, LINK_CLICK_TYPE_LABELS, LINK_CLICK_ACTION_LABELS } from "../web/link_click.js";
 
 export const APP_ACTION_TTL_MS = 30 * 60_000;
@@ -279,6 +280,35 @@ const proofBudget = {
   apply: (d, target, value, c) => d.apply.proofBudget({ projectId: c.projectId, pillarId: target, revision: gateStatus(d, c).revision, ...value, userInitiated: true }),
 };
 
+/**
+ * v1.3.0 (MTH-15): the art checklist of this project's contract. The narrow exception of ACT-01: a card may change which existing pictures the contract asks
+ * for, never its parts, rules, checks or proofs, and contract_approval stays with its real control. The Queen may name paths, folders or starts of names;
+ * the value is always the whole end state { files, retired, art }, the same shape read() gives, so "Applied" can be proven. art is the item as it ends up
+ * (required or not, …): the card says it, and the click applies exactly that or asks again.
+ */
+const artPlan = (d, c, wish) => d.artPlan(projectOf(d, c).id, gateStatus(d, c).contract, wish);
+const nFiles = (n, what) => `${n} ${n === 1 ? "picture" : "pictures"} ${what}`;
+const artChecklist = {
+  id: "art_checklist", title: "Art checklist", panel: "board", tier: "confirm", scope: "project", expose: "value", undo: false, covers: [],
+  aliases: ["art checklist", "production checklist", "retired art", "retire art", "required art", "checklist art"],
+  hint: 'value = {"retire":["path, folder or start of names"],"bring_back":["retired entry"],"remove":["listed file"]}, each optional',
+  heading: () => "Change the art checklist",
+  read: (d, target, c) => artStateOf(gateStatus(d, c).contract),
+  // the hash also covers the contract itself, so an approved change of it always asks again
+  snapshot: (d, target, c) => { const s = gateStatus(d, c); return [artStateOf(s.contract), s.revision, s.contractHash]; },
+  show: (v) => `${nFiles(v.files.length, v.art?.required === false ? "listed, not required" : "required")}, ${v.retired.length} retired ${v.retired.length === 1 ? "entry" : "entries"}`,
+  effect: (d, target, value, c) => { const p = artPlan(d, c, value); return `${p.note ? `${p.note} ` : ""}Your proofs, open parts and permissions stay as they are. No file is deleted. This has no Undo.`; },
+  /** Every path the click touches, in full. Only the page reads it; the Queen gets counts (ACT-04). */
+  lists: (d, target, value, c) => {
+    const p = artPlan(d, c, value);
+    return [["Leave the checklist", p.off], ["Join the checklist", p.on], ["Retired from now on", p.retire], ["No longer retired", p.back], ["Other pictures this retires", p.covers]].filter(([, items]) => items.length).map(([label, items]) => ({ label, items }));
+  },
+  // art is never an input: it is worked out again each time, and the card's own hash says whether it is still the same
+  validate: (raw, d, c) => { const { art: _shown, ...wish } = isObj(raw.value) ? raw.value : {}; return { target: "", value: artPlan(d, c, wish).state }; },
+  // userInitiated is true because this only ever runs from a click the route has already checked (ACT-03)
+  apply: (d, target, value, c) => { const s = gateStatus(d, c); return d.apply.checklistArt({ projectId: c.projectId, value, revision: s.revision, contractHash: s.contractHash, userInitiated: true }); },
+};
+
 // ==== The registry — every setting of the app is here, or in chatExempt with its reason ====
 const S = setting;
 const ROUTING = "routing";
@@ -363,6 +393,7 @@ export const APP_ACTION_REGISTRY = freeze([
   studioFlag("studio_memory", "Studio memory", "memoryEnabled", ["studio memory", "department memory"], "Only for this project. Saved notes are kept."),
   studioFlag("honey_climb", "Honey Climb", "honeyClimbEnabled", ["honey climb", "hill climb"], "Only for this project. Starting a climb still needs its own Arm button."),
   proofBudget,
+  artChecklist,
   // ---- facts
   { id: "app_version", title: "App version", aliases: ["app version", "royal-swarm version", "rsds version", "hivemind version", "which version"], panel: "appinfo", tier: "read", scope: "app", expose: "value", covers: [], read: (d) => d.version || "unknown", show: (v) => flatLine(v, 40) },
   { id: "storage_mode", title: "How chats are saved", aliases: ["storage mode", "chat storage", "chats saved"], panel: "storage", tier: "read", scope: "app", expose: "value", covers: [], read: (d) => d.store.storage, show: (v) => (v === "sqlite" ? "SQLite database" : "JSON file") },
@@ -448,7 +479,7 @@ export const wantsAppChange = (text) => { const s = ownWords(text).trim(); retur
 // ==== What the Queen is told — a short index, and live values only when they matter (ACT-04) ====
 export const APP_INDEX_TEXT = [
   "## This app's own settings",
-  "You can look up and propose changes to this app: look, seat priority (SAVE), model order and effort, protocol, safety limits, spelling, links, voice, Studio, proof budget, keys, updates, backups.",
+  "You can look up and propose changes to this app: look, seat priority (SAVE), model order and effort, protocol, safety limits, spelling, links, voice, Studio, proof budget, art checklist, keys, updates, backups.",
   'Look up live values: APP_LOOKUP: ["words"]',
   'Propose: APP_ACTIONS: [{"action":"id","target":"","value":""}]. Use only ids you were shown.',
   "The user gets a card and decides with a click. Never say a change is done.",
@@ -499,8 +530,8 @@ export function cleanAppActions(raw) {
  * createAppActions({ store, apply, gate, catalog, providers, keys, version, proofLimits, now })
  * `apply` holds the same functions the settings routes use. Only respond() ever calls them.
  */
-export function createAppActions({ store, apply, gate = () => null, catalog = () => [], providers = () => null, keys = () => ({}), contextWindow = () => null, version = null, proofLimits = { maxLaunches: 24, maxNewAssets: 24 }, now = Date.now, ttlMs = APP_ACTION_TTL_MS } = {}) {
-  const d = Object.freeze({ store, apply, gate, catalog, providers, keys, contextWindow, version, proofLimits });
+export function createAppActions({ store, apply, gate = () => null, catalog = () => [], providers = () => null, keys = () => ({}), contextWindow = () => null, version = null, proofLimits = { maxLaunches: 24, maxNewAssets: 24 }, artChecklistOf = () => ({ files: [], retired: [] }), artPlan = () => { throw bad("the art checklist is not available"); }, now = Date.now, ttlMs = APP_ACTION_TTL_MS } = {}) {
+  const d = Object.freeze({ store, apply, gate, catalog, providers, keys, contextWindow, version, proofLimits, artChecklistOf, artPlan });
   /** actionId -> { entry, args (frozen), ctx, beforeHash, before, expiresAt, state, view, promise } */
   const live = new Map();
   let timer = null;
@@ -525,6 +556,7 @@ export function createAppActions({ store, apply, gate = () => null, catalog = ()
     const view = {
       actionId: newId(), entry: e.id, tier: "confirm", state: "pending", title: e.heading ? e.heading(d, args.target, c, args.value) : `Change ${e.title}`,
       detailLabel: e.detailLabel ? e.detailLabel(d, args.target, c) : `${e.title}:`, before: e.show(before), after: e.show(args.value),
+      ...(e.lists ? { lists: e.lists(d, args.target, args.value, c) } : {}),
       effect: e.effect?.(d, args.target, args.value, c) || "Takes effect right away.", panel: e.panel, panelLabel: PANELS[e.panel], undo: false, expiresAt: now() + ttlMs,
     };
     return { entry: e, args, before: freeze(before), beforeHash: snapshot(e, args.target, c), ctx: Object.freeze(c), state: "pending", expiresAt: view.expiresAt, same, view };
@@ -607,7 +639,7 @@ export function createAppActions({ store, apply, gate = () => null, catalog = ()
   async function runApply(rec) {
     const { entry: e, args, ctx: c } = rec;
     let same = false;
-    try { e.validate({ target: args.target, value: args.value }, d, c); same = snapshot(e, args.target, c) === rec.beforeHash; } catch { /* no longer valid: stale() says why */ }
+    try { const again = e.validate({ target: args.target, value: args.value }, d, c); same = snapshot(e, args.target, c) === rec.beforeHash && hashOf(again.value) === hashOf(args.value); } catch { /* no longer valid: stale() says why */ }
     if (!same) return stale(rec, "This changed since the card was made. Check the new values.");
     let failure = null;
     try { await e.apply(d, args.target, args.value, c); } catch (err) { failure = err; }

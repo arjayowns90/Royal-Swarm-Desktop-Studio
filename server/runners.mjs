@@ -16,12 +16,14 @@ import { paidDenyList } from "./extensions.mjs"; // v2.11.0 (MED-05)
 import { deniedPathOf } from "./tool_denied.mjs"; // v2.12.2 (WRK-30)
 import { QUEEN_READ_MAX_TOKENS, transcriptRoots } from "./queen_reads.mjs"; // v1.1.1 (CTX-08)
 import { stripAccessToken, resolveDirectCommand, wrapWithExecHelper, execHidden, execHiddenAsync, psHiddenArgs, withCodexGitKeys, withSafeGitDirs, withZeroFlashEnv } from "./subprocess.mjs";
+import { ceilingEnv } from "./internal_dirs.mjs"; // HST-36
 import { isValidModelId, MODEL_ID_RE } from "./discovery.mjs";
 import { getExtraCliSpec } from "./extra_clis.mjs"; // v2.4 Wave C2: Cursor CLI / Grok Build adapters (stdin-only)
 import { ACCOUNT_PROVIDERS, accountEnvNames } from "./account_pool.mjs"; // v2.4 Wave C2: per-run pooled account config dir
 import { createActivityMonitor, createActivityTracker, createAwakeClock, createPollClassifier, deadlineError, pollError, sleepGap, watchTick } from "./run_watch.mjs"; // v2.8.3 (WRK-24)
 import { seatToCli, CLI_DISPLAY_NAMES, CLI_WAIT_TIMEOUT_MS } from "./cli_lock.mjs"; // v2.5.0 shared per-CLI safety lock
 import { brandEnv, brandEnvNames, dropBrandEnv } from "./brand_names.mjs"; // v1.1.9 (DAT-19)
+import { ownedPrefix } from "./temp_owner.mjs";
 
 export { stripAccessToken, isValidModelId, MODEL_ID_RE };
 
@@ -521,7 +523,7 @@ export function spawnTracked(file, args = [], { cwd = process.cwd(), env = proce
   // bash test loops, and child GUI apps). Interactive CLI Terminal / sign-in sessions still keep `reapTree: false`.
   const r = wrapWithExecHelper(resolveDirectCommand(file, args), { reapTree: true });
   const extra = r.viaCmd ? { windowsVerbatimArguments: true } : {};
-  const childEnv = withZeroFlashEnv(stripAccessToken(env));
+  const childEnv = withZeroFlashEnv(stripAccessToken(env)); Object.assign(childEnv, ceilingEnv(cwd, env)); // HST-36: a bee's own Git stops at its checkout too
   dropBrandEnv(childEnv, "EXEC_HELPER");
   // Its own process group outside Windows, so a tree kill reaches the grandchildren too. On Windows the job object above does that.
   const child = spawn(r.file, r.args, { cwd, env: childEnv, stdio: ["pipe", "pipe", "pipe"], windowsHide: true, detached: !isWin, ...extra });
@@ -843,7 +845,7 @@ export function emptyMcpConfigPath(dir = null) {
   let targetDir = dir || mcpLaunch.dataDir;
   if (!targetDir) {
     if (!fallbackMcpDir) {
-      const own = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-mcp-"));
+      const own = fs.mkdtempSync(path.join(os.tmpdir(), ownedPrefix("hmd-mcp-")));
       fallbackMcpDir = own;
       // Runs read the file for as long as this process lives, so its own folder goes when it ends. Folders of other processes are never touched.
       process.once("exit", () => { try { fs.rmSync(own, { recursive: true, force: true }); } catch { /* a CLI still holds it */ } });
@@ -1066,7 +1068,7 @@ export function promptFileBootstrap(file) {
 }
 /** Write a long prompt to a fresh private temp dir. Returns { file, dir, cleanup() }. */
 export function writePromptFile(text, { tmpDir = os.tmpdir() } = {}) {
-  const dir = fs.mkdtempSync(path.join(tmpDir, "hmd-prompt-"));
+  const dir = fs.mkdtempSync(path.join(tmpDir, ownedPrefix("hmd-prompt-")));
   const file = path.join(dir, "task.md");
   fs.writeFileSync(file, String(text || ""), { encoding: "utf8", mode: 0o600 });
   let gone = false;

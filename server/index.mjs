@@ -35,7 +35,6 @@ import { MetricsService } from "./metrics.mjs";
 import { TerminalManager, TERMINAL_KINDS, SIGNIN_LAUNCH_CMDS, launchSignInTerminal, shellCommand } from "./terminal.mjs";
 import { HardwareService } from "./hardware.mjs";
 import { MEMORY_BLOCK_BYTES, MEMORY_MAX_ENTRIES, MEMORY_NEEDS_SQLITE, MEMORY_TEXT_BYTES, renderMemory } from "./project_memory.mjs"; // v1.2.0 (CTX-13)
-import { sweepStalePackets } from "./blind_review.mjs";
 import { createKeyStore, scrubWorkerText } from "./keystore.mjs";
 import { detectProviderPlans, normalizePlanLabels } from "./plan_detect.mjs";
 import { createVoiceService } from "./voice.mjs";
@@ -54,6 +53,8 @@ import { adoptLegacyDbName } from "./db_rename.mjs"; // v1.1.9 (DAT-18) hivemind
 import { importLegacyData } from "./legacy_import.mjs"; // v1.0.0 (DAT-13) one copy of the older app's data
 import { cleanUpLegacyData } from "./legacy_cleanup.mjs"; // v1.0.0 (DAT-14) then its old folder goes, once the copy is proven
 import { migrateDataLayout, cacheFile, readableCacheFile } from "./data_layout.mjs"; // v2.12.1 (DAT-12) tidy data folder
+import { sweepRuntimeTemp } from "./temp_owner.mjs"; // v1.3.0 (DAT-22)
+import { createWorktreeStorage } from "./worktree_storage.mjs"; // v1.3.0 (WRK-44)
 import { createStorageHygiene, hygieneLock } from "./storage_hygiene.mjs"; // v2.4.3 DAT-09 / DAT-10 Settings › Storage
 import { createSherpaHost } from "./sherpa_host.mjs";
 import { notesStatus, readNotesForHandoff, markHandedOff } from "./notes_relay.mjs";
@@ -64,6 +65,7 @@ import { refreshModels, buildOverlay, loadOverlayCache, applyModelOverlay, DEFAU
 import { createCliLock, seatToCli } from "./cli_lock.mjs"; // v2.5.0 (V2M-04): ONE shared per-CLI safety lock
 import { listCliModels } from "./cli_models.mjs"; // v2.5.0 (MOD-03): the only `agy models` spawner
 import { createCliPlugins, PLUGIN_CLIS } from "./cli_plugins.mjs"; // v2.5.0 (PLG-01 / PLG-02): the only CLI plugin spawner
+import { UNREAD_CODE, askDeleted, checklistAnswer, syncDeleted } from "./checklist_sync.mjs"; // v1.3.0 (MTH-15)
 import { createWorktreeManager, isWorkerId } from "./git_worktrees.mjs";
 import { createFileChecks } from "./uncommitted_files.mjs"; // v2.12.2 (HST-17)
 import { isSourceCode, secretName, secretText } from "./secret_patterns.mjs"; // DAT-17: handed to every difference the user sees
@@ -71,6 +73,7 @@ import { DIFF_CONFIG, DIFF_FLAGS, maskSecretParts } from "./diff_parts.mjs";
 import { productionGateOf } from "./production_gate.mjs";
 import { createAppActions } from "./app_actions.mjs";
 import { PROOF_LIMITS } from "./methods.mjs";
+import { artChecklistOf, planArtWish } from "./methods_upgrade.mjs";
 import { createFreshStart } from "./fresh_start.mjs"; // v2.12.0 (CTX-05)
 import { proofSeats } from "./studio.mjs";
 import { createStudioServices } from "./studio_services.mjs"; // v2.6.0 Hive Studio, Honey Climb, Ever-Buzz, Council
@@ -970,7 +973,11 @@ async function runServer({
   // v1.2.5 Wave 3: isolated worktrees under <dataDir>/worktrees and per-turn checkpoints (git via execHiddenAsync only)
   // v2.9.1 (MTH-02): every worktree starts with the approved production contract, also when the user's own copy is not committed
   const projectAt = (dir) => (store.state.projects || []).find((p) => p?.path && path.relative(path.resolve(p.path), path.resolve(dir)) === "") || null;
-  const worktrees = createWorktreeManager({ dataDir, productionFiles: (dir) => { const p = projectAt(dir); return p ? productionGateOf(store).productionFiles(p.id) : null; }, ownFiles: (dir) => { const p = projectAt(dir); return p ? productionGateOf(store).ownFiles(p.id, dir) : []; } });
+  const worktrees = createWorktreeManager({ dataDir, productionFiles: (dir) => { const p = projectAt(dir); return p ? productionGateOf(store).productionFiles(p.id) : null; }, ownFiles: (dir) => { const p = projectAt(dir); return p ? productionGateOf(store).ownFiles(p.id, dir) : []; },
+    // v1.3.0 (WRK-44): where copies lie is the project's own setting, and nothing that is in use is ever put away
+    projectPaths: () => (store.state.projects || []).map((p) => p?.path), locationOf: (dir) => projectAt(dir)?.worktreeLocation || "project",
+    inUse: (o) => worktreeInUse(o) });
+  const worktreeInUse = (o) => hive.worktreeInUse(o) || (v2.previewIn(o.path) ? "its preview is running" : null);
   const fileChecks = createFileChecks({ worktrees, emit: (type, data) => broadcast(type, data) }); // v2.12.2 (HST-17)
   const checkpoints = createCheckpointService();
   // v1.2.18 Wave 4 Smart Capability Routing: which API-key image options exist right now, and the image call itself.
@@ -994,7 +1001,7 @@ async function runServer({
     dataDir,
     getSavedDir: () => machineDir("localImageGenDir"),
     getProjectPaths: () => (store.state.projects || []).map((x) => x?.path),
-    getBlockedRoots: () => (store.state.projects || []).flatMap((x) => [x?.path, ...(Array.isArray(x?.extraFolders) ? x.extraFolders : [])]),
+    getBlockedRoots: () => [...(store.state.projects || []).flatMap((x) => [x?.path, ...(Array.isArray(x?.extraFolders) ? x.extraFolders : [])]), ...worktrees.managedDirs()],
     getSettings: () => store.state.settings.localImage, getProtocol: () => (endingNow ? "end_now" : store.getProtocol()), isHeld: () => Boolean(orchestrator.updateHold),
     checkHardware: (o) => pictureCheck(media.lease, (x) => hardware.check(store.getSafety(), x))(o), // v2.11.0 (MED-02): never beside a Media Studio GPU job, whatever "one heavy task" says
     // everything heavy but the asking bee itself (it would wait for its own slot forever), and local models that hold video memory
@@ -1066,7 +1073,7 @@ async function runServer({
   // ==== Orchestrator wiring — the services a turn needs, handed in once ====
   // v2.6.0: one job registry for Studio / 🍯 Honey Climb / 🐝 Ever-Buzz, plus the Review Council. Jobs that were running when
   // the app closed are parked before anything can start.
-  const hive = createStudioServices({ store, dataDir, orchestrator: () => orchestrator, runners, worktrees, fileChecks, emit: (type, data) => broadcast(type, data), getRouterState, getTelemetry: freshTelemetry, localImage: () => localImage.status(),
+  const hive = createStudioServices({ store, dataDir, orchestrator: () => orchestrator, runners, worktrees, fileChecks, emit: (type, data) => broadcast(type, data), getRouterState, worktreeUse: worktreeInUse, getTelemetry: freshTelemetry, localImage: () => localImage.status(),
     browserShot: async ({ url, signal = null }) => { // v2.9.0 (BRW-03): a web proof is a picture from the user's own Browser, taken in a background tab
       const snap = await agentBrowser.openAndSnapshot(validateBrowserUrl(url, { blockedPort: boundPort }), { threadId: null, signal });
       const data = /^data:image\/(?:png|jpeg);base64,([A-Za-z0-9+/=]+)$/.exec(String(snap.screenshot || "")); return data ? Buffer.from(data[1], "base64") : null;
@@ -1083,7 +1090,8 @@ async function runServer({
   store.scannedProviderIds = () => Object.keys((disc || discRaw)?.providers || {});
   const appActions = createAppActions({
     store, gate: () => productionGateOf(store), proofLimits: PROOF_LIMITS, version: PKG.version,
-    apply: { settings: (x) => sharedApply.settings(x), safety: (x) => sharedApply.safety(x), protocol: (x, why) => sharedApply.protocol(x, why), context: (x) => sharedApply.context(x), metrics: (x) => sharedApply.metrics(x), priority: (x) => sharedApply.priority(x), studio: (x) => sharedApply.studio(x), proofBudget: (x) => sharedApply.proofBudget(x) },
+    apply: { settings: (x) => sharedApply.settings(x), safety: (x) => sharedApply.safety(x), protocol: (x, why) => sharedApply.protocol(x, why), context: (x) => sharedApply.context(x), metrics: (x) => sharedApply.metrics(x), priority: (x) => sharedApply.priority(x), studio: (x) => sharedApply.studio(x), proofBudget: (x) => sharedApply.proofBudget(x), checklistArt: (x) => sharedApply.checklistArt(x) },
+    artChecklistOf, artPlan: (projectId, contract, wish) => planArtWish({ projectDir: projectFolder(store.getProject(projectId)), contract, wish }), // v1.3.0 (MTH-15)
     providers: () => discNow()?.providers || null, catalog: () => (disc?.providers ? buildModelCatalog(discNow().providers) : []),
     keys: () => { try { return keystore.status(); } catch { return {}; } },
     contextWindow: (threadId) => orchestrator.contextWindow(threadId), // v1.2.0 (CTX-11)
@@ -1243,6 +1251,14 @@ async function runServer({
       const budget = productionGateOf(store).amendProofBudget(input);
       hive.studio?.changed?.(input.projectId);
       return budget;
+    },
+    /** v1.3.0 (MTH-15): value = the end state the user saw on the card. The contract around it is the one in force, checked by revision and hash. */
+    checklistArt: ({ projectId, value, revision, contractHash, userInitiated }) => {
+      const gate = productionGateOf(store);
+      const { contract } = planArtWish({ projectDir: projectFolder(store.getProject(projectId)), contract: gate.status(projectId).contract, wish: value });
+      const done = gate.amendChecklist({ projectId, contract, expectedRevision: revision, expectedContractHash: contractHash, source: "app_action_card", userInitiated });
+      hive.studio?.changed?.(projectId);
+      return done;
     },
   });
 
@@ -1456,6 +1472,14 @@ async function runServer({
     getStagedUpdateDir: () => updateInstaller.staged?.()?.stageDir || null,
   });
 
+  const worktreeStorage = createWorktreeStorage({ dataDir, store, worktrees, keeper: hive.keeper, emit: broadcast, parkOptions: (id) => ({ bestTree: hive.honeyClimb.bestTree(id) }), inUse: worktreeInUse });
+  /** At the start, in the background: what a Royal-Swarm that ended left in the temp folder (DAT-22) and half-finished parks (WRK-44). Copies of older versions are not touched. */
+  async function tidyWorktrees() {
+    await sweepRuntimeTemp();
+    for (const dir of worktrees.knownProjects()) { if (closed) return; try { await worktrees.finishParks(dir); } catch (e) { console.warn(`working copies of ${path.basename(dir)}: ${e?.message || e}`); } }
+    if (!closed) hive.keeper.start(() => worktrees.knownProjects());
+  }
+
   const projectCwd = (url) => {
     const pid = url.searchParams.get("projectId") || store.state.activeProjectId;
     const proj = pid ? store.getProject(pid) : null;
@@ -1493,11 +1517,12 @@ async function runServer({
   // v1.2.26 audit: extra folders are re-checked on use (a credential folder / the dataDir persisted by an older build is ignored)
   const safeExtraFolders = (pr) => (Array.isArray(pr?.extraFolders) ? pr.extraFolders : []).filter((f) => typeof f === "string" && f && !sensitiveFolderReason(f, { dataDir, extra: true }));
   const allowedReadableRoots = () => store.state.projects.flatMap((pr) => [pr?.path, ...safeExtraFolders(pr)]).filter(Boolean);
-  const worktreesDir = path.join(dataDir, "worktrees"); // v2.8.1: the bees' own worktrees can be previewed (read-only)
+  /** v2.8.1: the bees' own worktrees can be previewed (read-only). v1.3.0 (HST-36): in every place one can lie in, each judged by its own folder. */
+  const worktreesDirs = () => [path.join(dataDir, "worktrees"), ...worktrees.managedDirs()];
   const containReadable = (abs) => assertContainedReadableFile(abs, {
     allowedRoots: allowedReadableRoots(),
     attachmentsDir: path.join(dataDir, "attachments"),
-    worktreesDir,
+    worktreesDir: worktreesDirs(),
     sensitiveCheck: (x) => Boolean(sensitiveFolderReason(x, { dataDir, home: homeDir })),
   });
   const allowedVizRoots = () => vizRoots({ homeDir, projectPaths: store.state.projects.flatMap((pr) => [pr?.path, ...safeExtraFolders(pr)]).filter(Boolean) });
@@ -1516,6 +1541,8 @@ async function runServer({
     error: String(e?.message || e),
     ...(Array.isArray(e?.conflicts) ? { conflicts: e.conflicts } : {}),
     ...(Array.isArray(e?.dirty) ? { dirty: e.dirty } : {}),
+    ...(e?.checklist ? { code: e.code, checklist: e.checklist } : {}), // v1.3.0 (MTH-15): the question about deleted checklist art
+    ...([UNREAD_CODE, "checklist_changed", "off_branch", "not_ours"].includes(e?.code) ? { code: e.code } : {}), // nothing was merged or removed
     ...(e?.check ? { code: e.code, check: e.check } : {}), // v2.12.2 (HST-17): the UI shows the file card
   });
   const needConfirm = (body) => { if (body?.confirm !== true) throw httpErr("explicit confirmation required ({ confirm: true })", 428); };
@@ -1541,11 +1568,11 @@ async function runServer({
     let r;
     if (kind === "worktrees") {
       if (m === "GET" && rest === "") {
-        const l = await worktrees.list(dir);
+        const l = await worktrees.list(dir, { includeParked: true }); // WRK-44: work that waits on its branch is listed as well
         const workers = store.state.workers || [];
         return send(res, 200, { projectId: pr.id, noGit: Boolean(l.noGit), worktrees: l.worktrees.map((w) => {
           const wk = workers.find((x) => x.id === w.workerId) || null;
-          return { ...w, worker: wk ? { id: wk.id, status: wk.status, task: wk.task || "", providerId: wk.providerId || null, threadId: wk.threadId || null } : null };
+          return { ...w, held: worktrees.isHeld(w.workerId), worker: wk ? { id: wk.id, status: wk.status, task: wk.task || "", providerId: wk.providerId || null, threadId: wk.threadId || null } : null };
         }) });
       }
       if (!(r = /^([\w-]+)(?:\/(diff|merge))?$/.exec(rest)) || !isWorkerId(r[1])) throw httpErr("not found", 404);
@@ -1563,16 +1590,22 @@ async function runServer({
         const body = await readBody(req, 1024 * 1024);
         needConfirm(body);
         const ownFiles = productionGateOf(store).ownFiles(pr.id, dir);
+        // MTH-15: asked before anything is touched; the checklist only follows on the user's own "update"
+        const inFolder = ({ files, cwd }) => ({ files, cwd: cwd || dir });
+        const { seen, recheck } = await askDeleted({ gate: productionGateOf(store), projectId: pr.id, look: async () => inFolder(await worktrees.deletedFiles(dir, wid)) });
+        const choice = checklistAnswer(seen, body.checklist);
         const fc = body.fileChoice; // v2.12.2 (HST-17): the user's answer about files that are not in Git
         const fileChoice = fc && typeof fc === "object" ? await worktrees.chooseFiles(dir, { choice: fc.choice, paths: fc.paths, fingerprint: fc.fingerprint, ownFiles, message: "Save project files before a Royal-Swarm merge" }) : null;
-        const out = await worktrees.merge(dir, wid, { message: typeof body.message === "string" ? body.message : "", removeAfter: body.keepWorktree !== true, ownFiles, fileChoice });
+        const out = await worktrees.merge(dir, wid, { message: typeof body.message === "string" ? body.message : "", removeAfter: body.keepWorktree !== true, ownFiles, fileChoice, recheck: (now) => recheck(inFolder(now)) });
         if (out.merged && store.getWorker?.(wid)) {
           try {
             store.upsertWorker({ id: wid, worktreeMergedAt: Date.now(), ...(out.cleanedUp ? { worktreeRemovedAt: Date.now() } : {}) });
           } catch { /* record optional */ }
         }
         broadcast("worktrees", { projectId: pr.id, workerId: wid, merged: out.merged, cleanedUp: Boolean(out.cleanedUp) });
-        return send(res, 200, out);
+        const checklist = out.merged && choice === "update" ? syncDeleted({ gate: productionGateOf(store), projectId: pr.id, projectDir: dir, seen }) : null;
+        if (checklist?.updated) hive.studio?.changed?.(pr.id);
+        return send(res, 200, checklist ? { ...out, checklist } : out);
       }
       if (m === "DELETE" && !r[2]) {
         if (url.searchParams.get("confirm") !== "1") throw httpErr("explicit confirmation required (?confirm=1)", 428);
@@ -1855,7 +1888,6 @@ async function runServer({
     try { text = fs.readFileSync(target.filePath, "utf8"); } catch { return null; }
     return { projectId: target.proj.id, projectName: String(target.proj.name || "Project"), text: text.slice(0, 32 * 1024) };
   };
-  void sweepStalePackets(); // v2.12.0: chat copies and review packets a crash left in the temp folder
   /** v2.12.0 (CTX-05): what the server knows itself about the project of a chat. A fact that cannot be read stays out. */
   const freshStart = createFreshStart({
     store, orchestrator: () => orchestrator, busyReason: (threadId) => hive.busyReason({ threadId }), endNow: () => endingNow > 0 || store.getProtocol() === "end_now",
@@ -2061,7 +2093,7 @@ async function runServer({
     saveUpload: (list) => saveMessageAttachments(list, dataDir), ...(homeDir ? { home: homeDir } : {}),
   });
   const v2 = createV2Router({
-    dataDir, store, send, readBody, cliLock, hive, wizard, media, sendFileStream, authOn: Boolean(token), modelUpdates, cliPlugins, claimRegistry: () => orchestrator.claimRegistry, noteBoard: () => orchestrator.noteBoard, orchestrator: () => orchestrator, scheduler: () => scheduler,
+    dataDir, store, send, readBody, cliLock, hive, worktrees, wizard, media, sendFileStream, authOn: Boolean(token), modelUpdates, cliPlugins, claimRegistry: () => orchestrator.claimRegistry, noteBoard: () => orchestrator.noteBoard, orchestrator: () => orchestrator, scheduler: () => scheduler,
     accountStore, localQuotaSnapshot, readPlanned: (projectId) => readPlannedText(projectId), // v2.4 Wave C2: shared pool, machine quotas, Share Active Plan
     pluginFrameToken: (id) => pluginFrameToken(id), // v2.4 Wave C2: per-plugin sandbox frame URL token (never the access token)
     getDiscovery: (o) => getDiscovery(o), // v2.4 Wave C2: Cursor CLI / Grok Build install + sign-in status for Options
@@ -2698,7 +2730,7 @@ async function runServer({
       }
       // ---- v1.2.7 inline visualizations (Codex charts): strictly scoped, read-only, CSP-locked, sandboxed by the UI
       if (m === "GET" && p === "/api/file/viz") {
-        const real = resolveVizFile(url.searchParams.get("path"), { roots: allowedVizRoots(), worktreesDir });
+        const real = resolveVizFile(url.searchParams.get("path"), { roots: allowedVizRoots(), worktreesDir: worktreesDirs() });
         const html = vizDocument(fs.readFileSync(real, "utf8"), { theme: url.searchParams.get("theme") === "light" ? "light" : "dark" });
         res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": VIZ_CSP, "x-content-type-options": "nosniff", "cache-control": "private, no-cache", "referrer-policy": "no-referrer", "cross-origin-resource-policy": "same-origin" });
         return res.end(html);
@@ -2708,7 +2740,7 @@ async function runServer({
         const body = await readBody(req, 64 * 1024);
         const paths = Array.isArray(body.paths) ? body.paths.filter((x) => typeof x === "string").slice(0, 24) : null;
         if (!paths) return send(res, 400, { error: "paths must be a list of visualization file paths" });
-        const roots = allowedVizRoots();
+        const roots = allowedVizRoots(); const worktreesDir = worktreesDirs();
         const out = {};
         for (const vp of paths) {
           try {
@@ -2914,6 +2946,7 @@ async function runServer({
         return send(res, 200, { items: resolveLocalAttachmentPaths(body?.paths) });
       }
       if (m === "POST" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/message$/))) {
+        const typedAt = Date.now(); // v1.3.0 (WRK-45): when it was sent, not when its web page or video text was ready
         const sending = orchestrator.beginSend(mm[1]); // before the first wait: a Stop or END NOW from here on ends this send too
         const body = await readBody(req, MAX_MESSAGE_BODY);
         if (!body || typeof body !== "object" || Array.isArray(body)) return send(res, 400, { error: "a JSON object is required" });
@@ -3036,7 +3069,7 @@ async function runServer({
         // v1.2.5: Queen busy on this thread -> the message waits in the thread's FIFO queue (dispatched automatically).
         // v1.2.15 Alt+Enter ({ now: true }): send right away with Send-now semantics (stops a running Queen / Direct run;
         // bees keep working). Plain Enter keeps queueing while the thread is busy.
-        const payload = { text: body.text, prompt, meta, options: { webSearch: body.webSearch === true, deepResearch: body.deepResearch === true, draftToNotes, ...(body.batchApproved === true && /^\s*\/batch\b/i.test(String(body.text || "")) ? { batchApproved: true } : {}), ...(draftToNotes ? {} : { chatText: String(body.text) }), ...(handoff ? { forceQueen: true } : {}), ...(capabilityRoute ? { capabilityRoute } : {}) } };
+        const payload = { text: body.text, prompt, meta, at: typedAt, options: { webSearch: body.webSearch === true, deepResearch: body.deepResearch === true, draftToNotes, ...(body.batchApproved === true && /^\s*\/batch\b/i.test(String(body.text || "")) ? { batchApproved: true } : {}), ...(draftToNotes ? {} : { chatText: String(body.text) }), ...(handoff ? { forceQueen: true } : {}), ...(capabilityRoute ? { capabilityRoute } : {}) } };
         const late = orchestrator.sendCancelled(sending); // nothing waits between here and the saved message
         if (late) { undoSend(); return send(res, 409, { error: late, code: "send_stopped" }); }
         let sub;
@@ -3052,7 +3085,7 @@ async function runServer({
           broadcast("notes", { projectId: handoff.project.id, ticked, ...notesStatus(handoff.project.path) });
         }
         const routedOut = { ...(meta.routed ? { routed: meta.routed } : {}), ...(forked ? { threadId: tid, forkedFromImported: mm[1], thread: store.getThread(tid) } : {}) };
-        return send(res, 202, sub.queued ? { accepted: true, queued: true, queueId: sub.queueId, position: sub.position, ...routedOut } : { accepted: true, messageId: sub.messageId, ...(sub.now ? { now: true, mode: sub.mode, stopped: sub.stopped || 0 } : {}), ...routedOut });
+        return send(res, 202, sub.queued ? { accepted: true, queued: true, queueId: sub.queueId, position: sub.position, ...routedOut } : { accepted: true, messageId: sub.messageId, ...(sub.now ? { now: true, mode: sub.mode, stopped: sub.stopped || 0, ...(sub.carried ? { carried: sub.carried } : {}) } : {}), ...routedOut });
       }
       // ---- v1.2.5 queued messages while Queen Bee is busy: list / Send Now (steer) / cancel
       if (m === "GET" && (mm = p.match(/^\/api\/threads\/([\w-]+)\/queue$/))) {
@@ -3069,7 +3102,10 @@ async function runServer({
       if ((m === "POST" || m === "DELETE") && (mm = p.match(/^\/api\/threads\/([\w-]+)\/queue\/([\w-]+)(?:\/(send-now|cancel))?$/))) {
         if (!store.getThread(mm[1])) return send(res, 404, { error: "unknown thread" });
         if (m === "POST") await readBody(req);
-        if (m === "POST" && mm[3] === "send-now") return send(res, 200, await orchestrator.sendQueuedNow(mm[1], mm[2]));
+        if (m === "POST" && mm[3] === "send-now") {
+          const out = await orchestrator.sendQueuedNow(mm[1], mm[2]);
+          return send(res, out.ok === false ? out.status || 500 : 200, out); // WRK-45: a message that was not sent is never a success
+        }
         if (m === "DELETE" || mm[3] === "cancel") return send(res, 200, orchestrator.cancelQueuedMessage(mm[1], mm[2]));
         return send(res, 404, { error: "not found" });
       }
@@ -3736,6 +3772,10 @@ async function runServer({
         const body = await readBody(req, 8 * 1024);
         return send(res, 200, await hygiene.clean({ planId: body?.planId, categories: body?.categories, action: body?.action, confirm: body?.confirm === true }));
       }
+      // ---- v1.3.0 (WRK-44, DAT-22): working copies. Same rule: a plan id and a confirmation, never a path
+      if (m === "GET" && p === "/api/storage/worktrees") return send(res, 200, await worktreeStorage.preview());
+      if (m === "POST" && p === "/api/storage/worktrees/park-legacy") return send(res, 200, await worktreeStorage.parkLegacy(await readBody(req, 4 * 1024)));
+      if (m === "POST" && p === "/api/storage/worktrees/temp") return send(res, 200, await worktreeStorage.cleanTemp(await readBody(req, 4 * 1024)));
       if (m === "POST" && p === "/api/storage/config")
         return send(res, 200, hygiene.setConfig(await readBody(req, 4 * 1024)));
       // ---- v2.0 Pass 1B: encrypted .hmdbackup export / inspect / staged restore + immutable snapshot folder sync
@@ -3901,7 +3941,10 @@ async function runServer({
     } catch (e) { broadcast("error", { error: `update auto-resume failed: ${String(e?.message || e)}` }); }
   });
   workTimers?.start(); // v1.2.29: a timer that came due while RSDS was closed / the PC slept fires right now
-  if (storageHygiene !== false) hygiene.startSchedule(storageHygiene || {}); // v2.4.3: one .unref()'d weekly timer
+  if (storageHygiene !== false) {
+    hygiene.startSchedule(storageHygiene || {}); // v2.4.3: one .unref()'d weekly timer
+    void tidyWorktrees();
+  }
   // v1.3.0: arm quota-reset auto-resume timer on startup if persisted quota-paused work exists.
   if (orchestrator.quotaPaused.size > 0 && ["full_tilt", "normal"].includes(store.getProtocol())) {
     scheduleResetWake();

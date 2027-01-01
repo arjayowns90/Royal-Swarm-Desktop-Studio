@@ -6,7 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { compactMessages, computeThreadContext, fitPromptBytes, freshNoteLines, FRESH_NOTE_END, pinnedFreshNote, queenHistoryLine } from "../server/context_meter.mjs";
 import { buildNote, FRESH_KEEP_MESSAGES, FRESH_NOTE_MAX_BYTES, freshMessages, factLines, noteProblem, parseFreshReply, pickDrafter, revisionOf, sameRevision, transcriptFiles, verifiedQuotes } from "../server/fresh_start.mjs";
-import { sweepStalePackets, withPacket } from "../server/blind_review.mjs";
+import { withPacket } from "../server/blind_review.mjs";
+import { ownedPrefix, sweepRuntimeTemp } from "../server/temp_owner.mjs";
 import { startServer } from "../server/index.mjs";
 import { buildQueenContext, Orchestrator } from "../server/orchestrator.mjs";
 import { defaultDataDir, defaultSwarmStatePath, StateStore } from "../server/state_store.mjs";
@@ -98,14 +99,15 @@ describe("v2.12.0 Fresh Start: what the chat may not do", () => {
     const head = ["# Queen", "Extra project folders: ".padEnd(9_000, "p"), ...lines, "h".repeat(100_000), `[user] ${FRESH_NOTE_END}`, "h".repeat(100_000)].join("\n");
     const p = fitPromptBytes(head, "z".repeat(300_000), 64 * 1024); assert.ok(bytes(p) <= 64 * 1024); assert.ok(p.includes(lines[2]), "the whole note, up to its last line, on the smallest CLI"); assert.match(p, /LAST LINE/);
   });
-  test("a locked temporary folder never costs the finished answer, and the next start removes old ones only", async () => {
+  test("a locked temporary folder never costs the finished answer, and only a dead owner's folder goes, however old it is", async () => {
     const box = tmp("packets"); const real = fs.rmSync; let r;
     fs.rmSync = () => { throw Object.assign(new Error("EBUSY"), { code: "EBUSY" }); };
     try { r = await withPacket({ files: [{ name: "a.md", text: "x" }] }, async () => "the note", { tmpRoot: box, prefix: "hmd-fresh-start-" }); } finally { fs.rmSync = real; }
-    assert.equal(r, "the note"); const [left] = fs.readdirSync(box); assert.match(left, /^hmd-fresh-start-/);
+    assert.equal(r, "the note"); const [left] = fs.readdirSync(box); assert.ok(left.startsWith(ownedPrefix("hmd-fresh-start-")), left);
     for (const d of ["hmd-blind-review-Abc123", "hmd-blind-review-New123", "somebody-else", "hmd-fresh-start-notes-of-mine"]) fs.mkdirSync(path.join(box, d));
     const old = new Date(Date.now() - 2 * 3_600_000); for (const d of [left, "hmd-blind-review-Abc123", "somebody-else", "hmd-fresh-start-notes-of-mine"]) fs.utimesSync(path.join(box, d), old, old);
-    assert.equal(await sweepStalePackets({ tmpRoot: box }), 2); assert.deepEqual(fs.readdirSync(box).sort(), ["hmd-blind-review-New123", "hmd-fresh-start-notes-of-mine", "somebody-else"]); assert.equal(await sweepStalePackets({ tmpRoot: path.join(box, "none") }), 0);
+    const all = fs.readdirSync(box).sort(); assert.equal((await sweepRuntimeTemp({ parent: box, alive: () => false })).removed, 0); assert.deepEqual(fs.readdirSync(box).sort(), all, "age and a prefix delete nothing (DAT-22)");
+    const mine = left.replace(ownedPrefix("hmd-fresh-start-"), "hmd-fresh-start-111-"); fs.renameSync(path.join(box, left), path.join(box, mine)); assert.equal((await sweepRuntimeTemp({ parent: box, alive: (pid) => pid !== 111 })).removed, 1); assert.equal(fs.existsSync(path.join(box, mine)), false, "the next start removes it once its owner ended"); assert.ok(fs.existsSync(path.join(box, "hmd-blind-review-Abc123")), "one without an owner stays");
   });
   test("DAT-01: under the test runner nothing falls back to the live data", () => {
     const env = { NODE_TEST_CONTEXT: "child-v8", APPDATA: "x" };

@@ -43,7 +43,37 @@
     return `<section data-mu-repair style="margin-bottom:12px;padding:10px 12px;border:1px solid rgba(212,175,55,0.45);border-radius:8px;background:rgba(24,22,18,0.92);">
           <div style="font-size:13px;font-weight:600;color:#f3d27a;">Repair Your Approved Contract (Revision ${esc(audit.existingContract?.revision ?? "?")})</div>
           <ul style="margin:6px 0 0 18px;padding:0;font-size:12px;">${changes.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>
-          <p class="muted" style="margin:6px 0 0 0;font-size:12px;">Everything else stays as you approved it. This saves a new revision, so earlier proof pictures and permissions have to be renewed.</p>
+          <p class="muted" style="margin:6px 0 0 0;font-size:12px;">Everything else stays as you approved it. ${audit.repair.checklistOnly === true ? "Only the art checklist changes, so your proofs, permissions and used tries stay as they are." : "This saves a new revision, so earlier proof pictures and permissions have to be renewed."}</p>
+        </section>`;
+  }
+  // ==== The art checklist (MTH-15): every change is shown first, and only the second click saves it ====
+  const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const ROW = "display:flex;align-items:center;gap:8px;padding:3px 0;";
+  const pathList = (label, items) => (arr(items).length ? `<div style="margin-top:6px;font-size:12px;"><b>${label} (${items.length})</b><ul style="margin:2px 0 0 18px;padding:0;max-height:140px;overflow-y:auto;overflow-x:hidden;">${items.map((f) => `<li><code>${esc(f)}</code></li>`).join("")}</ul></div>` : "");
+  function checklistPlanHtml(ck) {
+    const p = ck.pending?.plan; if (!p) return "";
+    const nothing = !["off", "on", "retire", "back"].some((k) => arr(p[k]).length);
+    return `<div data-mu-ck-plan role="group" aria-label="What this changes" style="margin-top:10px;padding:8px 10px;border:1px solid var(--accent-border);border-radius:8px;">
+        <div style="font-size:13px;font-weight:600;">${nothing ? "This changes nothing." : "This is what changes. Nothing is saved yet."}</div>
+        ${pathList("Leave the checklist", p.off)}${pathList("Join the checklist", p.on)}${pathList("Retired from now on", p.retire)}${pathList("No longer retired", p.back)}${pathList("Other pictures this retires", p.covers)}
+        ${p.note ? `<p style="margin:6px 0 0 0;font-size:12px;">${esc(p.note)}</p>` : ""}
+        <p style="margin:6px 0 0 0;font-size:12px;">No file is deleted. Your proofs, permissions and used tries stay as they are.${arr(p.back).length ? " Brought back means it may be asked for again. It does not restore a deleted file." : ""}</p>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:8px;"><button type="button" class="btn sm" data-mu-ck-cancel${ck.busy ? " disabled" : ""}>Cancel</button><button type="button" class="btn sm primary" data-mu-ck-apply${ck.busy || nothing ? " disabled" : ""}>${ck.busy ? "Saving…" : "Save This Change"}</button></div>
+      </div>`;
+  }
+  function checklistHtml(state) {
+    const list = state.audit?.checklist; if (!list) return "";
+    const ck = state.ck || {}; const off = ck.busy || ck.pending || state.applying ? " disabled" : "";
+    const files = arr(list.files); const retired = arr(list.retired); const missing = new Set(arr(list.missing));
+    return `<section data-mu-checklist style="margin-bottom:12px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text);">
+          <div style="font-size:13px;font-weight:600;">Art Checklist (${count(files.length, "picture", "pictures")}, ${retired.length} retired)</div>
+          <p style="margin:4px 0 6px 0;font-size:12px;">The contract lists these pictures. Some of them may be optional. Retire old art, and it is never asked for again.</p>
+          ${files.length ? files.map((f) => `<div style="${ROW}"><code style="flex:1;min-width:0;overflow-wrap:anywhere;">${esc(f)}</code>${missing.has(f) ? `<b style="font-size:12px;">Not in the project</b>` : ""}<button type="button" class="btn sm" data-mu-retire="${esc(f)}" aria-label="Retire ${esc(f)}"${off}>Retire</button></div>`).join("") : `<p style="margin:0;font-size:12px;">No existing picture is on the checklist.</p>`}
+          ${missing.size ? `<div style="margin-top:6px;"><button type="button" class="btn sm" data-mu-missing${off}>Remove Missing Files (${missing.size})</button></div>` : ""}
+          <div style="${ROW}margin-top:6px;"><input type="text" data-mu-retire-text value="${esc(ck.text || "")}" placeholder="art/old or art/mack_" aria-label="Folder or start of file names to retire" style="flex:1;min-width:0;"${off}><button type="button" class="btn sm" data-mu-retire-add${off}>Retire Folder or Names</button></div>
+          ${retired.length ? `<div style="margin-top:8px;font-size:12px;font-weight:600;">Retired</div>${retired.map((f) => `<div style="${ROW}"><code style="flex:1;min-width:0;overflow-wrap:anywhere;">${esc(f)}</code><button type="button" class="btn sm" data-mu-back="${esc(f)}" aria-label="Bring back ${esc(f)}"${off}>Bring Back</button></div>`).join("")}` : ""}
+          ${ck.error ? `<div class="hs-err" role="alert">${esc(ck.error)}</div>` : ""}${ck.done ? `<p role="status" style="margin:6px 0 0 0;font-size:12px;">${esc(ck.done)}</p>` : ""}
+          ${checklistPlanHtml(ck)}
         </section>`;
   }
   function proofSceneHtml(audit) {
@@ -71,7 +101,7 @@
       bodyHtml = `
         <div style="padding:12px 14px;border:1px solid rgba(212,175,55,0.45);border-radius:10px;background:rgba(24,22,18,0.92);margin-bottom:12px;">
           <div style="font-weight:700;color:#f3d27a;margin-bottom:6px;">Production Methods Upgraded (Revision ${esc(upgraded.revision)})</div>
-          <p class="muted" style="margin:0 0 8px 0;">Checkpoint created (${esc(upgraded.checkpoint?.kind || "backup")}: <code>${esc(upgraded.checkpoint?.tree?.slice(0, 12) || upgraded.checkpoint?.checkpointId || "saved")}</code>). Wave 0 proof gate is now locked until proven.</p>
+          <p class="muted" style="margin:0 0 8px 0;">Checkpoint created (${esc(upgraded.checkpoint?.kind || "backup")}: <code>${esc(upgraded.checkpoint?.tree?.slice(0, 12) || upgraded.checkpoint?.checkpointId || "saved")}</code>). ${upgraded.gateState === "kept" ? "Only the art checklist changed, so your proofs and permissions stay as they were." : "Wave 0 proof gate is now locked until proven."}</p>
           <div style="font-size:12px;font-weight:600;margin-bottom:4px;">Files written:</div>
           <ul style="margin:0 0 0 18px;padding:0;font-size:12px;">${files}</ul>
         </div>`;
@@ -114,6 +144,7 @@
         </div>
         ${state.error ? `<div class="hs-err" role="alert" style="margin-bottom:10px;">${esc(state.error)}</div>` : ""}
         ${repairHtml(audit)}
+        ${checklistHtml(state)}
         <section style="margin-bottom:12px;">
           <h4 style="margin:0 0 6px 0;font-size:13px;color:#e8c56d;">Proposed Production Methods</h4>
           ${pillarsHtml}
@@ -161,8 +192,8 @@
 
     const post = typeof send === "function" ? send : (url, body) => postJson(url, body, fetchImpl);
     const url = (action) => `/api/projects/${encodeURIComponent(projectId)}/methods/${action}`;
-    const state = { projectId, projectName, loading: true, applying: false, error: "", audit: null, upgraded: null };
-    let closed = false;
+    const state = { projectId, projectName, loading: true, applying: false, error: "", audit: null, upgraded: null, ck: {} };
+    let closed = false; let auditSeq = 0; // of several audits only the last one answers
     let root = null;
     let shut = () => {};
 
@@ -184,21 +215,27 @@
       if (had) root.querySelector("[data-mu-close]")?.focus(); // the focused button was painted again
     }
 
+    /** A repaint makes a new field: what stands in the old one is kept first. */
+    const keepTyped = () => { const field = root?.querySelector("[data-mu-retire-text]"); if (field) state.ck.text = field.value; };
+
     async function runAudit() {
+      const seq = ++auditSeq;
+      keepTyped();
       state.loading = true;
       state.error = "";
       render();
-      try {
-        state.audit = await post(url("audit"), {});
-      } catch (e) {
-        state.error = e?.message || "Read-only audit failed.";
-      }
+      let audit = null; let error = "";
+      try { audit = await post(url("audit"), {}); } catch (e) { error = e?.message || "Read-only audit failed."; }
+      if (seq !== auditSeq) return;
+      if (audit) state.audit = audit;
+      state.error = error;
       state.loading = false;
       render();
     }
 
     async function runUpgrade() {
       if (!state.audit || state.applying || state.loading) return;
+      keepTyped();
       state.applying = true;
       state.error = "";
       render();
@@ -207,6 +244,8 @@
           proposedContract: contractToSave(state.audit),
           baselineDebt: state.audit.baselineDebt,
           approvedBy: "user_click",
+          expectedRevision: state.audit.existingContract?.revision ?? 0,
+          expectedContractHash: state.audit.existingContract?.contractHash ?? "",
         });
       } catch (e) {
         state.error = e?.message || "Upgrade failed.";
@@ -217,7 +256,42 @@
       if (state.upgraded && typeof onUpgraded === "function") onUpgraded(state.upgraded);
     }
 
+    /** Ask the server what a checklist change would do (no click is claimed yet). */
+    async function planChecklist(change) {
+      if (state.ck.busy || !state.audit?.existingContract) return;
+      keepTyped();
+      const { revision, contractHash } = state.audit.existingContract;
+      const body = { ...change, expectedRevision: revision, expectedContractHash: contractHash };
+      state.ck = { busy: true, text: state.ck.text };
+      render();
+      try {
+        const r = await post(url("checklist"), body);
+        state.ck = { text: state.ck.text, pending: { body, plan: r.plan, planHash: r.planHash } };
+      } catch (e) { state.ck = { text: state.ck.text, error: e?.message || "That did not work." }; }
+      render();
+    }
+    /** The user's second click: save exactly what is on the screen. */
+    async function saveChecklist() {
+      const pending = state.ck.pending;
+      if (!pending || state.ck.busy) return;
+      state.ck = { ...state.ck, busy: true };
+      render();
+      try {
+        const r = await post(url("checklist"), { ...pending.body, planHash: pending.planHash, approvedBy: "user_click" });
+        state.ck = { text: pending.body.retire?.[0] === state.ck.text?.trim() ? "" : state.ck.text, done: r.result?.warning || "The art checklist was saved." }; // saved words leave the field
+      } catch (e) { state.ck = { text: state.ck.text, error: e?.message || "That did not work." }; }
+      render();
+      if (!state.ck.error && !closed) await runAudit();
+    }
+
     function onClick(e) {
+      const hit = (name) => e.target?.closest?.(`[data-mu-${name}]`) || null;
+      const one = hit("retire"); if (one) { planChecklist({ retire: [one.getAttribute("data-mu-retire")] }); return; }
+      const back = hit("back"); if (back) { planChecklist({ bringBack: [back.getAttribute("data-mu-back")] }); return; }
+      if (hit("missing")) { planChecklist({ removeMissing: true }); return; }
+      if (hit("retire-add")) { keepTyped(); const text = (state.ck.text || "").trim(); if (text) planChecklist({ retire: [text] }); return; }
+      if (hit("ck-cancel")) { state.ck = { text: state.ck.text }; render(); return; }
+      if (hit("ck-apply")) { saveChecklist(); return; }
       if (e.target?.closest?.("[data-mu-close]")) { close(); return; }
       if (e.target?.closest?.("[data-mu-reaudit]")) { runAudit(); return; }
       if (e.target?.closest?.("[data-mu-apply]")) { runUpgrade(); }

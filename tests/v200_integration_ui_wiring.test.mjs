@@ -323,7 +323,7 @@ test("app.js wires onMergeWorktree to the existing worktree merge route", () => 
   const i = APP.indexOf("attachBoardKanbanToggle($(");
   const call = APP.slice(i, APP.indexOf('console.warn("[v2] kanban toggle"', i));
   assert.match(call, /onMergeWorktree:/);
-  assert.ok(call.includes("/worktrees/${enc(card.workerId || card.id)}/merge`, { confirm: true, ...(fileChoice ? { fileChoice } : {}) })"), "same route + confirm body as the Diffs Merge button");
+  assert.ok(call.includes("/worktrees/${enc(card.workerId || card.id)}/merge`, { confirm: true, ...(fileChoice ? { fileChoice } : {}), ...(checklist ? { checklist } : {}) })"), "same route + confirm body as the Diffs Merge button");
   assert.match(call, /withFileCheck\(/, "files that are not in Git bring up the card (HST-17)");
   assert.match(call, /refreshState\(\)/);
   assert.doesNotMatch(call, /apiDelete|\?confirm=1/, "never discards from the board");

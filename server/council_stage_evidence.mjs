@@ -8,6 +8,7 @@ import { git } from "./checkpoints.mjs";
 import { pictureType } from "./contact_sheet.mjs";
 import { readableChange } from "./council_evidence.mjs";
 import { DIFF_CONFIG, DIFF_FLAGS } from "./diff_parts.mjs";
+import { ownedPrefix } from "./temp_owner.mjs";
 
 export const MAX_MOCKUPS = 8;
 const MAX_MOCKUP_BYTES = 12 * 1024 * 1024;
@@ -39,7 +40,7 @@ export function mockupPictures({ projectPath, dataDir = null, pictures = [] }) {
 export const mockupText = (pictures, brief = "") => `MOCKUP PICTURES in your folder (open every one):\n${pictures.map((p, i) => `${i + 1}. ${p.name}, from ${p.source}, sha256 ${p.sha256.slice(0, 16)}`).join("\n")}${brief ? `\n\nDESIGN BRIEF\n${brief}` : ""}`;
 /** A folder of its own that holds only these pictures. */
 export function pictureFolder(pictures) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-look-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), ownedPrefix("hmd-look-")));
   for (const p of pictures) fs.writeFileSync(path.join(dir, p.name), p.buffer);
   return { dir, drop: () => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) };
 }

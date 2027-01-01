@@ -433,6 +433,14 @@ export function createMethodStore(db, { now = Date.now } = {}) {
         .run(projectId, pillarId, PIVOT_ROW.observable, PIVOT_ROW.revision, now());
       return this.pivots(projectId, pillarId);
     },
+    /**
+     * MTH-15: a checklist change is a new revision of the same rules. These exceptions and every used fix attempt move to it (never copied), so an
+     * exception keeps its id and can still be taken back, and nobody gets new tries. The pivot row belongs to no revision and stays.
+     */
+    moveToRevision(projectId, from, to, grantIds = []) {
+      for (const grantId of grantIds) stmt(db, "UPDATE method_grants SET revision = ? WHERE id = ? AND project_id = ? AND revision = ? AND revoked_at IS NULL").run(to, grantId, projectId, from);
+      stmt(db, "UPDATE method_attempts SET revision = ? WHERE project_id = ? AND revision = ? AND observable_id <> ''").run(to, projectId, from);
+    },
     // evidence
     addEvidence({ projectId, revision, pillarId, captureHash = null, recipeHash = null, integrationHash = null, grade = null, payload = {} }) {
       const key = id("ev");

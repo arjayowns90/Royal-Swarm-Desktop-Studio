@@ -14,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 export const RECEIPT_NAME = "rsds-test-receipt.json";
 export const RECEIPT_VERSION = 1;
 /** Fewest mutation cases tests/guards_mutation.test.mjs may hold. Only ever raised. A long account name adds one more case on some PCs. */
-export const MUTATION_CASE_FLOOR = 1622;
+export const MUTATION_CASE_FLOOR = 1779;
 export const RELEASE_TIERS = Object.freeze(["fast", "integration", "browser"]);
 /** What a full pass is. No filter, no tier left out. */
 export const RELEASE_RUNS = Object.freeze({
@@ -116,8 +116,19 @@ export async function runReleaseCheck({ root = repoRoot(), git = gitRunner(root)
   return { ok: true, errors: [], file, receipt };
 }
 
+/** A pass that leaves its temp folder behind is no pass (DAT-22): leftover = what close() of the temp folder says, null = it is gone. The receipt goes, too. */
+export function withCleanup(r, leftover) {
+  if (!leftover) return r;
+  fs.rmSync(r.file, { force: true });
+  return { ...r, ok: false, errors: [...r.errors, leftover], receipt: null };
+}
+
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
-  const r = await runReleaseCheck();
+  const { openTestTemp } = await import("../server/temp_owner.mjs"); // here, not at the top: the guard loads this file without its neighbours
+  const temp = openTestTemp(); // DAT-22: this process owns it, so it also goes after a time limit ended everything below
+  let r; let leftover = null;
+  try { r = await runReleaseCheck(); } finally { leftover = temp.close(); }
+  r = withCleanup(r, leftover);
   if (r.ok) console.log(`\nrelease:check OK: ${r.receipt.mutationCases} mutation cases, ${r.receipt.cargo.passed} Rust tests, tree ${r.receipt.tree.slice(0, 12)}. Next: npm run release:build`);
   else console.error(`\nrelease:check FAILED, there is no receipt:\n- ${r.errors.join("\n- ")}`);
   process.exitCode = r.ok ? 0 : 1;

@@ -9,6 +9,7 @@ import path from "node:path";
 import { LineParser } from "./royal_sky_dsl.mjs";
 import { pickForTask, seatsWithoutReadOnly } from "./router.mjs";
 import { NO_EFFORT } from "./runners.mjs";
+import { ownedPrefix } from "./temp_owner.mjs";
 
 export const PLAN_TIMEOUT_MS = 60_000;
 export function isLongRequest(request) {
@@ -69,7 +70,7 @@ export async function planTask({ request, window, badges, coordsOpts, getRouterS
   if (!hw.ok) throw err(503, hw.reason || "Blocked by the hardware guard.");
   if (signal?.aborted) throw err(499, "Stopped.");
   const live = new LineParser(coordsOpts); let count = 0;
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "hmd-sky-")); const cleanUp = () => { try { fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* the CLI still holds it: Windows clears Temp */ } };
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), ownedPrefix("hmd-sky-"))); const cleanUp = () => { try { fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* the CLI still holds it: Windows clears Temp */ } };
   let run; try { run = runners.startRun({
     provider: pick.provider, prompt: buildPlanPrompt({ request, window, badges }), cwd, effort: pick.provider.effort === NO_EFFORT ? NO_EFFORT : isLongRequest(request) ? "medium" : "low", readOnly: true,
     onEvent: (ev) => { if (ev?.type !== "text") return; const n = live.feed(ev.text).filter((r) => r.ok).length; if (n) onStep(count += n); },

@@ -11,6 +11,7 @@ import net from "node:net";
 import http from "node:http";
 import path from "node:path";
 import { spawnHidden, execHiddenAsync } from "./subprocess.mjs";
+import { ceilingEnv } from "./internal_dirs.mjs"; // HST-36
 import { isUncPath } from "./local_open.mjs";
 
 /** Executable basenames (lower-case, without .exe/.cmd/.bat) a preview may launch. Everything else is rejected. */
@@ -511,7 +512,7 @@ export function createPreviewManager({ spawnImpl = spawnHidden, killImpl = killP
     rec.url = `http://127.0.0.1:${rec.port}/`;
     const { env: cleanEnv, dropped } = safePreviewEnv({ ...process.env, ...env });
     if (dropped.length) pushLog(rec, `[preview] ignored env: ${[...new Set(dropped)].join(", ")}`); // names only, never a value
-    const childEnv = { ...cleanEnv, [portEnvVar]: String(rec.port), HOST: "127.0.0.1" };
+    const childEnv = { ...cleanEnv, ...ceilingEnv(worktreePath, cleanEnv), [portEnvVar]: String(rec.port), HOST: "127.0.0.1" };
     const spawnOpts = { cwd: worktreePath, env: childEnv, stdio: ["ignore", "pipe", "pipe"], windowsHide: true };
     if (process.platform !== "win32") spawnOpts.detached = true; // own process group so the tree can be killed
 
