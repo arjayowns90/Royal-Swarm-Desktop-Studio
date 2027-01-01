@@ -9,7 +9,9 @@ import * as D from "../server/design_rules.mjs";
 import { Orchestrator } from "../server/orchestrator.mjs";
 import { cliPromptMaxBytes } from "../server/context_meter.mjs";
 import { formatAuditBlock } from "../server/wave_planner.mjs";
+import { spawnSync } from "node:child_process";
 import { briefMain } from "../scripts/builder_brief.mjs";
+import { plainTextProblems } from "../scripts/plain_text_check.mjs";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const REAL_DOC = fs.readFileSync(path.join(ROOT, "docs", "DESIGN_RULES.md"), "utf8");
@@ -320,11 +322,165 @@ describe("nothing a bee matched disappears without a word", () => {
     }
     assert.ok(real("server/**").cardIds.length === 2 && real("server").block.length <= 4000);
   });
+
+  test("v1.3.1: a web bee gets the card WEB, the server cards reach their new files, and server/index.mjs has no card", () => {
+    const repo = path.resolve(import.meta.dirname, "..");
+    const real = (own) => D.resolveDesignRulesForTask({ projectPath: repo, item: { taskType: "code", task: "x", owns: [own] } });
+    const page = D.loadBuilderCards(repo).cards;
+    assert.equal(page[0].name, "WEB", "first on the page");
+    for (const file of ["web/app.js", "web/royal_sky.js", "web/browser_panel.js"]) {
+      const r = real(file);
+      assert.deepEqual(r.cardIds, ["WEB"], file);
+      const lines = r.block.split("\n");
+      assert.ok(lines.includes("Card WEB:"), file);
+      for (const b of page[0].bullets) assert.ok(lines.includes(`- ${b}`), `${file}: ${b}`);
+      assert.ok(r.block.length <= 4000, `${file}: ${r.block.length}`);
+    }
+    for (const [file, cards] of [["project_memory", ["TEXT"]], ["royal_sky_dsl", ["TEXT"]], ["rotation_recap", ["TEXT"]], ["smart_compact", ["RUNS", "TEXT"]], ["royal_sky", ["RUNS"]], ["agy_metadata", ["EXEC"]], ["index", []]]) {
+      const r = real(`server/${file}.mjs`);
+      assert.deepEqual(r.cardIds, cards, file);
+      assert.ok(r.block.length <= 4000, `${file}: ${r.block.length}`);
+    }
+    assert.doesNotMatch(real("server/index.mjs").block, /^Card /m);
+  });
+
+  test("v1.3.1: seven cards are allowed and eight are not; the limits for one bee did not grow", () => {
+    assert.deepEqual({ ...D.CARD_LIMITS }, { cards: 7, bullets: 6, chars: 700, perBee: 2 });
+    const page = (n) => D.parseBuilderCards(Array.from({ length: n }, (_, i) => `## Card: C${i}\n- Files: web/a.js\n- One check.`).join("\n"));
+    assert.deepEqual(D.builderCardProblems(page(7)), []);
+    assert.deepEqual(D.builderCardProblems(page(8)), ["8 cards (1 to 7)"]);
+  });
+});
+
+describe("v1.3.1: the resolver names what a brief leaves out", () => {
+  const rule = (n, applies, text) => `### WRK-${n}: Title ${n}\n- Applies-To: ${applies}\n- Guard: workers:c${n}\n- Rule: ${text}`;
+  const doc = (...rules) => D.parseDesignRules(["## Mechanism: Workers", ...rules].join("\n"));
+  const card = (name, ...files) => `## Card: ${name}\n- Files: ${files.join(", ")}\n- Check ${name}.`;
+  const cards = D.parseBuilderCards([card("ONE", "server/a.mjs"), card("TWO", "server/a.mjs", "server/b.mjs"), card("THREE", "server/b.mjs", "web/c.js")].join("\n"));
+  const get = (owns, parsed, over = {}) => D.resolveDesignRulesForTask({ parsed, cards, item: { taskType: "code", task: "", owns }, ...over });
+  const small = doc(rule(1, "server/**, web/**", "Short."));
+
+  test("a third card is named as dropped, in the order of its rank", () => {
+    const r = get(["server/a.mjs", "server/b.mjs", "web/c.js"], small);
+    assert.deepEqual([r.cardIds, r.droppedCards], [["TWO", "THREE"], ["ONE"]]);
+    assert.doesNotMatch(r.block, /ONE/, "the brief itself does not change");
+    assert.deepEqual(get(["server/a.mjs"], small).droppedCards, []);
+  });
+
+  test("a file without a card is named; a folder that holds a card's file is covered, and no card page names nothing", () => {
+    assert.deepEqual(get(["server/a.mjs", "server/x.mjs", "LICENSE"], small).uncoveredFiles, ["server/x.mjs", "LICENSE"]);
+    assert.deepEqual(get(["server/**"], small).uncoveredFiles, []);
+    assert.deepEqual(get(["server/x.mjs"], small, { cards: null }).uncoveredFiles, []);
+    assert.deepEqual(get(["server/x.mjs", "LICENSE", "./server\\x.mjs", "server/x.mjs"], small).uncoveredFiles, ["server/x.mjs", "LICENSE"], "a file that is named twice is listed once");
+    assert.deepEqual(get(["docs/*.md", "docs/**"], small).uncoveredFiles, ["docs"], "two patterns of one folder are one folder");
+  });
+
+  test("every matched rule is there in full, shortened or dropped, and only one of them", () => {
+    const fits = get(["server/a.mjs"], small);
+    assert.deepEqual([fits.ruleIds, fits.shortenedRuleIds, fits.droppedRuleIds], [["WRK-1"], [], []]);
+    const parsed = doc(...Array.from({ length: 30 }, (_, i) => rule(i + 1, "server/a.mjs", i % 2 ? "Short." : `First. ${"More text here. ".repeat(60)}`)));
+    const r = get(["server/a.mjs"], parsed);
+    assert.ok(r.block.length <= 4000, String(r.block.length));
+    assert.ok(r.shortenedRuleIds.length && r.droppedRuleIds.length);
+    assert.deepEqual([...r.ruleIds, ...r.droppedRuleIds].sort(), [...r.matchedIds].sort());
+    for (const { id, rule: text } of parsed.rules) {
+      const line = r.block.split("\n").find((l) => l.startsWith(`- ${id} `));
+      assert.equal(r.droppedRuleIds.includes(id), !line, id);
+      if (line) assert.equal(r.shortenedRuleIds.includes(id), !line.includes(text), id);
+    }
+  });
+
+  test("a task that gets no brief leaves nothing out", () => {
+    const r = D.resolveDesignRulesForTask({ parsed: small, cards, item: { taskType: "code", readOnly: true, owns: ["server/a.mjs"] } });
+    for (const key of ["droppedCards", "shortenedRuleIds", "droppedRuleIds", "uncoveredFiles"]) assert.deepEqual(r[key], [], key);
+  });
 });
 
 describe("builder_brief.mjs prints the same brief for a session outside the app", () => {
   const repo = path.resolve(import.meta.dirname, "..");
-  const brief = (args) => { let text = ""; const code = briefMain(args, { write: (t) => { text += t; } }); return { code, text }; };
+  const brief = (args) => { let text = ""; let err = ""; const code = briefMain(args, { write: (t) => { text += t; }, warn: (t) => { err += t; } }); return { code, text, err }; };
+  const facts = (...owns) => D.resolveDesignRulesForTask({ projectPath: repo, item: { taskType: "code", task: "", owns } });
+  const strict = (...owns) => {
+    const plain = brief(["--files", ...owns]); const r = brief(["--files", ...owns, "--strict"]);
+    assert.equal(plain.code, 0); assert.equal(plain.err, "", "without --strict nothing new is said");
+    assert.equal(r.text, plain.text, "the brief is the same with --strict");
+    return { ...r, lines: r.err.split("\n"), facts: facts(...owns) };
+  };
+  test("--strict: a dropped card fails, for several files and for one folder", () => {
+    for (const owns of [["web/app.js", "server/scheduler.mjs"], ["server"]]) {
+      const r = strict(...owns);
+      assert.equal(r.code, 3, owns.join());
+      assert.ok(r.facts.droppedCards.length);
+      assert.ok(r.lines.some((l) => l.startsWith("FAIL") && l.endsWith(`: ${r.facts.droppedCards.join(", ")}`)), r.err);
+    }
+  });
+  test("--strict: several files fail when rules are shortened, and the message names them", () => {
+    const r = strict("server/untar.mjs", "server/image_metrics.mjs");
+    assert.deepEqual(r.facts.droppedCards, [], "the rules alone are the reason here");
+    assert.ok(r.facts.shortenedRuleIds.length);
+    assert.equal(r.code, 3);
+    assert.ok(r.lines.some((l) => l.startsWith("FAIL") && l.endsWith(`: ${[...r.facts.shortenedRuleIds, ...r.facts.droppedRuleIds].join(", ")}`)), r.err);
+  });
+  test("--strict: one large file passes with the whole list of rules to read, also when it is named twice", () => {
+    for (const owns of [["server/orchestrator.mjs"], ["server/orchestrator.mjs", "./server\\orchestrator.mjs"]]) {
+      const r = strict(...owns);
+      assert.equal(r.code, 0, r.err);
+      const must = [...r.facts.shortenedRuleIds, ...r.facts.droppedRuleIds];
+      assert.ok(must.length > 20);
+      assert.ok(r.lines.some((l) => l.startsWith("NOTE") && l.includes("docs/DESIGN_RULES.md") && l.endsWith(`: ${must.join(", ")}`)), r.err);
+      assert.doesNotMatch(r.err, /FAIL/);
+    }
+  });
+  test("--strict: a test file next to one source file is no second file: the long list is a NOTE", () => {
+    for (const owns of [["server/orchestrator.mjs", "tests/x.test.mjs"], ["tests/a.test.mjs", "./tests\\guards\\b.guard.mjs", "server/orchestrator.mjs"]]) {
+      const r = strict(...owns);
+      assert.equal(r.code, 0, r.err);
+      assert.ok(r.lines.some((l) => l.startsWith("NOTE"))); assert.doesNotMatch(r.err, /FAIL/);
+    }
+    assert.equal(strict("server/untar.mjs", "server/image_metrics.mjs", "tests/x.test.mjs").code, 3, "two source files still fail");
+    assert.equal(strict("server/untar.mjs", "server/tests/x.mjs").code, 3, "only the folder tests/ at the top counts");
+  });
+  test("--strict: a pattern or a folder is several files", () => {
+    for (const own of ["server/orch*.mjs", "server/orchestrator.mj?", "src-tauri/", "src-tauri\\"]) {
+      const r = strict(own);
+      assert.ok(r.facts.shortenedRuleIds.length + r.facts.droppedRuleIds.length, own);
+      assert.equal(r.code, 3, `${own}: ${r.err}`); assert.ok(r.lines.some((l) => l.startsWith("FAIL: several files")), r.err);
+    }
+    assert.doesNotMatch(strict("tests/**").err, /FAIL: several files/, "tests stay out of the count as a pattern too");
+  });
+  test("--strict: a file without a card is only a warning", () => {
+    const r = strict("docs/FAQ.md", "LICENSE");
+    assert.equal(r.code, 0);
+    assert.match(r.err, /^WARNING[^\n]*: docs\/FAQ\.md, LICENSE\n$/);
+  });
+  test("--strict: a wave that fits says nothing, wherever the flag stands", () => {
+    assert.deepEqual([strict("server/untar.mjs").code, brief(["--strict", "--files", "docs/FAQ.md"]).code], [0, 0]);
+    assert.equal(brief(["--files", "docs/FAQ.md", "--strict", "LICENSE"]).code, 2, "the flag takes no value");
+  });
+  test("--strict: the program itself ends with 3, the brief on stdout and the reason on stderr", () => {
+    const run = (...args) => spawnSync(process.execPath, [path.join(repo, "scripts", "builder_brief.mjs"), ...args], { encoding: "utf8", windowsHide: true, timeout: 30_000 });
+    const bad = run("--files", "web/app.js,server/scheduler.mjs", "--strict");
+    assert.equal(bad.status, 3, bad.stderr);
+    assert.match(bad.stdout, /^## Design rules for this task/); assert.match(bad.stderr, /^FAIL/m); assert.doesNotMatch(bad.stdout, /FAIL/);
+  });
+  test("the catch log stays out of every prompt", () => {
+    const LOG = "CATCH_LOG";
+    for (const dir of ["server", "web"]) for (const f of fs.readdirSync(path.join(repo, dir), { recursive: true })) if (/\.(mjs|js)$/.test(f)) assert.ok(!fs.readFileSync(path.join(repo, dir, f), "utf8").includes(LOG), `${dir}/${f}`);
+    for (const f of ["docs/DESIGN_RULES.md", "docs/BUILDER_CARDS.md", "AGENTS.md"]) assert.ok(!fs.readFileSync(path.join(repo, f), "utf8").includes(LOG), f);
+  });
+  test("the catch log: six columns, seven classes, a known origin, a defense in every row, plain text", () => {
+    const text = fs.readFileSync(path.join(repo, "docs", "CATCH_LOG.md"), "utf8");
+    assert.deepEqual(plainTextProblems("docs/CATCH_LOG.md", text), []);
+    assert.doesNotMatch(text, /[A-Za-z]:\\|\/Users\/|%APPDATA%/, "no local paths");
+    const rows = text.split("\n").filter((l) => /^\| v\d/.test(l)).map((l) => l.split("|").slice(1, -1).map((c) => c.trim()));
+    const count = {};
+    for (const r of rows) {
+      assert.equal(r.length, 6, r.join("|")); assert.ok(r.every(Boolean), r.join("|"));
+      assert.match(r[1], /^R[1-4]$/); assert.match(r[2], /^(first-pass|repair-induced)$/); assert.match(r[3], /^[1-7]$/);
+      const key = `${r[0]} ${r[2]}`; count[key] = (count[key] || 0) + 1;
+    }
+    for (const [k, n] of Object.entries({ "v1.2.0 first-pass": 12, "v1.2.1 first-pass": 9, "v1.2.1 repair-induced": 2, "v1.3.0 first-pass": 14, "v1.3.0 repair-induced": 9, "v1.3.1 first-pass": 6, "v1.3.1 repair-induced": 2 })) assert.equal(count[k], n, k);
+  });
   test("same block as the bee gets, for code and fix", () => {
     for (const type of ["code", "fix"]) {
       const { code, text } = brief(["--files", "server/scheduler.mjs,server/plugins.mjs", "--task", "tidy", "--type", type]);

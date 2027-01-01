@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { computeThreadContext, contextModelKey, fitPromptBytes, freshNoteLines, MEMORY_END, MEMORY_HEAD } from "../server/context_meter.mjs";
 import { DB_SCHEMA_VERSION, openDatabase, writeFullState, readFullState } from "../server/db_store.mjs";
+import { scrubWorkerText } from "../server/keystore.mjs";
 import { buildQueenContext, Orchestrator, parseQueenOutput, shownReply } from "../server/orchestrator.mjs";
 import * as M from "../server/project_memory.mjs";
 import { extractHandoff } from "../server/prompt_suggest.mjs";
@@ -183,7 +184,7 @@ describe("the PROJECT_MEMORY section of a reply", () => {
   });
   function queen({ mode = "turbo", messages = [{ id: "u1", role: "user", text: "The port is 4000." }] } = {}) {
     const { m } = pad(); const o = Object.create(Orchestrator.prototype); const thread = {};
-    Object.assign(o, { scrub: (s) => s, mode: () => mode, store: { projectMemory: m, getMessages: () => messages, addMessage: (id, x) => messages.push(x), updateThread: (id, x) => Object.assign(thread, x) } });
+    Object.assign(o, { scrub: scrubWorkerText, mode: () => mode, store: { projectMemory: m, getMessages: () => messages, addMessage: (id, x) => messages.push(x), updateThread: (id, x) => Object.assign(thread, x) } });
     return { o, m, messages, thread, save: (json, turn, extra) => o.saveMemory("t1", { memoryMarked: true, memoryJson: json }, { project: { id: "p1", path: P[1] }, turn, ...extra }) };
   }
   test("only a turn the user started may write, never a Read-Only chat; every save and refusal is shown", () => {

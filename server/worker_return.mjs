@@ -5,6 +5,7 @@
 // A blocked bee adds BLOCKED: as the final line (wave_planner.mjs extractBlockedQuestion()).
 // Pure text in, text out. The full reply must be read here BEFORE anybody flattens or clips it.
 import { safeSlice } from "./context_meter.mjs";
+import { cleanUntilStable } from "./secret_cleaner.mjs";
 import { extractBlockedQuestion, neutralizeControlMarkers } from "./wave_planner.mjs";
 
 export const RETURN_LINES = Object.freeze(["Changed", "Proof", "Still open"]);
@@ -19,8 +20,8 @@ const BLOCKED_RE = /^\s*BLOCKED:/i;
 
 /** The same words anywhere in a text, in any dress ("**Proof** :", "still  open:"): only the server may write such a label. */
 const LABEL_ANYWHERE_RE = /\b(changed|proof|still[\s_-]+open)\b([\s*_`~]*(?:\(\s*worker\s+says\s*\))?[\s*_`~]*)[:\uFF1A]/gi;
-/** Text of a bee in which nothing reads like a line of the server's report any more. The words themselves stay. */
-export const neutralizeReturnLabels = (s) => String(s ?? "").replace(/\p{Cf}/gu, "").replace(LABEL_ANYWHERE_RE, "$1$2 -");
+/** Text of a bee in which nothing reads like a line of the server's report any more. The words themselves stay. v1.3.1 (DAT-23): without its hidden signs a split key is whole again, so it is hidden here. `scrub` is the app's own cleaner: it knows the stored keys. */
+export const neutralizeReturnLabels = (s, { scrub } = {}) => cleanUntilStable(s, { scrub }).replace(LABEL_ANYWHERE_RE, "$1$2 -");
 
 const flat = (s, max) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > max ? `${safeSlice(t, 0, max - 1)}…` : t; };
 
@@ -36,9 +37,9 @@ export const RETURN_INSTRUCTION = [
  * Raw reply -> { body, proof, stillOpen, blocked }. proof / stillOpen are null when the bee did not give them. The labelled
  * lines leave the body, so nothing is said twice; a bee's own "Changed:" line is dropped, because only the diff counts.
  * Queen control markers are made harmless line by line, before anything is joined into one line. The report labels lose their colon
- * in the whole prose, so a long answer cannot hold a second report with a claimed "Changed:" or "Proof:" in it.
+ * in the whole prose, so a long answer cannot hold a second report with a claimed "Changed:" or "Proof:" in it. `scrub`: see neutralizeReturnLabels().
  */
-export function parseWorkerReturn(text) {
+export function parseWorkerReturn(text, { scrub } = {}) {
   const raw = neutralizeControlMarkers(String(text ?? "").replace(/\r\n?/g, "\n"));
   const lines = raw.trimEnd().split("\n");
   const isBlockedLine = (line, i) => i === lines.length - 1 && BLOCKED_RE.test(line); // only the final line is a question to the Lead
@@ -58,14 +59,15 @@ export function parseWorkerReturn(text) {
     if (!line.trim()) label = null; // an empty line ends a label's text
     if (label) got[label].push(line); else body.push(line);
   }
-  const value = (k) => { const v = got[k] ? flat(neutralizeReturnLabels(neutralizeControlMarkers(got[k].join("\n"))), RETURN_LINE_MAX_CHARS) : ""; return v || null; };
-  return { body: neutralizeReturnLabels(body.join("\n")).trim(), proof: value("proof"), stillOpen: value("still open"), blocked: extractBlockedQuestion(raw) };
+  const value = (k) => { const v = got[k] ? flat(neutralizeReturnLabels(neutralizeControlMarkers(got[k].join("\n")), { scrub }), RETURN_LINE_MAX_CHARS) : ""; return v || null; };
+  const asked = extractBlockedQuestion(raw) && extractBlockedQuestion(cleanUntilStable(lines.at(-1), { scrub })); // cleaned first: the question is cut to size
+  return { body: neutralizeReturnLabels(body.join("\n"), { scrub }).trim(), proof: value("proof"), stillOpen: value("still open"), blocked: asked };
 }
 
 /** The server's list of changed files on one bounded line. A file name is text somebody chose, so it is cleaned as well. */
-function changedText(files) {
+function changedText(files, scrub) {
   // eslint-disable-next-line no-control-regex
-  const names = files.map((f) => flat(neutralizeReturnLabels(neutralizeControlMarkers(String(f ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " "))), FILE_NAME_MAX_CHARS)).filter(Boolean);
+  const names = files.map((f) => flat(neutralizeReturnLabels(neutralizeControlMarkers(String(f ?? "").replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")), { scrub }), FILE_NAME_MAX_CHARS)).filter(Boolean);
   if (!names.length) return "no files";
   let shown = 1;
   let length = names[0].length;
@@ -74,11 +76,11 @@ function changedText(files) {
 }
 
 /** The return as the Lead reads it. `files` is the server's own list; `blocked` is always the final line. */
-export function returnLines({ files = null, proof = null, stillOpen = null, blocked = null } = {}) {
-  const changed = Array.isArray(files) ? changedText(files) : "not known";
+export function returnLines({ files = null, proof = null, stillOpen = null, blocked = null } = {}, { scrub } = {}) {
+  const changed = Array.isArray(files) ? changedText(files, scrub) : "not known";
   return [
     `${RETURN_LINES[0]}: ${changed}`, `${RETURN_LINES[1]} (worker says): ${proof || "not given"}`, `${RETURN_LINES[2]}: ${stillOpen || "not given"}`,
-    ...(blocked ? [`${RETURN_BLOCKED_MARK} ${flat(neutralizeReturnLabels(blocked), RETURN_LINE_MAX_CHARS)}`] : []),
+    ...(blocked ? [`${RETURN_BLOCKED_MARK} ${flat(neutralizeReturnLabels(blocked, { scrub }), RETURN_LINE_MAX_CHARS)}`] : []),
   ];
 }
 

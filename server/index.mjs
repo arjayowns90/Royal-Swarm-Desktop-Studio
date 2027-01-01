@@ -36,6 +36,7 @@ import { TerminalManager, TERMINAL_KINDS, SIGNIN_LAUNCH_CMDS, launchSignInTermin
 import { HardwareService } from "./hardware.mjs";
 import { MEMORY_BLOCK_BYTES, MEMORY_MAX_ENTRIES, MEMORY_NEEDS_SQLITE, MEMORY_TEXT_BYTES, renderMemory } from "./project_memory.mjs"; // v1.2.0 (CTX-13)
 import { createKeyStore, scrubWorkerText } from "./keystore.mjs";
+import { combineScrub } from "./secret_cleaner.mjs"; // v1.3.1 (DAT-23)
 import { detectProviderPlans, normalizePlanLabels } from "./plan_detect.mjs";
 import { createVoiceService } from "./voice.mjs";
 import { createMediaStudio } from "./media_studio.mjs"; // v2.11.0
@@ -1010,7 +1011,7 @@ async function runServer({
     onChange: () => toolCooldowns.publish(), onIdle: () => orchestrator.wakeGuardWaiters(),
     ...localImageOptions,
   });
-  const toolCooldowns = createToolCooldowns({ store, emit: (type, data) => broadcast(type, data), getLocalImage: () => localImage.status(), scrub: (s) => (runners.scrubSecrets ? runners.scrubSecrets(s) : s) });
+  const toolCooldowns = createToolCooldowns({ store, emit: (type, data) => broadcast(type, data), getLocalImage: () => localImage.status(), scrub: (s) => (runners.scrubSecrets ? runners.scrubSecrets(s) : scrubWorkerText(s)) });
   /** Is this image run's failure Nano Banana's own limit? Pictures the bee made on this PC say nothing about Nano Banana. */
   const noteImageRun = ({ providerId, res, imageProduced = false, runId = null, workerId = null, startedAt = null }) => {
     toolCooldowns.noteImageRun({ providerId, res, runId, startedAt, imageProduced: imageProduced && !localImage.madeBy(workerId) });
@@ -1118,7 +1119,7 @@ async function runServer({
       return hardwareSnapshot();
     },
     // Worker output is scrubbed of the stored Anthropic key before it is broadcast or saved.
-    scrub: (s) => (runners.scrubSecrets ? runners.scrubSecrets(s) : s),
+    scrub: (s) => (runners.scrubSecrets ? runners.scrubSecrets(s) : scrubWorkerText(s)),
     // v2.5.0 (PLG-03): cli = the bee's CLI (claude / agy / codex) drops the skills it loads natively BEFORE the 40-slot
     // cap; cli null (the Queen) stays unfiltered. skillsFor() is cached, so per-CLI calls in one turn cost no rescan.
     getExtensions: async ({ project, cli = null } = {}) => ({ summary: extensionsSummary(skillsFor(project?.path || null), { cli }) }),
@@ -1891,7 +1892,7 @@ async function runServer({
   /** v2.12.0 (CTX-05): what the server knows itself about the project of a chat. A fact that cannot be read stays out. */
   const freshStart = createFreshStart({
     store, orchestrator: () => orchestrator, busyReason: (threadId) => hive.busyReason({ threadId }), endNow: () => endingNow > 0 || store.getProtocol() === "end_now",
-    getRouterState, readSeats: (state) => proofSeats(state).seats, scrub: (s) => scrubWorkerText(orchestrator.scrub(s)),
+    getRouterState, readSeats: (state) => proofSeats(state).seats, scrub: combineScrub((s) => orchestrator.scrub(s)),
     facts: async (project) => {
       if (!project?.path) return {};
       const line = async (args) => { const r = await git(args, project.path).catch(() => null); return r?.ok ? r.stdout.trim() : null; };
@@ -1905,7 +1906,7 @@ async function runServer({
   const projectNotepad = (project) => {
     const memory = store.projectMemory;
     if (!memory) throw Object.assign(new Error(MEMORY_NEEDS_SQLITE), { status: 409 });
-    const scrub = (s) => scrubWorkerText(orchestrator.scrub(s)); const known = (id) => Boolean(store.getProject(id));
+    const scrub = combineScrub((s) => orchestrator.scrub(s)); const known = (id) => Boolean(store.getProject(id));
     const rev = (v) => { const n = Number(v); if (!Number.isSafeInteger(n) || n < 1) throw Object.assign(new Error("ifRev is missing"), { status: 400 }); return n; };
     const done = (out) => { broadcast("state", { projectId: project.id, projectMemory: true }); return { ...view(), ...out }; };
     const view = () => {

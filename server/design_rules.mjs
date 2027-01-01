@@ -50,7 +50,7 @@ export const MECHANISM_KEYWORDS = Object.freeze({
 const MAX_RULES = 16;
 const MAX_BLOCK_CHARS = 4000;
 /** Limits of docs/BUILDER_CARDS.md. A new bullet replaces an old one. */
-export const CARD_LIMITS = Object.freeze({ cards: 6, bullets: 6, chars: 700, perBee: 2 });
+export const CARD_LIMITS = Object.freeze({ cards: 7, bullets: 6, chars: 700, perBee: 2 });
 
 // ------------------------------------------------------------------------------------------------ parsing
 
@@ -310,11 +310,13 @@ export function builderCardProblems(parsed, files = null) {
   return out;
 }
 
-/** The cards for these paths: most owned files first, then most files named in the task, then the order of the page. */
-function pickCards(parsed, owns, named) {
-  const hits = (card, paths) => paths.filter((p) => card.files.some((g) => pathMatchesGlob(p, g))).length;
+const cardCovers = (card, p) => card.files.some((g) => pathMatchesGlob(p, g));
+
+/** Every card for these paths, the best first: most owned files, then most files named in the task, then the order of the page. */
+function rankCards(parsed, owns, named) {
+  const hits = (card, paths) => paths.filter((p) => cardCovers(card, p)).length;
   return (parsed?.cards || []).map((card, at) => ({ card, at, own: hits(card, owns), named: hits(card, named) })).filter((x) => x.own + x.named > 0 && x.card.bullets.length)
-    .sort((a, b) => b.own - a.own || b.named - a.named || a.at - b.at).slice(0, CARD_LIMITS.perBee).map((x) => x.card);
+    .sort((a, b) => b.own - a.own || b.named - a.named || a.at - b.at).map((x) => x.card);
 }
 
 // ------------------------------------------------------------------------------------------------ prompt block
@@ -379,7 +381,7 @@ function nameList(names, n) {
   return list;
 }
 
-/** The brief block and the rules that really stand in it. Plain text, never longer than MAX_BLOCK_CHARS. */
+/** The brief block, the rules that really stand in it, and those of them that are cut short. Plain text, never longer than MAX_BLOCK_CHARS. */
 function renderBlock(match, { taskType, mechanisms, cards }) {
   const rules = match?.rules || [];
   const cardText = cards.length ? [SIBLING_LINE, ...cards.flatMap(cardLines)] : [];
@@ -387,12 +389,12 @@ function renderBlock(match, { taskType, mechanisms, cards }) {
   if (!rules.length) {
     const names = mechanisms.length ? mechanisms : ["Windows & GPU, Menus & Overlays, Background Commands, Audio, Startup & Updates, Settings, Workers, Data & Isolation"];
     const page = (list) => [`## Design rules (${DESIGN_RULES_DOC})`, `No mechanism rule matched your files. Before touching ${list} code, read that '## Mechanism:' section first.`, ...cardText, ...tail].join("\n");
-    return { block: page(nameList(names, MAX_BLOCK_CHARS - page("").length)), ruleIds: [] }; // v1.2.1: only the names get shorter, never the last lines
+    return { block: page(nameList(names, MAX_BLOCK_CHARS - page("").length)), ruleIds: [], shortenedRuleIds: [] }; // v1.2.1: only the names get shorter, never the last lines
   }
   const head = [`## Design rules for this task (auto-selected from ${DESIGN_RULES_DOC} \u2014 follow them before editing)`];
   const ranked = match.ranked || rules;
   const whole = [...head, ...cardText, ...rules.flatMap(fullLines), ...tail].join("\n");
-  if (whole.length <= MAX_BLOCK_CHARS && ranked.length <= rules.length) return { block: whole, ruleIds: rules.map((r) => r.id) };
+  if (whole.length <= MAX_BLOCK_CHARS && ranked.length <= rules.length) return { block: whole, ruleIds: rules.map((r) => r.id), shortenedRuleIds: [] };
 
   // Too much: every chosen rule gets a short line, the closest rules first; then full texts come back while there is room.
   const chosen = ranked.filter((r) => rules.includes(r));
@@ -403,13 +405,15 @@ function renderBlock(match, { taskType, mechanisms, cards }) {
     for (const r of chosen) { shown.set(r, [shortLine(r, width)]); if (build().length > MAX_BLOCK_CHARS) shown.delete(r); }
     if (shown.size === chosen.length) break;
   }
+  const cut = new Set();
   for (const r of chosen) {
     if (!shown.has(r)) continue;
     const short = shown.get(r);
     shown.set(r, fullLines(r));
-    if (build().length > MAX_BLOCK_CHARS) shown.set(r, short);
+    if (build().length > MAX_BLOCK_CHARS) { shown.set(r, short); cut.add(r); }
   }
-  return { block: build(), ruleIds: rules.filter((r) => shown.has(r)).map((r) => r.id) };
+  const idsOf = (set) => rules.filter((r) => set.has(r)).map((r) => r.id);
+  return { block: build(), ruleIds: idsOf(shown), shortenedRuleIds: idsOf(cut) };
 }
 
 /** Compact brief block for the matched rules (or the short fallback pointer). */
@@ -449,10 +453,12 @@ function ownedFolder(owned) {
  * The design-rules block for one bee. Only code-editing bees (RULE_TASK_TYPES, not read-only / scout) get one; a
  * project without docs/DESIGN_RULES.md gets nothing. Returns { block, ruleIds, matchedIds, cardIds, mode } (block "" = add nothing).
  * ruleIds: the rules whose full or short line really stands in the block. matchedIds: every rule that applies.
+ * v1.3.1, what the block leaves out: droppedCards (names of matching cards without room), shortenedRuleIds (only a short line),
+ * droppedRuleIds (no line) and uncoveredFiles (owned files on no card; empty when the project has no cards).
  * parsed / cards replace the pages of the project; with parsed alone there are no cards.
  */
 export function resolveDesignRulesForTask({ projectPath = null, item = {}, parsed = undefined, cards = undefined, fsImpl = fs } = {}) {
-  const none = { block: "", ruleIds: [], matchedIds: [], cardIds: [], mode: "none" };
+  const none = { block: "", ruleIds: [], matchedIds: [], cardIds: [], mode: "none", droppedCards: [], shortenedRuleIds: [], droppedRuleIds: [], uncoveredFiles: [] };
   if (!item || item.readOnly === true || item.role === "scout") return none;
   const taskType = String(item.taskType || "code");
   if (!RULE_TASK_TYPES.includes(taskType)) return none;
@@ -461,11 +467,19 @@ export function resolveDesignRulesForTask({ projectPath = null, item = {}, parse
   const page = cards === undefined && parsed === undefined ? loadBuilderCards(projectPath, { fsImpl }) : cards;
   const text = [item.name, item.task, item.contract].filter((x) => typeof x === "string").join("\n");
   const owns = Array.isArray(item.owns) ? item.owns.map(ownedFolder).filter(Boolean) : [];
+  const ownedOnce = owns.filter((p, at) => owns.findIndex((x) => normalizeRulePath(x) === normalizeRulePath(p)) === at);
   const named = extractPaths(text);
   const match = matchRules(doc, { paths: [...owns, ...named], text });
-  const picked = pickCards(page, owns, named);
+  const ranked = rankCards(page, owns, named);
+  const picked = ranked.slice(0, CARD_LIMITS.perBee);
   const out = renderBlock(match, { taskType, mechanisms: doc.mechanisms.map((m) => m.name), cards: picked });
-  return { block: out.block, ruleIds: out.ruleIds, matchedIds: match.matchedIds, cardIds: picked.map((c) => c.name), mode: match.mode };
+  return {
+    block: out.block, ruleIds: out.ruleIds, matchedIds: match.matchedIds, cardIds: picked.map((c) => c.name), mode: match.mode,
+    droppedCards: ranked.slice(CARD_LIMITS.perBee).map((c) => c.name),
+    shortenedRuleIds: out.shortenedRuleIds,
+    droppedRuleIds: match.matchedIds.filter((id) => !out.ruleIds.includes(id)),
+    uncoveredFiles: page?.cards?.length ? ownedOnce.filter((p) => !page.cards.some((c) => cardCovers(c, p))) : [],
+  };
 }
 
 // ------------------------------------------------------------------------------------------------ completion gate

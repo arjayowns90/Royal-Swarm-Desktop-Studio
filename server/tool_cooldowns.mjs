@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { combineScrub } from "./secret_cleaner.mjs"; // v1.3.1 (DAT-23)
 
 export const COOLDOWN_MIN_MS = 60_000;
 export const COOLDOWN_MAX_MS = 24 * 3600_000;
@@ -149,7 +150,8 @@ export function normalizeToolCooldowns(raw) {
  * deps: store (state + saveRows), emit(type, data), getLocalImage() -> the generator's live status, scrub(text).
  * now / setTimer / clearTimer are for tests.
  */
-export function createToolCooldowns({ store, emit = () => {}, getLocalImage = () => null, scrub = (s) => s, now = Date.now, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = (t) => clearTimeout(t) }) {
+export function createToolCooldowns({ store, emit = () => {}, getLocalImage = () => null, scrub, now = Date.now, setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = (t) => clearTimeout(t) }) {
+  const mask = combineScrub(scrub);
   let timer = null; let closed = false;
   const seenRuns = new Set(); // one run counts once, however often it is reported
   const firstReport = (runId) => { if (!runId) return true; if (seenRuns.has(runId)) return false; seenRuns.add(runId); if (seenRuns.size > 500) seenRuns.delete(seenRuns.values().next().value); return true; };
@@ -186,7 +188,7 @@ export function createToolCooldowns({ store, emit = () => {}, getLocalImage = ()
   }
   function startCooldown(ms, { estimated, error = "" }) {
     const wait = Math.min(COOLDOWN_MAX_MS, Math.max(COOLDOWN_MIN_MS, ms));
-    const line = String(scrub(error)).split(/\r?\n/).map((l) => l.trim()).find((l) => QUOTA_ERROR_RE.test(l)) || "";
+    const line = mask(error).split(/\r?\n/).map((l) => l.trim()).find((l) => QUOTA_ERROR_RE.test(l)) || "";
     state = { ...state, nano_banana: { ...nano(), resetsAt: now() + wait, estimated, lastError: line.replace(/(?:[A-Za-z]:)?[\\/][^\s'"]+/g, "(path)").slice(0, 240), updatedAt: now() } };
     coolingSince = now(); save(); arm(); publish();
     return true;

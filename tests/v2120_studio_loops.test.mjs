@@ -136,3 +136,23 @@ test("a Queen's own question can never carry a server action", () => {
   const [q] = cleanUserQuestions([{ question: "Go?", options: ["Yes", "No"], action: { kind: "studio_stuck", jobId: "j", stuckId: "s" } }]);
   assert.equal(q.action, undefined);
 });
+
+describe("v1.3.1 (DAT-23): Studio hides the stored keys of the user, also when a hidden sign splits them", () => {
+  const OWN = "My-Stored_Value.9981-zzTop"; const split = `${OWN.slice(0, 12)}\u200B${OWN.slice(12)}`; const orchOptions = { scrub: (s) => String(s ?? "").replaceAll(OWN, "[redacted]") };
+  const clean = (text, why) => { assert.ok(!text.includes(OWN) && !text.includes(OWN.slice(12)), `${why}: ${text.slice(0, 1500)}`); };
+  test("the return of a bee: what the Lead reads and what is saved", async () => {
+    const h = await makeHive({ depts: ["UI"], orchOptions, run: script({ worker: (o) => { write(o.cwd, "ui/new.txt", "x\n"); return `Did it with ${split}\nProof: ran ${split}\nStill open: ${split}`; } }) });
+    await h.go(); await h.finish();
+    const review = h.of("lead_review")[0].o.prompt; assert.match(review, /Proof \(worker says\): ran \[redacted\]/); assert.match(review, /Did it with \[redacted\]/); clean(review, "the Lead's prompt"); clean(JSON.stringify(h.tasks()), "the saved tasks");
+  });
+  test("a bee that fails: its summary, its tries and the stuck card", async () => {
+    const h = await makeHive({ depts: ["UI"], orchOptions, run: script({ worker: () => ({ ok: false, error: `Error: login with ${split} was refused` }) }) });
+    await h.go(); const j = await h.job(); await h.studio.whenDone(j.id);
+    const saved = JSON.stringify([h.tasks(), h.spent().stuck]); assert.match(saved, /login with \[redacted\] was refused/); clean(saved, "the saved tasks and the stuck card");
+  });
+  test("a bee that asks a BLOCKED question: its saved summary and return hide split stored keys", async () => {
+    const h = await makeHive({ depts: ["UI"], orchOptions, run: script({ worker: () => ({ ok: false, blockedByWorker: true, reason: `Which key replaces ${split}?`, text: `Tried it\nBLOCKED: Which key replaces ${split}?` }) }) });
+    await h.go(); const j = await h.job(); await h.studio.whenDone(j.id);
+    const saved = JSON.stringify(h.tasks()); assert.match(saved, /Which key replaces \[redacted\]\?/); clean(saved, "the blocked question summary and return");
+  });
+});

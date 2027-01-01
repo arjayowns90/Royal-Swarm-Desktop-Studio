@@ -14,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 export const RECEIPT_NAME = "rsds-test-receipt.json";
 export const RECEIPT_VERSION = 1;
 /** Fewest mutation cases tests/guards_mutation.test.mjs may hold. Only ever raised. A long account name adds one more case on some PCs. */
-export const MUTATION_CASE_FLOOR = 1779;
+export const MUTATION_CASE_FLOOR = 1887;
 export const RELEASE_TIERS = Object.freeze(["fast", "integration", "browser"]);
 /** What a full pass is. No filter, no tier left out. */
 export const RELEASE_RUNS = Object.freeze({

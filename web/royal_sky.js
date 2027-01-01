@@ -90,7 +90,7 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
   const DRIFT_ON = Object.freeze({ text: "Drift guard is on", cls: "blue" }); let drift = DRIFT_ON;
   /** `ready`: the step was approved together with others, and then something interrupted them. */
   function cardHtml(s, current) {
-    const ready = s.state === "approved" && !busy; const waiting = current && (ready || ["pending", "preview", "blocked"].includes(s.state)); const live = S.mode === "approve_each"; const hot = s.lock && !["done", "cancelled", "rejected"].includes(s.state);
+    const ready = s.state === "approved" && !busy; const waiting = current && (ready || editing?.id === s.id || ["pending", "preview", "blocked"].includes(s.state)); const live = S.mode === "approve_each"; const hot = s.lock && !["done", "cancelled", "rejected"].includes(s.state);
     const rest = live && S.plan.steps.filter((x) => x !== s && x.state === "pending" && !x.lock && ["low", "medium"].includes(x.risk)).length;
     const buttons = !waiting ? "" : editing?.id === s.id
       ? `<div class="sky-edit"><input type="text" data-sky-key="edit" data-sky-live="edit/${esc(s.id)}" value="${esc(editing.line)}" maxlength="4000" aria-label="Command of this step">${act("edit-save", "Save", { cls: "primary", item: s.id })}${act("edit-cancel", "Cancel", { cls: "ghost", item: s.id })}</div>`
@@ -120,10 +120,10 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
     return typed ? `<textarea rows="2" ${attrs}></textarea>` : `<input type="text" ${attrs}>`;
   }
   function flowsHtml() {
-    const f = wf.form; const r = wf.run;
+    const f = wf.form; const r = wf.run; const key = esc(f?.key || f?.id || "new"); // `key` stays the same when a new workflow gets its ID, so the cursor stays too
     const rows = S.workflows.map((w) => `<li class="sky-flow"><div class="sky-row"><b class="sky-cut">${esc(w.name)}</b><span class="sky-dim">${w.lines.length} step${w.lines.length === 1 ? "" : "s"}</span><span class="sky-gap"></span>${act("wf-pick", "Use", { item: w.id, name: `Use ${w.name}` })}${act("wf-edit", "Edit", { cls: "ghost", item: w.id, name: `Edit ${w.name}` })}${act("wf-delete", "Delete", { cls: "ghost", item: w.id, name: `Delete ${w.name}` })}</div>${r?.id === w.id ? `${w.fields.map((k) => `<label class="sky-field"><span>${esc(k)}</span>${fieldHtml(w, k)}</label>`).join("")}<div class="sky-row">${act("wf-run", "Start", { cls: "primary", off: Boolean(S.stopped) })}${act("wf-preview", "Preview")}${act("wf-close", "Close", { cls: "ghost" })}</div>${r.steps ? `<ol class="sky-prev">${r.steps.map((s) => `<li><code class="sky-cut">${esc(s.line)}</code><span class="sky-risk r-${s.risk}">${RISK[s.risk] || ""}</span>${s.error ? `<p class="sky-err">${esc(s.error)}</p>` : ""}</li>`).join("")}</ol>` : ""}` : ""}</li>`).join("");
     return `<section class="sky-box"><div class="sky-row">${act("wf-open", `Workflows (${S.workflows.length})`, { cls: "ghost sky-fold", open: wf.open })}<span class="sky-gap"></span>${wf.open && !f ? act("wf-new", "New") : ""}</div>${!wf.open ? "" : f
-      ? `<label class="sky-field"><span>Name</span><input type="text" data-sky-key="wf-name" data-sky-live="form/${esc(f.id || "new")}/name" value="${esc(f.name)}" maxlength="80"></label><label class="sky-field"><span>Steps, one per line. A field looks like {{name}}</span><textarea rows="6" spellcheck="false" data-sky-key="wf-steps" data-sky-live="form/${esc(f.id || "new")}/steps" placeholder='focus "Notepad"&#10;type "Hello {{name}}"&#10;press enter'>${esc(f.steps)}</textarea></label><div class="sky-row">${act("wf-save", "Save", { cls: "primary" })}${act("wf-cancel", "Cancel", { cls: "ghost" })}</div>`
+      ? `<label class="sky-field"><span>Name</span><input type="text" data-sky-key="wf-name" data-sky-live="form/${key}/name" value="${esc(f.name)}" maxlength="80"></label><label class="sky-field"><span>Steps, one per line. A field looks like {{name}}</span><textarea rows="6" spellcheck="false" data-sky-key="wf-steps" data-sky-live="form/${key}/steps" placeholder='focus "Notepad"&#10;type "Hello {{name}}"&#10;press enter'>${esc(f.steps)}</textarea></label><div class="sky-row">${act("wf-save", "Save", { cls: "primary" })}${act("wf-cancel", "Cancel", { cls: "ghost" })}</div>`
       : rows ? `<ul class="sky-flows">${rows}</ul>` : `<p class="sky-dim">Save steps you use often, and fill in the changing parts each time.</p>`}</section>`;
   }
   const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -268,7 +268,41 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
       .finally(() => { if (rec.open && !voice.active()) { rec.open = false; restore(rec); } render(); }); render(); };
 
   // ==== Clicks and keys ====
-  const value = (k) => root.querySelector(`[data-sky-key="${k}"]`)?.value || ""; const keepRun = () => { if (wf.run) for (const el of root.querySelectorAll("[data-sky-value]")) wf.run.values[el.dataset.skyValue] = el.value; if (wf.form) { const n = root.querySelector('[data-sky-key="wf-name"]'); const s = root.querySelector('[data-sky-key="wf-steps"]'); if (n) wf.form.name = n.value; if (s) wf.form.steps = s.value; } };
+  const keepRun = () => { if (wf.run) for (const el of root.querySelectorAll("[data-sky-value]")) wf.run.values[el.dataset.skyValue] = el.value; if (wf.form) { const n = root.querySelector('[data-sky-key="wf-name"]'); const s = root.querySelector('[data-sky-key="wf-steps"]'); if (n) wf.form.name = n.value; if (s) wf.form.steps = s.value; } };
+  /** Saves the open form. Only the answer to the newest Save closes it, and only when nothing was typed since that click: `editSeq` counts every
+   * change, so words that were typed away and back count too. Saves of one form go out one after the other, so a new workflow has its ID before
+   * the next save and never becomes two. */
+  function saveForm() {
+    keepRun(); const f = wf.form; if (!f) return; const { name, steps, editSeq } = f; const mySave = f.last = Symbol("save"); const sent = (x) => x?.name === name && x.steps === steps;
+    const save = async () => {
+      try {
+        if (!sent(f.saved)) { const r = await api(`${base}/workflows`, { id: f.id, name, steps }); f.saved = { name, steps }; if (!f.id && r?.workflow?.id) { f.key = "new"; f.id = r.workflow.id; } } // a double click saves once
+        if (wf.form === f) { keepRun(); if (f.last === mySave && f.editSeq === editSeq && sent(f)) wf.form = null; } await load();
+      } catch (e) { oops(e); }
+    };
+    return f.saving = f.saving ? f.saving.then(save) : save();
+  }
+  /** Shows what the steps would be. An answer, or an error, for a run that was closed or switched, whose values changed, or older than the newest question, is dropped. */
+  function previewRun() {
+    keepRun(); const run = wf.run; if (!run) return; const ask = run.ask = Symbol("preview"); const open = () => wf.run === run && run.ask === ask;
+    return api(`${base}/workflows/preview`, { id: run.id, values: { ...run.values } }).then((r) => { if (open()) { run.steps = r.steps; render(); } }).catch((e) => { if (open()) oops(e); });
+  }
+  /** Starts what was open at the click, with the values of that moment, whatever is opened while the picture is taken. */
+  function startRun() {
+    keepRun(); const run = wf.run; if (!run) return; const sent = { id: run.id, values: { ...run.values } };
+    return work("workflow", async (mine) => { if (shell && (!shot || S.lookNeeded)) await look(true, mine); await held(mine, post("workflows/run", sent)); if (wf.run === run) wf.run = null; });
+  }
+  /** Saves the edited step, with the words of the click: work() draws first. The field stays open when it was changed meanwhile, also away and back, or when it is another one by then. */
+  const saveEdit = () => {
+    const e = editing; if (!e || busy) return; const typed = () => root.querySelector('[data-sky-key="edit"]')?.value ?? e.line; const line = e.line = typed(); const { editSeq } = e;
+    return work("edit", async (mine) => { await held(mine, post("edit", { stepId: e.id, line })); if (editing === e && e.editSeq === editSeq && typed() === line) editing = null; });
+  };
+  /** Every change in a field is counted where it belongs. The words themselves stay in the field until they are needed, so nothing is drawn again while somebody types. */
+  function countEdit({ skyKey, skyValue }) {
+    if (skyValue !== undefined) { if (wf.run) wf.run.ask = null; } // the preview that is on its way was asked for with other values
+    else if (skyKey === "edit") { if (editing) editing.editSeq++; }
+    else if (["wf-name", "wf-steps"].includes(skyKey) && wf.form) wf.form.editSeq++;
+  }
   const ACT = {
     "queue-next": () => promote(false),
     "queue-remove": (id) => post("queue/remove", { id }).catch(oops),
@@ -278,14 +312,13 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
     // Dry-Run never waits for a job that runs.
     "mode-dry": () => { if (S.mode !== "dry_run" || busy === "mode") end(); return post("settings", { mode: "dry_run" }).catch(oops); }, "mode-live": () => work("mode", () => post("settings", { mode: "approve_each" })),
     speak: () => post("settings", { speakBack: !S.speakBack }).catch(oops), numbers: () => post("settings", { showNumbers: !S.showNumbers }).catch(oops),
-    edit: () => { const s = step(); if (s) { editing = { id: s.id, line: s.line }; render(); root.querySelector('[data-sky-key="edit"]')?.select(); } }, "edit-cancel": () => { editing = null; render(); },
-    "edit-save": () => work("edit", async () => { const line = value("edit"); editing.line = line; await post("edit", { stepId: editing.id, line }); editing = null; }), reject: () => { const s = step(); if (s) work("reject", () => post("reject", { stepId: s.id })); },
-    "wf-open": () => { keepRun(); wf.open = !wf.open; render(); }, "wf-new": () => { keepRun(); wf.form = { name: "", steps: "" }; render(); root.querySelector('[data-sky-key="wf-name"]')?.focus(); }, "wf-cancel": () => { wf.form = null; render(); }, "wf-close": () => { wf.run = null; render(); },
-    "wf-edit": (id) => { keepRun(); const w = S.workflows.find((x) => x.id === id); if (w) { wf.form = { id, name: w.name, steps: w.lines.join("\n") }; render(); } }, "wf-pick": (id) => { if (wf.run?.id !== id) wf.run = { id, values: {}, steps: null }; render(); },
-    "wf-save": () => { const f = { ...wf.form, name: value("wf-name"), steps: value("wf-steps") }; wf.form = f; return api(`${base}/workflows`, f).then(() => { wf.form = null; return load(); }).catch(oops); },
+    edit: () => { const s = step(); if (s) { editing = { id: s.id, line: s.line, editSeq: 0 }; render(); root.querySelector('[data-sky-key="edit"]')?.select(); } }, "edit-cancel": () => { editing = null; render(); },
+    "edit-save": saveEdit, reject: () => { const s = step(); if (s) work("reject", () => post("reject", { stepId: s.id })); },
+    "wf-open": () => { keepRun(); wf.open = !wf.open; render(); }, "wf-new": () => { keepRun(); wf.form = { name: "", steps: "", editSeq: 0 }; render(); root.querySelector('[data-sky-key="wf-name"]')?.focus(); }, "wf-cancel": () => { wf.form = null; render(); }, "wf-close": () => { wf.run = null; render(); },
+    "wf-edit": (id) => { keepRun(); const w = S.workflows.find((x) => x.id === id); if (w) { wf.form = { id, name: w.name, steps: w.lines.join("\n"), editSeq: 0 }; render(); } }, "wf-pick": (id) => { if (wf.run?.id !== id) wf.run = { id, values: {}, steps: null }; render(); },
+    "wf-save": saveForm,
     "wf-delete": async (id) => { const w = S.workflows.find((x) => x.id === id); if (w && await confirmBox({ title: "Delete workflow", text: `"${w.name}" will be gone.`, ok: "Delete" })) await apiDelete(`${base}/workflows/${encodeURIComponent(id)}`).then(load, oops); },
-    "wf-preview": () => { keepRun(); return api(`${base}/workflows/preview`, { id: wf.run.id, values: wf.run.values }).then((r) => { wf.run.steps = r.steps; render(); }).catch(oops); },
-    "wf-run": () => work("workflow", async (mine) => { keepRun(); if (shell && (!shot || S.lookNeeded)) await look(true, mine); await held(mine, post("workflows/run", { id: wf.run.id, values: wf.run.values })); wf.run = null; }),
+    "wf-preview": previewRun, "wf-run": startRun,
   };
   const fill = (text) => { input.value = text; grow(); input.focus(); };
   function grow() { input.style.height = "auto"; input.style.height = `${Math.min(120, input.scrollHeight)}px`; }
@@ -299,6 +332,7 @@ export function createRoyalSky(root, { api, apiDelete, esc, toast, confirmBox, s
   });
   root.querySelector("[data-sky-form]").addEventListener("submit", (e) => { e.preventDefault(); send(input.value); });
   input.addEventListener("input", (e) => { if (dictation?.open && !e.isTrusted) dictation.shown = input.value; grow(); }); // the dictation writes with events of its own
+  root.addEventListener("input", (e) => countEdit(e.target.dataset));
   root.addEventListener("keydown", (e) => {
     if (e.target === input && e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(input.value); }
     if (e.target.dataset?.skyKey === "edit" && e.key === "Enter") { e.preventDefault(); ACT["edit-save"](); }

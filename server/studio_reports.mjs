@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { safeSlice } from "./context_meter.mjs";
+import { combineScrub } from "./secret_cleaner.mjs"; // v1.3.1 (DAT-23)
 
 /** Characters of worker reports in one review. */
 export const REVIEW_REPORT_CHARS = 24_000;
@@ -116,7 +117,8 @@ export function reviewList(items, { budget = REVIEW_REPORT_CHARS, save = null } 
 }
 
 /** The report files: <dataDir>/studio_reports/<jobId>/<taskId>.md. One job's folder is all a Lead of that job is ever given. */
-export function createReportFiles({ dataDir = null, scrub = (s) => s } = {}) {
+export function createReportFiles({ dataDir = null, scrub } = {}) {
+  const mask = combineScrub(scrub);
   const base = dataDir ? path.resolve(dataDir) : null;
   const root = base ? path.join(base, REPORTS_DIR) : null;
   /** Never through a link or a junction: this folder really lies in `parent`, under its own name. "missing" = there is nothing yet. */
@@ -145,7 +147,7 @@ export function createReportFiles({ dataDir = null, scrub = (s) => s } = {}) {
         if (real(dir, root) !== true) return null;
         const file = path.join(dir, `${taskId}.md`);
         fs.rmSync(file, { force: true }); // a link of that name goes, not what it points to
-        fs.writeFileSync(file, String(scrub(String(text ?? "")) ?? ""), { encoding: "utf8", flag: "wx" });
+        fs.writeFileSync(file, mask(text), { encoding: "utf8", flag: "wx" });
         return file;
       } catch { return null; }
     },

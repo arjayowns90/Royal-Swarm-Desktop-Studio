@@ -1,8 +1,9 @@
 // v1.1.1 (CTX-09): what a Queen session that was given up hands over to the next one. Pure and synchronous, no disk, no git.
 // The first prompt of the new session has the chat's own history, but not what only the old session knew: her own hidden note
 // (meta.rotationHandoff), the files she read and which bees reported what. context_meter.mjs must not import this file.
-import { FRESH_NOTE_END, clipMiddleBytes, safeSlice } from "./context_meter.mjs";
+import { FRESH_NOTE_END, MEMORY_END, MEMORY_HEAD, clipMiddleBytes, safeSlice } from "./context_meter.mjs";
 import { isTranscriptPath, transcriptRoots } from "./queen_reads.mjs";
+import { cleanUntilStable } from "./secret_cleaner.mjs";
 import { neutralizeControlMarkers } from "./wave_planner.mjs";
 
 export const ROTATION_RECAP_MAX_BYTES = 4096;
@@ -20,16 +21,13 @@ const flat = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
 /** Only the server may write these lines (fresh_start.mjs). */
 const isServerLine = (line) => /^[\s>*_#-]*(?:The user said|Checked by Royal-Swarm)\s*:/i.test(line.normalize("NFKC").replace(/\p{Cf}/gu, ""));
 
+const HANDOFF_MARKS = Object.freeze(["<!--", "-->", "```", FRESH_NOTE_END, MEMORY_END, MEMORY_HEAD]);
+
 /** The handoff note as it may be saved and quoted: no secrets, no marks, no forged server lines, at most 2,000 bytes. "" = nothing left. */
 export function cleanHandoff(raw, { scrub } = {}) {
   if (typeof raw !== "string") return "";
-  let text = typeof scrub === "function" ? String(scrub(raw) ?? "") : raw;
-  for (let before = null; before !== text;) { // again, because taking one mark out can leave another one behind
-    before = text;
-    for (const mark of ["<!--", "-->", FRESH_NOTE_END]) text = text.replaceAll(mark, "");
-  }
-  text = text.split(/\r\n|[\n\r\u2028\u2029]/).filter((l) => !isServerLine(l)).join("\n").trim();
-  return clipMiddleBytes(neutralizeControlMarkers(text), HANDOFF_MAX_BYTES).trim();
+  const tidy = (text) => neutralizeControlMarkers(text.split(/\r\n|[\n\r\u2028\u2029]/).filter((l) => !isServerLine(l)).join("\n").trim());
+  return clipMiddleBytes(cleanUntilStable(raw, { scrub, marks: HANDOFF_MARKS, tidy }), HANDOFF_MAX_BYTES).trim(); // the cut comes last
 }
 
 /** "> Bee: done, branch x: the end of its report" */

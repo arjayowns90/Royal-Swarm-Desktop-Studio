@@ -21,6 +21,7 @@ import { HANDOFF_PROMPT_HINT, SUGGEST_PROMPT_HINT, extractHandoff, extractNextSu
 import { appendNote, formatNoteEntry, notesStatus } from "./notes_relay.mjs";
 import { pushCheckpoint, patchCheckpoint, git } from "./checkpoints.mjs";
 import { createStreamScrubber, scrubWorkerText } from "./keystore.mjs";
+import { combineScrub } from "./secret_cleaner.mjs"; // v1.3.1 (DAT-23)
 import { detectStopOrder, detectChatStartIntent, detectChoiceStartIntent, detectProtocolChange, detectChoiceProtocolChange, permissionTargetProtocol, chatStartTarget, STOPPED_PROTOCOLS, PROTOCOL_LABELS } from "./chat_protocol.mjs";
 import { cleanQuickLaunchSuggestions } from "./quick_launch.mjs"; // v1.2.34
 import { extractSteps, createBatchChecklist, resultStatus } from "./step_checklist.mjs"; // v1.2.34
@@ -571,7 +572,7 @@ export const WORKER_SPEED_RULES = [
   `## ${WORKER_SPEED_MARK} (finish fast, zero wasted turns)`,
   "- Batch independent file reads, searches and edits in parallel tool calls instead of reading one file per turn.",
   "- Stay strictly scoped to the requested change: read only the directly relevant files and keep edits minimal.",
-  "- Fix the real root cause cleanly — NEVER apply a quick band-aid, hack or short-term workaround. Every bug fix must include a fast targeted regression/guard test so the exact mistake can never silently return.",
+  "- Fix the real root cause cleanly, NEVER apply a quick band-aid. Write a failing regression/guard test first; never stub the safety/logic helper under test; assert the real end result, not just a saved value.",
   "- Write fast millisecond unit/API/DOM tests; NEVER launch headless Chrome, Playwright, or screenshot scripts unless the task explicitly asks for visual proof.",
   "- Run ONLY targeted tests covering the files you changed (plus quick syntax/TDZ/guard checks) — NEVER run the full repo test suite or unrelated suites unless explicitly requested.",
   "- NEVER call sleep/schedule timers or poll loops to wait on your own commands — run commands normally with an adequate timeout.",
@@ -831,7 +832,8 @@ const oneLine = (v, max) => String(v || "").replace(/[\r\n\t]+/g, " ").replace(/
  * text, so the token cost stays tiny and no history or secret can leak into the prompt. The scrubber still runs over
  * titles. Returns [] when there is nothing to list besides the active thread.
  */
-export function buildThreadIndex({ threads = [], messageCount = () => 0, activeThreadId = null, projects = [], limit = QUEEN_THREAD_INDEX_LIMIT, scrub = (x) => x } = {}) {
+export function buildThreadIndex({ threads = [], messageCount = () => 0, activeThreadId = null, projects = [], limit = QUEEN_THREAD_INDEX_LIMIT, scrub } = {}) {
+  const mask = combineScrub(scrub);
   const list = (Array.isArray(threads) ? threads : []).filter((t) => t && t.id && !t.archived);
   if (!list.length || (list.length === 1 && list[0].id === activeThreadId)) return [];
   const byProject = new Map((projects || []).map((p) => [p.id, p.name]));
@@ -843,7 +845,7 @@ export function buildThreadIndex({ threads = [], messageCount = () => 0, activeT
     const proj = t.projectId && byProject.get(t.projectId) ? ` · project ${oneLine(byProject.get(t.projectId), 60)}` : "";
     let n = 0;
     try { n = Number(messageCount(t.id)) || 0; } catch { n = 0; }
-    lines.push(`- "${scrub(oneLine(t.title, 80) || "Untitled")}" · ${src} · ${n} msg · updated ${updated}${proj} · id ${t.id}${t.id === activeThreadId ? " (this thread)" : ""}`);
+    lines.push(`- "${oneLine(mask(t.title), 80) || "Untitled"}" · ${src} · ${n} msg · updated ${updated}${proj} · id ${t.id}${t.id === activeThreadId ? " (this thread)" : ""}`);
   }
   lines.push(
     "Only titles and metadata are listed here; you cannot read these histories directly. If the user asks about another chat,",
@@ -1571,13 +1573,13 @@ export class Orchestrator {
    *   waits (re-checked every guardRetryMs and whenever a worker finishes) for up to guardMaxWaitMs, then is blocked.
    * getHardware(): hardware snapshot injected into the Queen's context before every dispatch decision.
    */
-  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, maxReworkRounds = 4, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub = null, getExtensions = null, resolveSkill = null, getContextInputs = null, getCachedProviders = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null, loginEndsAt = null, openSignIn = null, loginAskMs = LOGIN_ASK_MS, endNow = null, undoCheckpoint = null, readPlanned = null, accountPool = null, modelUpdates = null, fileChecks = null, studio = null, jobRegistry = null, localImage = null, appActions = null }) {
+  constructor({ store, getRouterState, getTelemetry = async () => null, runners, emit = () => {}, reviewCharLimit = REVIEW_WORKER_CHARS, reviewTotalChars = REVIEW_TOTAL_CHARS, maxReworkRounds = 4, getRules = null, checkGuards = null, getHardware = null, guardRetryMs = 3000, guardMaxWaitMs = 30 * 60_000, launchStaggerMs = DEFAULT_LAUNCH_STAGGER_MS, scrub, getExtensions = null, resolveSkill = null, getContextInputs = null, getCachedProviders = null, worktrees = null, checkpoints = null, generateImage = null, onAuthError = null, loginEndsAt = null, openSignIn = null, loginAskMs = LOGIN_ASK_MS, endNow = null, undoCheckpoint = null, readPlanned = null, accountPool = null, modelUpdates = null, fileChecks = null, studio = null, jobRegistry = null, localImage = null, appActions = null }) {
     this.appActions = appActions; // v2.10.0: createAppActions() | null (null = no app sections, prompts unchanged)
     // v2.8.4 (WRK-25): { ready(), coolingDown(), running(), cancelAll(reason), noteRun(info) -> is Nano Banana cooling now? } | null
     this.localImage = localImage;
     // v1.2.0 (CTX-13): the one way a chat is compacted. compactBusy(threadId) = why it cannot be right now (set by the server)
     this.compactBusy = null;
-    this.smartCompact = createSmartCompact({ store, orchestrator: () => this, getRouterState: () => this.routerState(), scrub: (s) => scrubWorkerText(this.scrub(s)), busyReason: (id) => this.compactBusy?.(id) || null });
+    this.smartCompact = createSmartCompact({ store, orchestrator: () => this, getRouterState: () => this.routerState(), scrub: combineScrub((s) => this.scrub(s)), busyReason: (id) => this.compactBusy?.(id) || null });
     this.imageAborts = new Map(); // threadId -> AbortControllers of routed pictures (chat Stop and END NOW end them)
     // v2.6.0: studio = createStudio() (or a getter; null = no Studio), jobRegistry = the one Studio / Climb / Ever-Buzz registry
     this.studioSource = studio;
@@ -1641,7 +1643,7 @@ export class Orchestrator {
     this.launchChain = Promise.resolve();
     this.lastLaunchAt = 0;
     // Secret scrubber for everything a worker prints (SSE events + saved output / logs).
-    this.scrub = typeof scrub === "function" ? scrub : (s) => (typeof this.runners?.scrubSecrets === "function" ? this.runners.scrubSecrets(s) : s);
+    this.scrub = typeof scrub === "function" ? scrub : (s) => (typeof this.runners?.scrubSecrets === "function" ? this.runners.scrubSecrets(s) : scrubWorkerText(s));
     this.activeWorkers = new Set();
     this.heavyWorkers = new Set();
     this.quotaCooldowns = new Map(); // v2.7.2: quota pool (or single seat) -> { until, label }, Studio routing only
@@ -2856,7 +2858,7 @@ export class Orchestrator {
     else if (!turn?.memoryFrom) out = no("you did not start this turn");
     else if (this.mode(threadId) === "readonly") out = no("this chat is Read-Only");
     else {
-      const scrub = (s) => scrubWorkerText(this.scrub(s));
+      const scrub = combineScrub((s) => this.scrub(s));
       const { ops, refused } = cleanMemoryOps(list, { scrub });
       const messages = this.store.getMessages(threadId);
       out = memory.applyModelOps(project.id, project.path, ops, { source: "queen", threadId, isQuote: (t) => isUserRuleQuote(t, messages, { scrub }) });
@@ -5982,7 +5984,7 @@ export class Orchestrator {
       return buildThreadIndex({
         threads: (st.threads || []).filter((t) => t?.kind !== "dept"), projects: st.projects || [], activeThreadId,
         messageCount: (id) => (st.messages?.[id] || []).length,
-        scrub: typeof this.scrub === "function" ? this.scrub : (x) => x,
+        scrub: this.scrub,
       });
     } catch { return []; }
   }

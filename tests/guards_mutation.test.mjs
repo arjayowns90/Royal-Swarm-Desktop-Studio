@@ -47,6 +47,9 @@ const RECEIPT_STOP = (() => {
   return src.slice(at, src.indexOf("\n  }\n", at) + 5);
 })();
 
+// DAT-23 fixture: a cleaner that does nothing, put together here because the guard reads this file too
+const SAME = ["(s)", "=>", "s"].join(" ");
+
 describe("permanent guard suite", () => {
   // The real 2,000 ms budget is timed with nothing else running (guardSpeedGate in scripts/test_tiers.mjs). Here up to
   // 7 other test files share the processor, so this only catches a guard that hangs.
@@ -384,13 +387,13 @@ describe("permanent guard suite", () => {
     ["studio:task-fence-and-return", (f) => edit(f, "server/studio.mjs", "!(wt && fenced.length), fenced,", "true, fenced,")],
     ["studio:task-fence-and-return", (f) => edit(f, "server/studio.mjs", "const violations = audit.violations.filter((v) => !coveredByGrant(v, grants));", "const violations = audit.violations.filter((v) => !coveredByGrant(v, grants)); violations.push(...fencedChanges(changedFiles, brief));")],
     ["studio:task-fence-and-return", (f) => edit(f, "server/studio.mjs", "leaveAlone: fence.leaveAlone", "leaveAlone: t.leaveAlone")],
-    ["studio:task-fence-and-return", (f) => edit(f, "server/studio.mjs", "returnLines({ ...ret, files })", "returnLines({ ...ret })")],
+    ["studio:task-fence-and-return", (f) => edit(f, "server/studio.mjs", "returnLines({ ...ret, files }, { scrub })", "returnLines({ ...ret }, { scrub })")],
     ["studio:task-fence-and-return", (f) => edit(f, "server/studio.mjs", "summary: returnSummary(ret, SUMMARY_CHARS)", "summary: oneLine(said, SUMMARY_CHARS)")],
     ["studio:task-fence-and-return", (f) => edit(f, "docs/WORKFLOW_CONTRACTS.md", "| Changed, Proof, Still open |", "| Changed, Proof |")],
     ["studio:task-fence-and-return", (f) => edit(f, "server/worker_return.mjs", "RETURN_LINE_MAX_CHARS = 400", "RETURN_LINE_MAX_CHARS = 4000")],
     ["studio:task-fence-and-return", (f) => edit(f, "server/studio_ownership.mjs", "invalid: bad, closed };", "invalid: bad, closed: false };")],
     ["studio:task-fence-and-return", (f) => edit(f, "server/studio.mjs", "if (!readOnly && ctx.isolated && settleFence(", "if (false && settleFence(")],
-    ["studio:task-fence-and-return", (f) => edit(f, "server/worker_return.mjs", "body: neutralizeReturnLabels(body.join(\"\\n\")).trim()", "body: body.join(\"\\n\").trim()")],
+    ["studio:task-fence-and-return", (f) => edit(f, "server/worker_return.mjs", "body: neutralizeReturnLabels(body.join(\"\\n\"), { scrub }).trim()", "body: body.join(\"\\n\").trim()")],
     ["studio:blind-review", (f) => edit(f, "server/studio.mjs", "reworksOf(ctx) >= QUEEN_REWORK_ROUNDS", "false")],
     ["studio:blind-review", (f) => edit(f, "server/studio.mjs", "        survived(had.findings);\n", "")],
     ["studio:blind-review", (f) => edit(f, "server/blind_review.mjs", "&& Array.isArray(v.findings)", "&& (v.findings ??= [])")],
@@ -852,6 +855,29 @@ describe("permanent guard suite", () => {
     ["data_safety:project-memory", (f) => edit(f, "server/orchestrator.mjs", "text: known === hash ? \"\" : text ||", "text: known ? \"\" : text ||")],
     ["data_safety:project-memory", (f) => edit(f, "server/smart_compact.mjs", "next, { requireArchive: true });", "next);")],
     ["data_safety:project-memory", (f) => edit(f, "server/smart_compact.mjs", ", limit]);", "]);")],
+    // DAT-23 (v1.3.1): the secret cleaner is never off, and no mark that is taken out joins a split key. Every old form of the bug is put back once.
+    ...[
+      ["keystore", "createStreamScrubber(scrub = scrubWorkerText,", `createStreamScrubber(scrub = ${SAME},`], ["keystore", '"function" ? scrub : scrubWorkerText;', `"function" ? scrub : ${SAME};`], ["keystore", 'from "./atomic_file.mjs"', 'from "./state_store.mjs"'],
+      ["motion_check", 'projectDir = "", scrub }', `projectDir = "", scrub = ${SAME} }`], ["studio_reports", "dataDir = null, scrub }", `dataDir = null, scrub = ${SAME.replace("(s)", "s")} }`], ["tool_cooldowns", "scrub, now = Date.now", `scrub = ${SAME}, now = Date.now`],
+      ["smart_compact", "getRouterState, scrub, busyReason = ", `getRouterState, scrub = ${SAME}, busyReason = `], ["orchestrator", "QUEEN_THREAD_INDEX_LIMIT, scrub }", `QUEEN_THREAD_INDEX_LIMIT, scrub = ${SAME.replaceAll("s", "x")} }`],
+      ["orchestrator", "scrub: this.scrub,\n", `scrub: typeof this.scrub === "function" ? this.scrub : ${SAME},\n`], ["orchestrator", "this.runners.scrubSecrets(s) : scrubWorkerText(s))", "this.runners.scrubSecrets(s) : s)"], ["index", "runners.scrubSecrets(s) : scrubWorkerText(s))", "runners.scrubSecrets(s) : s)"],
+      ["orchestrator", "combineScrub((s) => this.scrub(s))", "(s) => scrubWorkerText(this.scrub(s))"], ["index", "const scrub = combineScrub((s) => orchestrator.scrub(s))", "const scrub = (s) => scrubWorkerText(orchestrator.scrub(s))"],
+      ["project_memory", "cleanFact(raw, { scrub } = {})", "cleanFact(raw, { scrub = null } = {})"], ["project_memory", "messages, { scrub } = {})", `messages, { scrub = ${SAME.replace("=> s", '=> String(s ?? "")')} } = {})`], ["project_memory", "cleanMemoryOps(json, { scrub } = {})", `cleanMemoryOps(json, { scrub = ${SAME.replace("=> s", "=> { return s; }")} } = {})`],
+      ["project_memory", '  if (typeof raw !== "string") return false;\n', '  if (!scrub || typeof raw !== "string") return false;\n'], ["project_memory", "return cleanUntilStable(raw, { scrub, marks: FACT_MARKS, tidy });", "return tidy(scrubWorkerText(raw));"],
+      ["rotation_recap", "cleanUntilStable(raw, { scrub, marks: HANDOFF_MARKS, tidy })", 'tidy(typeof scrub === "function" ? scrub(raw) : raw)'], ["rotation_recap", "  const tidy = ", '  raw = typeof scrub === "function" ? String(scrub(raw) ?? "") : raw;\n  const tidy = '],
+      ["worker_return", "=> cleanUntilStable(s, { scrub })", '=> combineScrub(scrub)(String(s ?? "").replace(/\\p{Cf}/gu, ""))'], ["worker_return", "cleanUntilStable(lines.at(-1), { scrub })", "lines.at(-1)"], ["worker_return", 'body.join("\\n"), { scrub })', 'body.join("\\n"))'],
+      ["fresh_start", "cleanUntilStable(l, { scrub, marks: [FRESH_NOTE_END] })", 'combineScrub(scrub)(l.replaceAll(FRESH_NOTE_END, ""))'], ["fresh_start", "${clean(q)}", "${q}"], ["fresh_start", "const mask = combineScrub(scrub);", "const mask = scrub;"], ["fresh_start", "=> mask(String(", "=> scrub(String("], ["fresh_start", "quotes, scrub: mask })", "quotes })"],
+      ["stuck_loop", "const mask = combineScrub(scrub);", "const mask = scrub;"], ["stuck_loop", "cleanUntilStable(String(", "mask(String("],
+      ["studio", "const scrub = combineScrub((s) => orch().scrub(s));", "const scrub = combineScrub();"], ["studio", "parseWorkerReturn(savedReply(dept, t), { scrub })", "parseWorkerReturn(savedReply(dept, t))"], ["studio", "r.result, r.reason, { scrub })", "r.result, r.reason)"], ["studio", "createReportFiles({ dataDir, scrub })", "createReportFiles({ dataDir })"],
+      ["secret_cleaner", "read(text, (i) => i);", ""], ["secret_cleaner", "read(all, (i) => from[i]);", ""], ["secret_cleaner", "read(done, (i) => doneFrom[i]);", ""], ["secret_cleaner", "k++) read(all.slice(at, cuts[k]), (i) => from[at + i]);", "k++);"],
+      ["secret_cleaner", 'done += " "; doneFrom.push(-1);', ""], ["secret_cleaner", 'text = next;\n  }\n  return "";', "text = next;\n  }\n  return text;"], ["secret_cleaner", "if (ONE_HIDDEN.test(sign))", "if (false)"], ["secret_cleaner", "return mask(text);", "return text;"],
+      ["secret_cleaner", "scrubWorkerText(String((own ? own(String(text ?? \"\")) : text) ?? \"\"))", "String((own ? own(String(text ?? \"\")) : text) ?? \"\")"],
+    ].map(([file, from, to]) => ["data_safety:scrub-never-off", (f) => edit(f, `server/${file}.mjs`, from, to)]),
+    ["data_safety:scrub-never-off", (f) => f.set("server/zz_probe.mjs", `export function save(text, { scrub = ${SAME} } = {}) { return scrub(text); }\n`)],
+    ...[`(${SAME})`, `((${SAME}))`, `(${SAME.replace("=> s", "=> (s)")})`, ["function", "(s)", "{return s}"].join(""), ["function same", "(s)", " { return s; }"].join(""), ["(function", " (t) ", '{ return String(t ?? ""); })'].join("")].map((same) => ["data_safety:scrub-never-off", (f) => f.set("server/zz_probe.mjs", `export const o = { scrub: ${same} };\n`)]),
+    ...["scrub?.(s) ?? s", "this.scrub?.(s) || s", 'scrub?.(String(s ?? "")) ?? s', "o.scrubText?.(text) ?? String(text)", "(scrub?.(s) ?? s).trim()", "(scrub?.(text) ?? text).slice(0, 200)"].map((same) => ["data_safety:scrub-never-off", (f) => f.set("server/zz_probe.mjs", `export const clean = (s, text) => ${same};\n`)]),
+    ...[`const out = (scrub || (${SAME}))(text);\n`, `const scrub = ${SAME}\nconst next = 1\n`, `const clean = (s) => scrub?.(s) ?? s\nconst next = 1\n`].map((src) => ["data_safety:scrub-never-off", (f) => f.set("server/zz_probe.mjs", src)]),
+    ["data_safety:scrub-never-off", (f) => f.set("tests/zz_probe.test.mjs", `const o = { store, scrub: ${SAME} };\n`)], ["data_safety:scrub-never-off", (f) => f.set("tests/zz_probe.test.mjs", `a.o.scrub = ${SAME.replace("(s)", "s")};\n`)],
     // DAT-08 (v2.4.2): compact /api/state for the open threads + stale-response sequence guard
     ["data_safety:compact-state-sequence-guard", (f) => edit(f, "web/app.js", "  if (!stateRefreshSeq.accept(reqSeq)) return; // an older, slower snapshot never overwrites a newer one already applied\n", "")],
     ["data_safety:compact-state-sequence-guard", (f) => edit(f, "web/app.js", "await api(compactStateUrl(openThreadIds()))", "await api(\"/api/state\")")],
@@ -920,7 +946,7 @@ describe("permanent guard suite", () => {
     ["workers:design-rules-injected", (f) => edit(f, "server/orchestrator.mjs", "import { resolveDesignRulesForTask, checkFixGuardGate } from \"./design_rules.mjs\";", "import { checkFixGuardGate } from \"./design_rules.mjs\";")],
     // v1.2.0: no matched rule is pushed out, and every writing run gets the block
     ["workers:design-rules-injected", (f) => edit(f, "server/design_rules.mjs", "const chosen = ranked.filter((r) => rules.includes(r));", "const chosen = ranked.filter((r) => rules.includes(r)).slice(0, 3);")],
-    ["workers:design-rules-injected", (f) => edit(f, "server/design_rules.mjs", "ruleIds: rules.filter((r) => shown.has(r)).map((r) => r.id) };", "ruleIds: ranked.map((r) => r.id) };")],
+    ["workers:design-rules-injected", (f) => edit(f, "server/design_rules.mjs", "ruleIds: idsOf(shown), ", "ruleIds: ranked.map((r) => r.id), ")],
     ["workers:design-rules-injected", (f) => edit(f, "server/design_rules.mjs", "const MAX_BLOCK_CHARS = 4000;", "const MAX_BLOCK_CHARS = 9000;")],
     ["workers:design-rules-injected", (f) => edit(f, "server/design_rules.mjs", "chars: 700, perBee: 2 }", "chars: 700, perBee: 3 }")],
     ["workers:design-rules-injected", (f) => edit(f, "docs/BUILDER_CARDS.md", "- Check the live seat and SAVE again after the last wait, right before the launch.\n", "")],
@@ -929,7 +955,8 @@ describe("permanent guard suite", () => {
     ["workers:design-rules-injected", (f) => edit(f, "server/studio.mjs", "rulesBlock, `Attempt ${attempt}.", "`Attempt ${attempt}.")],
     ["workers:design-rules-injected", (f) => edit(f, "server/studio.mjs", "rulesBlock, feedback ? `Last cycle", "feedback ? `Last cycle")],
     ["workers:design-rules-injected", (f) => edit(f, "server/studio.mjs", ", owns: dept?.owns || [] } }).block;", " } }).block;")],
-    ["workers:design-rules-injected", (f) => edit(f, "scripts/builder_brief.mjs", "write(`${resolveDesignRulesForTask({ projectPath: ROOT, ", "write(`${myOwnBrief({ projectPath: ROOT, ")],
+    ["workers:design-rules-injected", (f) => edit(f, "scripts/builder_brief.mjs", "const brief = resolveDesignRulesForTask({ projectPath: ROOT, ", "const brief = myOwnBrief({ projectPath: ROOT, ")],
+    ["workers:design-rules-injected", (f) => edit(f, "scripts/builder_brief.mjs", "write(`${brief.block}\\n`);", "write(`${brief.block.slice(0, 900)}\\n`);")],
     // BRW-02..04 (v2.3): fail-closed private tabs, ONE native browser engine, token-scoped + approval-gated agent browsing
     ["browser_privacy:private-tabs-fail-closed", (f) => edit(f, "web/browser_panel.js", "if (req?.private === true) throw new Error(\"agent browsing never uses private tabs\");", "")],
     ["browser_privacy:private-tabs-fail-closed", (f) => edit(f, "web/browser_panel.js", "if (usesNative()) return nativeLoad(url);", "if (usesNative() && await nativeLoad(url)) return true;\n    return pictureLoad(url);")],
@@ -1428,7 +1455,7 @@ describe("permanent guard suite", () => {
     ["doc_sync:checks-documented", (f) => edit(f, "docs/DESIGN_RULES.md", "- Guard: gpu_surface:no-synthetic-pinch", "- Guard: MANUAL")],
     ["doc_sync:manual-cap", (f) => append(f, "docs/DESIGN_RULES.md", [1, 2, 3].map((n) => `### WRK-9${n}: Probe ${n}\n- Applies-To: web/**\n- Guard: MANUAL\n- Rule: probe`).join("\n"))],
     ["doc_sync:contract-format", (f) => f.delete("docs/BUILDER_CARDS.md")],
-    ["doc_sync:contract-format", (f) => append(f, "docs/BUILDER_CARDS.md", "## Card: WEB\n- Files: web/app.js\n- One check.")],
+    ["doc_sync:contract-format", (f) => append(f, "docs/BUILDER_CARDS.md", "## Card: EXTRA\n- Files: web/app.js\n- One check.")],
     ["doc_sync:contract-format", (f) => append(f, "docs/BUILDER_CARDS.md", "- Fifth.\n- Sixth.\n- Seventh.")],
     ["doc_sync:contract-format", (f) => append(f, "docs/BUILDER_CARDS.md", `- ${"Long ".repeat(150)}`)],
     ["doc_sync:contract-format", (f) => edit(f, "docs/BUILDER_CARDS.md", "- Files: server/checkpoints.mjs, ", "- Files: server/no_such_file.mjs, ")],
@@ -1732,6 +1759,7 @@ describe("permanent guard suite", () => {
     ["studio:full-reports", (f) => edit(f, "server/studio.mjs", "x.meta?.jobId === task.jobId && x.meta?.workerId === task.workerId", "x.meta?.workerId === task.workerId")],
     ["studio:full-reports", (f) => edit(f, "server/studio_reports.mjs", "[Truncated at ${n}/${s.length} chars]", "[...]")],
     ["studio:full-reports", (f) => edit(f, "server/studio_reports.mjs", "ID_RE.test(String(jobId))", "true")],
+    ["studio:full-reports", (f) => edit(f, "server/studio_reports.mjs", "mask(text), { encoding", "String(text), { encoding")],
     ["studio:full-reports", (f) => edit(f, "server/runners.mjs", "for (const d of readOnlyDirs) if (d && fs.existsSync(d)) a.push(\"--add-dir\", d);", "")],
     ["studio:checklist-ends-with-job", (f) => edit(f, "server/step_checklist.mjs", "status === \"failed\" ? \"failed\"", "status === \"failed\" ? \"pending\"")],
     ["studio:checklist-ends-with-job", (f) => edit(f, "server/step_checklist.mjs", "cl.jobEnd === to || ", "")],
@@ -1783,6 +1811,20 @@ describe("permanent guard suite", () => {
     ["royal_sky:dry-run-and-lock", (f) => edit(f, "server/royal_sky.mjs", 'if (cannotType(t)) throw err(400, "This contains a character that cannot be typed", "invalid_args");', "")],
     ["royal_sky:dry-run-and-lock", (f) => edit(f, "web/royal_sky.js", " && e.isTrusted && e.detail === 0", " && false")],
     ["royal_sky:dry-run-and-lock", (f) => edit(f, "web/royal_sky.js", ", #modalBack:not([hidden])", "")],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "web/royal_sky.js", "if (wf.form === f) { keepRun(); if (f.last === mySave && f.editSeq === editSeq && sent(f)) wf.form = null; }", "wf.form = null;")],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "web/royal_sky.js", "f.last === mySave && ", "")],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "web/royal_sky.js", "f.editSeq === editSeq && ", "")],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "web/royal_sky.js", "e.editSeq === editSeq && ", "")],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "web/royal_sky.js", "if (wf.run) wf.run.ask = null;", "")],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "web/royal_sky.js", "if (editing) editing.editSeq++;", "")],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "web/royal_sky.js", "wf.form.editSeq++;", "wf.open = true;")],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "web/royal_sky.js", "ready || editing?.id === s.id || ", "ready || ")],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "web/royal_sky.js", "const line = e.line = typed(); const { editSeq } = e;\n    return work(\"edit\", async (mine) => {", "const { editSeq } = e;\n    return work(\"edit\", async (mine) => { const line = e.line = typed();")],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "web/royal_sky.js", "  root.addEventListener(\"input\", (e) => countEdit(e.target.dataset));\n", "")],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "web/royal_sky.js", "if (open()) { run.steps = r.steps;", "{ run.steps = r.steps;")],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "web/royal_sky.js", "post(\"workflows/run\", sent)", "post(\"workflows/run\", { id: wf.run.id, values: wf.run.values })")],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "web/royal_sky.js", "if (editing === e &&", "if (")],
+    ["royal_sky:dry-run-and-lock", (f) => edit(f, "web/royal_sky.js", "\"queue-clear\": () => post(\"queue/clear\").catch(oops),", "\"queue-clear\": () => post(\"queue/clear\").then(() => { wf.run = null; }).catch(oops),")],
     ["royal_sky:https-only-no-port", (f) => edit(f, "server/royal_sky_safety.mjs", 'if (u.protocol !== "https:")', 'if (u.protocol === "file:")')],
     ["royal_sky:https-only-no-port", (f) => edit(f, "server/royal_sky.mjs", "await openUrl(v.url)", "await openUrl(a.url)")],
     ["royal_sky:https-only-no-port", (f) => edit(f, "server/royal_sky.mjs", "const unsafe = link && !validateOpenUrl(link.url).ok;", "const unsafe = false;")],
@@ -1971,6 +2013,20 @@ describe("permanent guard suite", () => {
   // The builder's own account folder is caught too (only when the account name is specific enough to be personal).
   const me = (() => { try { return String(os.userInfo().username || "").toLowerCase(); } catch { return ""; } })();
   if (me.length >= 4 && !SAFE_USER_NAMES.includes(me)) cases.push(["data_safety:no-personal-literals", (f) => f.set("web/zz_probe.js", `export const P = "${["E:", "Users", me].join("/")}";\n`)]);
+  // DAT-23: real cleaners and words that only look like the bug must pass.
+  const harmless = [
+    ["server", "export function a(t, { scrub = scrubWorkerText } = {}) { return scrub(t); }"], ["server", "const o = { scrub: (s) => s.replaceAll(\"x\", \"-\") };"], ["server", `const o = { scrub: ${SAME}\n  .trim() };`], ["server", "const o = { scrub: (s) => scrubWorkerText(s, keys) };"],
+    ["server", "const plain = (v) => (typeof v === \"string\" ? scrubWorkerText(v) : v);"], ["server", "const sort = (s) => s; const scrubbed = 1;"], ["server", "if (scrub === null) throw new Error(\"x\");"], ["server", "const o = { scrub: combineScrub((s) => orch.scrub(s)) };"],
+    ["server", `// before: scrub = ${SAME}, scrub = null\nexport const A = 1;`], ["server", "const f = (fn, t) => (fn.scrub ? fn.scrub(t) : scrubWorkerText(t));"], ["server", "const o = { scrub: (s) => sub(s) };"],
+    ["server", "const f = (s) => scrub?.(s) ?? \"\";"], ["server", "const f = (s, other) => scrub?.(s) ?? other;"], ["server", "const f = (s, s2) => scrub?.(s) ?? s2;"], ["server", "const f = (s) => scrub?.(s) ?? scrubWorkerText(s);"], ["server", "const o = { scrub: function (s) { return s.trim(); } };"], ["server", "const o = { scrub: function (s) { return mask(s); } };"],
+    ["server", "const o = { scrub: ((s) => s.replaceAll(\"x\", \"-\")) };"], ["server", "const has = typeof scrub === \"function\";"], ["server", "const o = { scrub: ((s) => scrubWorkerText(s)) };"],
+    ["server", "const o = { scrub: (s) => (s).replaceAll(secret, \"[redacted]\") };"], ["server", "const f = (s) => scrub?.(s) ?? s.replaceAll(secret, \"[redacted]\");"], ["server", "const f = (s) => scrub?.(s) ?? String(s).replaceAll(secret, \"[redacted]\");"],
+    ["server", "const f = (s) => scrub?.(s) ?? (s).replaceAll(secret, \"[redacted]\");"], ["server", "const o = { scrub: (s) => s ? mask(s) : \"\" };"], ["server", "const scrub = (s) => s === \"\" ? \"\" : mask(s);"], ["server", "const f = (s) => scrub?.(s) ?? s\n  .replaceAll(secret, \"[redacted]\");"],
+    ["tests", "const o = { scrub: (t) => t.replaceAll(\"sk-secret\", \"[hidden]\") };"], ["tests", `const r = { scrubSecrets: ${SAME} };`], ["tests", `/* never scrub: ${SAME} */ const a = 1;`],
+  ];
+  test(`DAT-23: ${harmless.length} harmless lines raise no false alarm`, async () => {
+    for (const [where, line] of harmless) assert.deepEqual(await failingAfter("data_safety:scrub-never-off", (f) => f.set(where === "server" ? "server/zz_probe.mjs" : "tests/zz_probe.test.mjs", `${line}\n`)), [], line);
+  });
   // Every case runs, every time. The floor may only go up; npm run release:check writes the number into the release receipt.
   test("no mutation case got lost", (t) => {
     t.diagnostic(`mutation cases: ${cases.length}`);

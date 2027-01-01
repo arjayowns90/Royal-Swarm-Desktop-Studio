@@ -11,9 +11,9 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 import { ESCAPE_END, ESCAPE_HALF, ESCAPE_MAX, KEY_SHAPES_ALL, KEY_SHAPE_STARTS, SERVICE_TOKENS_ALL, SERVICE_TOKEN_STARTS, createKeyBlockFilter, maskKeyBlocks, withTokenBoundaries } from "./secret_patterns.mjs";
+import { writeFileAtomic } from "./atomic_file.mjs"; // v1.3.1: not through state_store.mjs, which imports modules that need scrubWorkerText()
 import { backupFile } from "./data_layout.mjs";
 import { createSafeJson, isPlainObject, isStoreUnavailable, STORE_UNAVAILABLE, wrongShape } from "./safe_json_store.mjs";
-import { writeFileAtomic } from "./state_store.mjs";
 import { psHiddenArgs, spawnHidden } from "./subprocess.mjs";
 
 export const KEY_NAMES = Object.freeze(["openaiApiKey", "anthropicApiKey"]);
@@ -96,7 +96,7 @@ export function scrubWorkerText(text, secrets = []) {
  */
 const CRED_CHAR = /[A-Za-z0-9._~+/=\-?&:%]/;
 /** Well-known credential prefixes (lower-case; compared case-insensitively). */
-const CRED_PREFIXES = Object.freeze(["bearer", "sk-", "xsk-", "ek-", "rk-", "pk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "aiza", ...KEY_SHAPE_STARTS, ...SERVICE_TOKEN_STARTS]);
+export const CRED_PREFIXES = Object.freeze(["bearer", "sk-", "xsk-", "ek-", "rk-", "pk-", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "aiza", ...KEY_SHAPE_STARTS, ...SERVICE_TOKEN_STARTS]);
 /** v1.1.10: these two may hold signs that end a run of credential characters: a password in an address, and an npm line. */
 const OPEN_VALUE = withTokenBoundaries(/(?::\/\/[^\s/@"'<>${}]{1,1024}|(?<![.\w])_auth(?:Token)?(?:\s{0,8}|\s{0,8}=\s{0,8}["']?[^\s"']{0,1024}))$/, "");
 const OPEN_BEARER = withTokenBoundaries(/\bbearer\s+$/, "i");
@@ -146,8 +146,8 @@ export function looksLikeCredentialStart(tail, secrets = []) {
   }
   return false;
 }
-export function createStreamScrubber(scrub = (s) => s, { maxHold = 8192, overflowKeep = 512, secrets = null } = {}) {
-  const fn = typeof scrub === "function" ? scrub : (s) => s;
+export function createStreamScrubber(scrub = scrubWorkerText, { maxHold = 8192, overflowKeep = 512, secrets = null } = {}) {
+  const fn = typeof scrub === "function" ? scrub : scrubWorkerText; // v1.3.1 (DAT-23): never "off"
   const secretList = () => { try { const v = typeof secrets === "function" ? secrets() : secrets; return Array.isArray(v) ? v : []; } catch { return []; } };
   let pending = "";
   const keys = createKeyBlockFilter(); // v1.1.10 (DAT-16): what is inside a private key never reaches `pending`

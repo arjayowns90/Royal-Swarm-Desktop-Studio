@@ -7,6 +7,7 @@ import { withPacket } from "./blind_review.mjs";
 import { compactMessages } from "./context_meter.mjs";
 import { pickDrafter, revisionOf, sameRevision, transcriptFiles } from "./fresh_start.mjs";
 import { cleanMemoryOps, isUserRuleQuote, MEMORY_FORMAT, MEMORY_NEEDS_SQLITE } from "./project_memory.mjs";
+import { combineScrub } from "./secret_cleaner.mjs"; // v1.3.1 (DAT-23)
 
 export const SYNC_TIMEOUT_AUTO_MS = 45_000;
 export const SYNC_TIMEOUT_MANUAL_MS = 60_000;
@@ -67,8 +68,8 @@ export function memoryNotice({ saved = [], refused = [] }) {
  * deps: { store, orchestrator(), getRouterState, scrub, busyReason(threadId), tmpRoot, autoMs, manualMs }.
  * compact(threadId, { project, manual, turn }) -> { compacted, compactedCount, list, sync } and throws 409 while the chat works (manual only).
  */
-export function createSmartCompact({ store, orchestrator, getRouterState, scrub = (s) => s, busyReason = () => null, tmpRoot = undefined, autoMs = SYNC_TIMEOUT_AUTO_MS, manualMs = SYNC_TIMEOUT_MANUAL_MS }) {
-  const running = new Set();
+export function createSmartCompact({ store, orchestrator, getRouterState, scrub, busyReason = () => null, tmpRoot = undefined, autoMs = SYNC_TIMEOUT_AUTO_MS, manualMs = SYNC_TIMEOUT_MANUAL_MS }) {
+  const mask = combineScrub(scrub); const running = new Set();
   const skip = (reason) => ({ status: "skipped", reason, saved: [], refused: [] });
 
   /** One read-only run over the messages that will be folded (all = the whole chat). null = there is nothing to read. Never throws. */
@@ -92,8 +93,7 @@ export function createSmartCompact({ store, orchestrator, getRouterState, scrub 
       const state = await getRouterState();
       const seat = pickDrafter(state, { scoutSlot: orch.scoutSlot(), seats: [], exclude: orch.quotaExcluded?.() || [] }); // no other seat: it could be an expensive one
       if (!seat) return skip("no low-cost AI model is free");
-      const clean = (s) => String(scrub(String(s ?? "")) ?? "");
-      const { packet, taken } = syncPacket(fresh.map((m) => ({ ...m, text: clean(m.text) })));
+      const { packet, taken } = syncPacket(fresh.map((m) => ({ ...m, text: mask(m.text) })));
       if (!packet) return skip("the messages are too long to read at once");
       if (ctl.signal.aborted) return null;
       const r = await withPacket(packet, (dir) => orch.runJobSeat({
@@ -105,8 +105,8 @@ export function createSmartCompact({ store, orchestrator, getRouterState, scrub 
       if (!r.ok) return skip("the AI model gave no answer");
       const answer = parseSyncReply(r.text);
       if (!answer.ok) return skip("the AI model's answer could not be read");
-      const { ops, refused } = cleanMemoryOps(answer.json, { scrub });
-      const out = memory.applyModelOps(project.id, project.path, ops, { source: "sync", threadId, isQuote: (t) => isUserRuleQuote(t, fresh, { scrub }) });
+      const { ops, refused } = cleanMemoryOps(answer.json, { scrub: mask });
+      const out = memory.applyModelOps(project.id, project.path, ops, { source: "sync", threadId, isQuote: (t) => isUserRuleQuote(t, fresh, { scrub: mask }) });
       const complete = taken === fresh.length && packet.codes.every((c) => answer.codes.includes(c));
       if (complete && store.getThread(threadId)) store.updateThread(threadId, { memorySyncId: folded.at(-1)?.id || null });
       return { status: "done", complete, saved: out.saved, refused: [...refused, ...out.refused] };

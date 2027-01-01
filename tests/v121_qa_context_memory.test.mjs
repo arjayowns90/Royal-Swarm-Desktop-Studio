@@ -181,7 +181,7 @@ describe("a rule of the user must be in the user's own words", () => {
   test("Queen Bee and the run before a compaction both use it", async () => {
     const list = [{ op: "set", topic: "tabs", kind: "user_rule", text: "No tabs" }, { op: "set", topic: "now", kind: "user_rule", text: "no" }]; const said = user("No tabs\nin this project, for now");
     const { m } = pad(); const store = { projectMemory: m, getMessages: () => said, addMessage() {}, updateThread() {} };
-    const queen = Orchestrator.prototype.saveMemory.call({ store, mode: () => "turbo", scrub: (s) => s }, "t1", { memoryMarked: true, memoryJson: list }, { project: { id: "p1", path: "x" }, turn: { memoryFrom: "u0" } });
+    const queen = Orchestrator.prototype.saveMemory.call({ store, mode: () => "turbo", scrub: scrubWorkerText }, "t1", { memoryMarked: true, memoryJson: list }, { project: { id: "p1", path: "x" }, turn: { memoryFrom: "u0" } });
     assert.deepEqual(queen.saved, [{ op: "set", topic: "tabs" }]); assert.equal(queen.refused.length, 1); assert.match(queen.refused[0], /never said this in these words/);
     const b = pad().m; const orch = { scoutSlot: () => ({ providerId: "claude", model: "m" }), runJobSeat: async () => ({ ok: true, text: `CODES: x\nPROJECT_MEMORY: ${JSON.stringify(list)}` }) };
     const claude = { id: "claude", runner: "claude", available: true, tier: "flagship", defaultPrio: "normal", capabilities: ["read_heavy", "summarize", "review", "scout"], model: "m" };
@@ -201,7 +201,8 @@ describe("a secret is no topic", () => {
   });
   test("a stored secret counts too, in the letters it was typed in", () => { const { m } = pad(); assert.throws(() => m.addByUser(...P, { topic: "My-Stored-Key-99", text: "x" }, { scrub: (s) => scrub(s, ["My-Stored-Key-99"]) }), /secret/); });
   test("an old fact with such a topic can still be edited, unlocked and deleted, by the user and by a model, and no message names it", () => {
-    const { m } = pad(); const old = () => m.addByUser(...P, { topic: TOKEN, text: "x" }); let e = old(); e = m.editByUser(...P, e.id, { text: "y" }, { ifRev: e.rev, scrub }); e = m.editByUser(...P, e.id, { locked: false }, { ifRev: e.rev, scrub }); assert.equal(e.locked, false);
+    const { db, m } = pad(); let n = 0; // v1.3.1: addByUser() refuses such a topic now, with or without a cleaner, so the old fact is saved under another name and renamed in the table
+    const old = () => { const x = m.addByUser(...P, { topic: `old-${++n}`, text: "x" }); db.prepare("UPDATE project_memory SET topic_key = ? WHERE id = ?").run(TOKEN, x.id); return m.list("p1").find((f) => f.id === x.id); }; let e = old(); e = m.editByUser(...P, e.id, { text: "y" }, { ifRev: e.rev, scrub }); e = m.editByUser(...P, e.id, { locked: false }, { ifRev: e.rev, scrub }); assert.equal(e.locked, false);
     const wrong = M.cleanMemoryOps([{ op: "delete", topic: TOKEN, ifRev: 99 }], { scrub }); const a = m.applyModelOps(...P, wrong.ops, { source: "queen" }); assert.equal(a.refused.length, 1); assert.doesNotMatch(memoryNotice(a), /ghp_/);
     const del = M.cleanMemoryOps([{ op: "delete", topic: TOKEN, ifRev: e.rev }], { scrub }); const b = m.applyModelOps(...P, del.ops, { source: "queen" }); assert.equal(b.saved.length, 1); assert.doesNotMatch(memoryNotice(b), /ghp_/); assert.deepEqual(m.list("p1"), []);
     e = old(); assert.equal(m.deleteByUser("p1", e.id, { ifRev: e.rev }).deleted, true);

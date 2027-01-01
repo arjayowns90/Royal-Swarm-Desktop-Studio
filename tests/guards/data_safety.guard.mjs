@@ -4,8 +4,11 @@
 // incremental SQLite row writes, debounced compact browser_data.json, slim sequence-guarded state refreshes
 // (docs/DESIGN_RULES.md DAT-01..08, CTX-01..05), bounded backup hygiene (DAT-09), safe attachment GC (DAT-10) the confined project scaffold (DAT-11), the tidy data folder (DAT-12),
 // the vault that is never replaced on its own (DAT-15), and secrets kept out of worker output (DAT-16) and the Diffs tab (DAT-17),
-// one server per data folder (DAT-20), the one careful reader of small JSON files (DAT-21), and an Undo that costs no file (HST-35).
+// one server per data folder (DAT-20), the one careful reader of small JSON files (DAT-21), an Undo that costs no file (HST-35), and a secret cleaner that is never off and never
+// joins a split key (DAT-23).
 import os from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { contractProblems } from "./_contracts.mjs";
 import { verdict, blockAfter, matchParen, stripJsComments } from "./_scan.mjs";
 
@@ -28,6 +31,24 @@ const BACKUP_NAME_ALLOWED = [
   ["legacy_import.mjs", /^import \{ LEGACY_LAST_GOOD_DB_NAME \}|^const good = findBackupFile\(legacyDir, LEGACY_LAST_GOOD_DB_NAME\);/], // read from the older app's folder
   ["studio.mjs", /^const bak = `\$\{file\}\.bak`;/], // a project file
 ];
+
+/**
+ * DAT-23: a function that gives its text back as it got it: "(s) => s", "s => s", "((s) => s)", "(s) => String(s ?? \"\")", "(s) => { return s; }",
+ * "function (s) { return s; }". A call behind it ("s.trim()") makes it a real one.
+ */
+const sameAs = (n) => String.raw`(?:#|String\(\s*#(?:\s*\?\?\s*"")?\s*\))`.replaceAll("#", `\\${n}`);
+const plainExpr = (n) => String.raw`(?:\(\s*\(\s*${sameAs(n)}\s*\)\s*\)|\(\s*${sameAs(n)}\s*\)|${sameAs(n)})(?=[ \t]*(?:[,;)}\]]|\r?\n(?!\s*(?:\?\.|\?\?|&&|\|\||[.=!?+*/%&|^<>(\[` + "`" + String.raw`-]))|$))`;
+const SAME_TEXT = String.raw`(?:\(\s*)*(?:\(?\s*([\w$]+)\s*\)?\s*=>\s*(?:${plainExpr(1)}|\{\s*return\s+${plainExpr(1)}\s*;?\s*\})|function\s*[\w$]*\s*\(\s*([\w$]+)\s*\)\s*\{\s*return\s+${plainExpr(2)}\s*;?\s*\})`;
+/** What switches the secret cleaner off in the server, each with what to do instead. */
+const SCRUB_OFF = [
+  [new RegExp(String.raw`\bscrub\w*\s*(?:=|:|\?\?|\|\|)\s*${SAME_TEXT}`), "a cleaner that does nothing"],
+  [/\bscrub\s*=\s*null\b/, "no cleaner as the default"],
+  [/\bscrub\w*(?:\s*===\s*["']function["'])?\s*\)?\s*\?\s*[^?:;\n]*\bscrub\w*\(\s*([\w$]+)\s*\)[^:;\n]*:\s*\1(?=\s*(?:[);,]|\n))/, "the plain text when there is no cleaner"],
+  [new RegExp(String.raw`\bscrub\w*\?\.\(\s*(?:String\(\s*)?([\w$]+)\b[^;\n]{0,40}?\)\s*(?:\?\?|\|\|)\s*${plainExpr(1)}`), "the plain text when there is no cleaner"],
+  [/\bif \(\s*!?scrub\s*(?:\)|\|\||&&)/, "cleaning only when a cleaner was passed"],
+  [/\bscrubWorkerText\(\s*(?:[\w$]+\??\.)*scrub\(/, "a second cleaner added by hand"],
+];
+const SCRUB_STUB = new RegExp(String.raw`\bscrub\s*[:=]\s*${SAME_TEXT}`);
 
 /** DAT-21: every small JSON file of the data folder and the module that opens it through createSafeJson(). A new store is added here. */
 const SAFE_JSON_STORES = Object.freeze({
@@ -86,6 +107,7 @@ export const guardMeta = {
     "data_safety:legacy-data-copied-once", "data_safety:legacy-cleanup-verified",
     "data_safety:vault-never-reset", "data_safety:worker-secrets-masked", "data_safety:diff-secrets-hidden",
     "data_safety:one-server-per-folder", "data_safety:safe-json-stores", "data_safety:undo-keeps-user-files", "data_safety:project-memory",
+    "data_safety:scrub-never-off",
   ],
 };
 
@@ -221,7 +243,7 @@ export async function run(ctx) {
   fresh(/blocked\(threadId\)/.test(needFn) && /httpError\(409/.test(needFn), "server/fresh_start.mjs: a blocked chat must be answered with 409");
   for (const w of ["endNow()", "isThreadBusy(threadId)", "hasQueued(threadId)", "busyReason(threadId)", "pendingApproval", "hasPendingQuestions(threadId)", "hasPendingPermissions(threadId)"]) fresh(blockedFn.includes(w), `server/fresh_start.mjs: blocked() must check ${w}`);
   fresh(/withPacket\(packet,/.test(draftFn) && /readOnly: true, cwd: dir/.test(draftFn) && !/setMessages|addMessage|resume:/.test(draftFn), "server/fresh_start.mjs: draft() is one fresh read-only run in a temporary folder and writes nothing into the chat");
-  fresh(/text: clean\(m\?\.text\)/.test(draftFn) && draftFn.indexOf("clean(m?.text)") < draftFn.indexOf("transcriptFiles(messages)") && /scrub: \(s\) => scrubWorkerText\(orchestrator\.scrub\(s\)\)/.test(idx0), "server/fresh_start.mjs: secrets must leave the chat text before it is written into the temporary folder");
+  fresh(/text: clean\(m\?\.text\)/.test(draftFn) && draftFn.indexOf("clean(m?.text)") < draftFn.indexOf("transcriptFiles(messages)") && /scrub: combineScrub\(\(s\) => orchestrator\.scrub\(s\)\)/.test(idx0), "server/fresh_start.mjs: secrets must leave the chat text before it is written into the temporary folder");
   fresh(/isServerLine\(l\) \? \(forged\+\+, false\)/.test(part(fs0, "export function buildNote(", "\n}\n")) && /\+ built\.forged/.test(draftFn), "server/fresh_start.mjs: only the server may write \"The user said:\" and \"Checked by Royal-Swarm:\" lines");
   fresh(/starts: true/.test(draftFn) && /"wind_down"/.test(fs0) && /updateHold/.test(fs0), "server/fresh_start.mjs: a draft starts no AI run under WIND DOWN or an update hold");
   fresh(/try \{ fs\.rmSync\(dir/.test(ctx.text("server/blind_review.mjs") || "") && /await sweepRuntimeTemp\(\);/.test(idx0), "server/blind_review.mjs: a locked temporary folder must not cost the result, and the next start removes it");
@@ -743,6 +765,46 @@ export async function run(ctx) {
     if (num(/export const SYNC_TIMEOUT_AUTO_MS = ([\d_]+);/, sc) > 45_000 || num(/export const SYNC_TIMEOUT_MANUAL_MS = ([\d_]+);/, sc) > 60_000) p.push(`${S}: compaction waits at most 45 or 60 seconds for the notepad`);
     if (!/if \(facts\) return \{ ok: false, staged: false, needsConfirm: "project_notepad"/.test(stripJsComments(bsync))) p.push("server/backup_sync.mjs: a restore that would drop the notepad must ask first");
     out.push(verdict("data_safety:project-memory", p));
+  }
+
+  // DAT-23 (v1.3.1): the secret cleaner is never off, and taking marks out of a text never joins a split key
+  {
+    const p = []; const C = "server/secret_cleaner.mjs"; const K = "server/keystore.mjs";
+    for (const [rel, text] of ctx.files) {
+      const inServer = /^server\/[^/]+\.mjs$/.test(rel);
+      if (!inServer && !/^tests\/[^/]+\.test\.mjs$/.test(rel)) continue;
+      const bad = inServer ? SCRUB_OFF : [[SCRUB_STUB, "a cleaner that does nothing, so the test proves nothing about secrets"]];
+      if (!text.includes("scrub") || !bad.some(([re]) => re.test(text))) continue; // comments are only taken out of a file that could be wrong
+      const code = stripJsComments(text);
+      for (const [re, what] of bad) { const m = re.exec(code); if (m) p.push(`${rel}: ${what} (${m[0].replace(/\s+/g, " ").slice(0, 80)}): use ${inServer ? `combineScrub() of ${C}` : "scrubWorkerText"}`); }
+    }
+    for (const [f, fn] of [["server/project_memory.mjs", "cleanFact"], ["server/rotation_recap.mjs", "cleanHandoff"]]) if (!/\bcleanUntilStable\(raw, \{ scrub, marks: \w+, tidy \}\)/.test(body(stripJsComments(ctx.text(f) || ""), `export function ${fn}(`, "\n}\n") || "")) p.push(`${f}: ${fn}() must clean with cleanUntilStable() of ${C}`);
+    if (/from "\.\/state_store\.mjs"/.test(ctx.text(K) || "")) p.push(`${K}: must not import state_store.mjs, or every module that needs scrubWorkerText() stands in an import circle`);
+    const code = (f) => stripJsComments(ctx.text(f) || ""); const must = (ok, detail) => { if (!ok) p.push(detail); };
+    const RET = "server/worker_return.mjs"; const ret = code(RET); const FRESH = "server/fresh_start.mjs"; const fresh = code(FRESH); const note = body(fresh, "export function buildNote(", "\n}\n") || ""; const LOOP = "server/stuck_loop.mjs"; const std = code("server/studio.mjs");
+    must(/neutralizeReturnLabels = \(s, \{ scrub \} = \{\}\) => cleanUntilStable\(s, \{ scrub \}\)\.replace\(LABEL_ANYWHERE_RE/.test(ret) && /extractBlockedQuestion\(cleanUntilStable\(lines\.at\(-1\), \{ scrub \}\)\)/.test(ret), `${RET}: the return of a bee must be cleaned with cleanUntilStable() of ${C}`);
+    must((ret.match(/(?<!const )neutralizeReturnLabels\(/g) || []).length === (ret.match(/, \{ scrub \}\)(?:,|\.trim\(\))/g) || []).length, `${RET}: every neutralizeReturnLabels() gets the cleaner that was passed`);
+    must(/const clean = \(l\) => cleanUntilStable\(l, \{ scrub, marks: \[FRESH_NOTE_END\] \}\);/.test(note) && /lines\.map\(clean\)/.test(note) && /\$\{clean\(q\)\}/.test(note) && !/replaceAll\(FRESH_NOTE_END/.test(fresh), `${FRESH}: buildNote() must clean every line and quote with cleanUntilStable() of ${C}`);
+    must(/const mask = combineScrub\(scrub\);/.test(fresh) && /const clean = \(s\) => mask\(/.test(fresh) && /quotes, scrub: mask \}\)/.test(fresh) && !/(?<![\w.])scrub\(/.test(fresh), `${FRESH}: createFreshStart() must use combineScrub() everywhere`);
+    must(/const mask = combineScrub\(scrub\);/.test(code(LOOP)) && /cleanUntilStable\([^\n]*\{ scrub: mask, tidy \}\)/.test(code(LOOP)) && !/(?<![\w.])scrub\(/.test(code(LOOP)), `${LOOP}: failureTail() must clean with combineScrub() and cleanUntilStable() of ${C}`);
+    must(/const scrub = combineScrub\(\(s\) => orch\(\)\.scrub\(s\)\);/.test(std) && !/\bscrubWorkerText\b/.test(std), "server/studio.mjs: its cleaner is combineScrub() around the app's own, which knows the stored keys");
+    for (const m of std.matchAll(/(?<!\w|[^.]\.)(parseWorkerReturn|neutralizeReturnLabels|returnLines|failureTail|sealFailureOf|createReportFiles)\(/g)) { const at = m.index + m[0].length - 1; const call = std.slice(at, matchParen(std, at) + 1); must(/\{[^{}]*\bscrub\b[^{}]*\}\)$/.test(call), `server/studio.mjs: ${m[1]}${call.slice(0, 60)} must get { scrub }`); }
+    try { // the scanned text itself runs, with the real keystore.mjs behind it
+      const src = (ctx.text(C) || "").replace(/"\.\/(keystore|secret_patterns)\.mjs"/g, (_all, name) => JSON.stringify(pathToFileURL(path.join(ctx.root, `server/${name}.mjs`)).href));
+      const { cleanUntilStable, combineScrub } = await import(`data:text/javascript;base64,${Buffer.from(src, "utf8").toString("base64")}`);
+      const sign = "Zx9kQ2mV7bN4tR8wLp3sYc6dFa1gHj5eUi0oKq7W"; const key = `ghp_${sign}`; const marks = ["<!--", "-->", "```"]; const seen = (t, s = sign) => { for (let i = 0; i + 8 <= s.length; i++) if (t.includes(s.slice(i, i + 8))) return true; return false; };
+      for (const x of [...marks, "\u200B", "<!<!----"]) for (const at of [2, 20, 35]) if (seen(cleanUntilStable(`a ${key.slice(0, at)}${x}${key.slice(at)} b`, { marks }))) p.push(`${C}: a key that ${JSON.stringify(x)} splits at ${at} must stay hidden as a whole`);
+      if (seen(cleanUntilStable(`Token\`\`\`${key} and ${key.slice(0, 36)}\`\`\`${key.slice(36)}`, { marks }))) p.push(`${C}: a mark between a word and a key must keep them apart`);
+      if (seen(cleanUntilStable(`a ${key.slice(0, 20)}#${key.slice(20)} b`, { tidy: (t) => t.replaceAll("#", "") }))) p.push(`${C}: what tidy() joins must be masked again in the same pass`);
+      if (cleanUntilStable("a My```Own-Key b", { marks, scrub: (s) => s.replaceAll("My```Own-Key", "[redacted]") }) !== "a [redacted] b") p.push(`${C}: a stored key that holds a mark must be hidden`);
+      const stored = "My```Own-Key"; const both = cleanUntilStable(`a ${stored} b ${key.slice(0, 38)}\`\`\`${key.slice(38)} c`, { marks, scrub: (s) => s.replaceAll(stored, "[redacted]") }); if (both !== "a [redacted] b [redacted] c") p.push(`${C}: two secrets that only different readings find must both stay hidden`);
+      const aws = `AKIA${"Z9Q2M7B4T8W3Y6D1"}`; if (seen(cleanUntilStable(`Token-->${aws.slice(0, 7)}-->${aws.slice(7)}-->js`, { marks }), aws)) p.push(`${C}: a key with a word glued to both ends must stay hidden`);
+      if (seen(cleanUntilStable(`Token-->${key.slice(0, 20)}-->${key.slice(20)}`, { marks }))) p.push(`${C}: a split key behind a word must be joined and kept apart from the word`);
+      const over = cleanUntilStable(`My-Own_-->${key.slice(0, 20)}-->${key.slice(20)}`, { marks, scrub: (s) => s.replaceAll(`My-Own_${key.slice(0, 12)}`, "[redacted]") }); if (over.includes("My-Own") || seen(over)) p.push(`${C}: a split key whose second half starts another key must stay hidden as a whole`);
+      if (cleanUntilStable("x", { scrub: (s) => `${s}x` }) !== "") p.push(`${C}: a text that never comes to rest must be dropped`);
+      if ([undefined, null].some((s) => combineScrub(s)(key) !== "[redacted]") || combineScrub((s) => s.replace("own", "-"))(`own ${key}`) !== "- [redacted]") p.push(`${C}: combineScrub() must always add the general cleaner`);
+    } catch (e) { p.push(`${C}: self-test failed: ${e?.message || e}`); }
+    out.push(verdict("data_safety:scrub-never-off", p));
   }
 
   return out;

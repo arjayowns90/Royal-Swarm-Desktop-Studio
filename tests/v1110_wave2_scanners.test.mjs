@@ -44,6 +44,7 @@ describe("speed grows with the length of the text, not with its square", () => {
   const OWN = {
     keys: "(n) => \"-----BEGIN PRIVATE KEY-----\\n\".repeat(n / 28)", pairs: "(n) => \"password: \".repeat(n / 10)", assigned: "(n) => \"api_key = \\\"\".repeat(n / 11)", tokens: "(n) => \"sk-\" + \"a1\".repeat(n / 2)", jwt: "(n) => \"eyJ\" + \"a.\".repeat(n / 2)",
     braces: "(n) => \"{\".repeat(n)", findings: "(n) => \"{\\\"findings\\\":[\".repeat(n / 13)", fences: "(n) => \"```\\n\".repeat(n / 4)", quotes: "(n) => \"\\\"\".repeat(n)", diff: "(n) => \"diff --git a/x b/x\\n@@\\n+a\\n\".repeat(n / 25)", diffHead: "(n) => \"diff --git a/\" + \"\\\" b/\".repeat(n / 4)",
+    marks: "(n) => \"a<!--b-->c```\".repeat(n / 13)", nestedMarks: "(n) => \"<!\".repeat(n / 4) + \"--\".repeat(n / 4)", hiddenSigns: "(n) => \"a\\u200b\".repeat(n / 2)", splitKeys: "(n) => \"Token-->AKIA-->Z9Q2M7B4T8W3Y6D1-->js \".repeat(n / 36)", manyStarts: "(n) => \"AKIA-->\".repeat(n / 7)",
     orders: "(n) => \"stop all the bees and \".repeat(n / 22)", start: "(n) => \"please start \".repeat(n / 13)", commas: "(n) => \"wind down, \".repeat(n / 11)", folders: "(n) => \"C:/a b/\".repeat(n / 7)", failed: "(n) => \"error exited with \".repeat(n / 18)",
   };
   const NEWER = [
@@ -53,6 +54,9 @@ describe("speed grows with the length of the text, not with its square", () => {
     ["blind_review.mjs", "(M, x) => { M.readDiff(x); M.withoutSecrets(x); M.parseBlindReply(x, { shown: x, directive: x }); }", "blind review"],
     ["visual_critic.mjs", "(M, x) => M.parseFindings(x, [{ id: \"o\", level: \"must\" }], [\"a.png\"])", "parseFindings"],
     ["design_rules.mjs", "(M, x) => { M.parseBuilderCards(x); M.parseDesignRules(x); M.noNewGuardReason(x); }", "rules and cards"],
+    ["rotation_recap.mjs", "(M, x) => M.cleanHandoff(x)", "cleanHandoff (DAT-23)"], ["project_memory.mjs", "(M, x) => M.cleanFact(x)", "cleanFact (DAT-23)"],
+    ["secret_cleaner.mjs", "(M, x) => { const scrub = (s) => s.replaceAll(\"c```a\", \"[redacted]\"); M.cleanUntilStable(x, { scrub, marks: [\"<!--\", \"-->\", \"```\"] }); }", "cleanUntilStable (DAT-23)"],
+    ["worker_return.mjs", "(M, x) => { const r = M.parseWorkerReturn(x); M.returnLines({ ...r, files: [x.slice(0, 2000)] }); M.parseWorkerReturn(`BLOCKED: ${x}`); }", "the return of a bee (DAT-23)"],
   ];
   for (const [module, body, name] of NEWER) test(`v1.1.11 ${name}: every shape of long text`, { concurrency: false }, () => {
     const make = `(n) => [${[...Object.values(SHAPES), ...Object.values(OWN)].join(", ")}].map((f) => f(n))`;

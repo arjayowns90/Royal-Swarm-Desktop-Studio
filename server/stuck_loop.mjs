@@ -4,7 +4,7 @@
 // Does NOT own: running anything. studio.mjs records failures and carries out a clicked button, orchestrator.mjs owns the card.
 // Nothing in here starts work, and a card never refills a job's launch limit.
 import crypto from "node:crypto";
-import { scrubWorkerText } from "./keystore.mjs";
+import { cleanUntilStable, combineScrub } from "./secret_cleaner.mjs"; // v1.3.1 (DAT-23)
 
 export const STUCK_TRIGGERS = Object.freeze(["task_exhausted", "same_attempt_twice", "wax_seal_repeat", "blind_review_repeat", "qa_findings", "open_findings"]);
 /** Never a stuck loop: each of these has its own handling (quota and sign-in failover, merge retry, WRK-24, WRK-30, HST-12) or was the user's wish. */
@@ -70,9 +70,12 @@ export function failureSignature({ check = "", text = "" } = {}) {
 }
 
 /** The end of a failed check's output, without secrets, at most STUCK_TAIL_MAX_CHARS. The error part goes first when both are there. */
-export function failureTail(result, { scrub = scrubWorkerText, max = STUCK_TAIL_MAX_CHARS } = {}) {
+export function failureTail(result, { scrub, max = STUCK_TAIL_MAX_CHARS } = {}) {
+  const mask = combineScrub(scrub); // never "off"
   // eslint-disable-next-line no-control-regex
-  const clean = (s) => String(scrub(String(s ?? "").replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")) ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim();
+  const tidy = (t) => t.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ""); // it can join a split key as well, so it runs inside the cleaner
+  // eslint-disable-next-line no-control-regex
+  const clean = (s) => cleanUntilStable(String(s ?? "").replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, ""), { scrub: mask, tidy }).trim();
   const err = clean(result?.stderr);
   const out = clean(result?.stdout);
   const cut = (s, n) => (s.length > n ? `…${s.slice(-(n - 1))}` : s);

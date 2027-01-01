@@ -5,8 +5,9 @@
 // The user's lock is enforced here in SQL. A prompt can only ask for a change, it can never force one.
 import crypto from "node:crypto";
 import path from "node:path";
-import { MEMORY_END, MEMORY_HEAD } from "./context_meter.mjs";
+import { FRESH_NOTE_END, MEMORY_END, MEMORY_HEAD } from "./context_meter.mjs";
 import { inTransaction } from "./db_store.mjs";
+import { cleanUntilStable, combineScrub } from "./secret_cleaner.mjs";
 import { neutralizeControlMarkers } from "./wave_planner.mjs";
 
 export const MEMORY_MAX_ENTRIES = 40;
@@ -29,27 +30,19 @@ export function topicKey(v) {
   return TOPIC_RE.test(t) ? t : "";
 }
 
+const FACT_MARKS = Object.freeze(["<!--", "-->", "```", FRESH_NOTE_END, MEMORY_END, MEMORY_HEAD]);
 /** One fact as it may be stored: one line, no secrets, no control marks, never the notepad's own heading or end line. */
-export function cleanFact(raw, { scrub = null } = {}) {
+export function cleanFact(raw, { scrub } = {}) {
   if (typeof raw !== "string") return "";
-  const visible = (s) => s.toWellFormed().replace(/\p{Cf}/gu, ""); // first of all: an invisible character could split a secret or a mark
-  let t = visible(raw);
-  if (scrub) t = visible(String(scrub(t) ?? ""));
-  t = t.replace(/[\s\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim();
-  for (let before = null; before !== t;) { // again, because taking one mark out can leave another one behind
-    before = t;
-    for (const mark of [MEMORY_END, MEMORY_HEAD, "<!--", "-->", "```"]) t = t.replaceAll(mark, "");
-    t = neutralizeControlMarkers(t);
-    if (scrub) t = visible(String(scrub(t) ?? ""));
-  }
-  return t.replace(/ {2,}/g, " ").trim();
+  const tidy = (t) => neutralizeControlMarkers(t.replace(/[\s\u0000-\u001f\u007f\u2028\u2029]+/g, " ").trim());
+  return cleanUntilStable(raw, { scrub, marks: FACT_MARKS, tidy });
 }
 
 /** v1.2.1: does this topic hold a secret? Asked of the text as it was typed and of the topic made from it, because topicKey() leaves signs out. */
 function secretTopic(raw, scrub) {
-  if (!scrub || typeof raw !== "string") return false;
-  const typed = raw.toWellFormed().replace(/\p{Cf}/gu, "");
-  return [typed, topicKey(raw)].some((t) => String(scrub(t) ?? "") !== t);
+  if (typeof raw !== "string") return false;
+  const mask = combineScrub(scrub); const typed = raw.toWellFormed().replace(/\p{Cf}/gu, "");
+  return [typed, typed.replace(/[^\w.\-\s/\\:]/g, ""), topicKey(raw)].some((t) => mask(t) !== t); // v1.3.1: without its signs too, before the capital letters are gone
 }
 const SECRET_TOPIC = "a topic that looks like a password or key"; // said instead of the topic itself
 
@@ -60,7 +53,7 @@ const WORD_BEFORE = new RegExp(`${WORD_SIGN}$`, "v"); const WORD_AFTER = new Reg
  * v1.2.1: does this fact stand word for word in ONE message of the user? Both sides are cleaned in the same way, so line ends, double spaces and
  * hidden secrets do not matter. Whole words only: the rule "no" is not in "now".
  */
-export function isUserRuleQuote(text, messages, { scrub = null } = {}) {
+export function isUserRuleQuote(text, messages, { scrub } = {}) {
   const rule = cleanFact(text, { scrub });
   if (!rule || bytes(rule) > MEMORY_TEXT_BYTES || !Array.isArray(messages)) return false;
   const opens = WORD_AFTER.test(rule); const closes = WORD_BEFORE.test(rule);
@@ -76,7 +69,7 @@ export function isUserRuleQuote(text, messages, { scrub = null } = {}) {
 }
 
 /** What a model wrote under PROJECT_MEMORY -> { ops, refused: [plain reasons] }. Nothing is guessed: an odd entry is refused, not repaired. */
-export function cleanMemoryOps(json, { scrub = null } = {}) {
+export function cleanMemoryOps(json, { scrub } = {}) {
   const list = Array.isArray(json) ? json : Array.isArray(json?.ops) ? json.ops : [];
   const refused = [];
   if (list.length > MEMORY_MAX_OPS) refused.push(`only the first ${MEMORY_MAX_OPS} changes of one reply count`);
@@ -178,7 +171,7 @@ export function createProjectMemory(db, { now = Date.now, newId = () => `mem_${c
     counts: () => Object.fromEntries(db.prepare("SELECT project_id, COUNT(*) AS n, SUM(locked) AS l FROM project_memory WHERE superseded_by IS NULL GROUP BY project_id").all().map((r) => [r.project_id, { count: r.n, locked: Number(r.l) || 0 }])),
     render: (projectId, opts) => renderMemory(rowsOf(projectId).map(view), opts),
 
-    addByUser(projectId, projectPath, input, { scrub = null } = {}) {
+    addByUser(projectId, projectPath, input, { scrub } = {}) {
       if (secretTopic(input.topic, scrub)) throw fail("This topic looks like it holds a secret, for example a password or a key. Use another name.");
       const e = userInput(input, scrub);
       return inTransaction(db, () => {
@@ -189,7 +182,7 @@ export function createProjectMemory(db, { now = Date.now, newId = () => `mem_${c
       });
     },
     /** Every edit is a new version, a changed lock too. ifRev = the version the user saw. */
-    editByUser(projectId, projectPath, entryId, patch, { ifRev, scrub = null } = {}) {
+    editByUser(projectId, projectPath, entryId, patch, { ifRev, scrub } = {}) {
       return inTransaction(db, () => {
         const row = rowsOf(projectId).find((r) => r.id === entryId);
         if (!row) throw fail("This fact was changed or deleted in the meantime. Load it again.", 409);

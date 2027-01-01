@@ -2,6 +2,16 @@
 
 All notable changes to Royal-Swarm Desktop Studio (RSDS). Build files are on the GitHub releases page.
 
+## v1.3.1
+
+**Hardening patch: Royal-Sky workflows keep what you type, secrets stay hidden in notes, and stricter checks for builders**
+
+- **Royal-Sky workflows:** Save closes only the form it came from, and only when nothing was typed meanwhile. A late preview never appears under another workflow. Start runs the workflow and the values from the moment of your click. Saving a new workflow twice no longer makes two, and saving an edited step keeps newer typing. Words that you change and change back while a Save runs count as typing too. An approved step can be edited without losing your words, and a preview of older values is dropped.
+- **Secrets in notes and handoffs:** one shared cleaner now takes marks and hidden characters out of project facts and handoff notes, so a password or key that was split by them stays hidden, also when several different ones stand in the same text. Fresh Start notes, the reports of bees and the cards for stuck work use it too, and Studio also knows your stored keys there. The cleaner can no longer be off by accident: 11 places that could run without it now use the safe default. New rule and guard `DAT-23`.
+- **Builder cards:** a seventh card, `WEB`, brings checks for late answers and lost typing to every bee that works on the page. The server cards cover more files.
+- **Builder brief:** `scripts/builder_brief.mjs --strict` fails when a card is dropped, or when a wave of several files loses rules. For one large file it lists the rules to read in full. Test files do not count as further files, and a pattern or a folder counts as several.
+- **Honest tests:** bees are told to write the failing test first, never to replace the part under test, and to check the real result. `docs/CATCH_LOG.md` records what each release audit caught and what now prevents it.
+
 ## v1.3.0
 
 **Smooth rolling messages, working copies inside your project, and an art checklist you can change with one click**

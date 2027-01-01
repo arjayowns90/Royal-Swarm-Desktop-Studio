@@ -83,7 +83,7 @@ export async function run(ctx) {
   } catch (e) { inj.push(`server/design_rules.mjs: resolver self-test failed: ${e?.message || e}`); }
   const studioSrc = stripJsComments(ctx.text("server/studio.mjs") || "");
   if ((studioSrc.match(/const rulesBlock = resolveDesignRulesForTask\(\{ projectPath: [^\n]*\bowns: /g) || []).length !== 2 || (studioSrc.match(/\n\s*prompt: \[[^\n]*\brulesBlock, /g) || []).length !== 2) inj.push("server/studio.mjs: Honey Climb and Ever-Buzz must both add resolveDesignRulesForTask() to the prompt of their worker");
-  if (!/write\(`\$\{resolveDesignRulesForTask\(\{ projectPath: ROOT, /.test(stripJsComments(ctx.text("scripts/builder_brief.mjs") || ""))) inj.push("scripts/builder_brief.mjs: must print the block of resolveDesignRulesForTask()");
+  if (!/const brief = resolveDesignRulesForTask\(\{ projectPath: ROOT, [^\n]*\n\s*write\(`\$\{brief\.block\}\\n`\);/.test(stripJsComments(ctx.text("scripts/builder_brief.mjs") || ""))) inj.push("scripts/builder_brief.mjs: must print the block of resolveDesignRulesForTask()");
   out.push(verdict("workers:design-rules-injected", inj));
 
   const gate = [];
@@ -495,7 +495,7 @@ export async function run(ctx) {
   const loop = stripJsComments(ctx.text(LOOP) || ""); const act = methodBody(code, "respondStudioAction"); const clicked = between(studio, "async function stuckAction(", "\n  }\n"); const sealRun = between(studio, "async function runWaxSeal(", "\n  }\n"); const task = between(studio, "async function runTask(", "function waitForAsset(");
   stuck(/const same = Boolean\(before && !before\.excluded && now\.signature && now\.signature === before\.signature && now\.diffHash && now\.diffHash === before\.diffHash\);/.test(loop) && /if \(!now \|\| now\.excluded\) return \{ stop: false/.test(loop), `${LOOP}: try 3 is only skipped for the same error and the same change that is not empty, and excluded kinds never count`);
   stuck(/const stuck = decideTask\(tries, \{ last: n >= maxAttempts \}\);/.test(task) && /const again = n < maxAttempts && !stuck\.stop;/.test(task) && /excludedKind\(\{ failureKind: r\.failureKind, timedOut: r\.timedOut, stalled: r\.stalled, conflict \}\)/.test(task), `${STUDIO}: runTask() must ask decideTask() after every failed try`);
-  stuck(/failure = \{ \.\.\.sealFailureOf\(c\.label, r\.result, r\.reason\), at: now\(\) \}/.test(sealRun) && /if \(!r\.ok && !excludedKind\(\{ \.\.\.r\.result, stopped: [^}]*\}\)\) failure = /.test(sealRun) && /failure \?\?= null;/.test(sealRun), `${STUDIO}: a failed Wax Seal must keep its real error, but nothing of the excluded kinds and never an older one`);
+  stuck(/failure = \{ \.\.\.sealFailureOf\(c\.label, r\.result, r\.reason, \{ scrub \}\), at: now\(\) \}/.test(sealRun) && /if \(!r\.ok && !excludedKind\(\{ \.\.\.r\.result, stopped: [^}]*\}\)\) failure = /.test(sealRun) && /failure \?\?= null;/.test(sealRun), `${STUDIO}: a failed Wax Seal must keep its real error, but nothing of the excluded kinds and never an older one`);
   const view = between(studio, "function jobView(", "\n  }\n");
   stuck(/waxSeal: s\.waxSeal/.test(view), `${STUDIO}: jobView() was not found, so nobody can say what reaches /api/state (HST-06)`);
   stuck(!/sealFailure|\bstuck\b|\.tail\b/.test(view), `${STUDIO}: raw check output must not reach /api/state (HST-06)`);

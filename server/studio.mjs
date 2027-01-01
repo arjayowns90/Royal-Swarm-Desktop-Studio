@@ -51,7 +51,7 @@ import { readableChange } from "./council_evidence.mjs";
 import { COUNCIL_BRIEF_MAX } from "./council_stages.mjs";
 import { STUDIO_ADDONS, STUDIO_ICON_PALETTE, STUDIO_PRESETS, buildDepartmentsFromPreset, createCustomDepartment, normalizeEngine, sharedPathsFor } from "./studio_presets.mjs";
 import { STUCK_ACTIONS, STUCK_ALLOW, STUCK_ALLOW_LABEL, STUCK_CARDS_PER_JOB, decideTask, excludedKind, failureSignature, failureTail, investigatorPrompt, sealFailureOf, sealRepeats, stuckQuestion } from "./stuck_loop.mjs";
-import { scrubWorkerText } from "./keystore.mjs";
+import { combineScrub } from "./secret_cleaner.mjs"; // v1.3.1 (DAT-23)
 import { fixBrief } from "./parallel_qa.mjs";
 import { RETURN_INSTRUCTION, neutralizeReturnLabels, parseWorkerReturn, returnLines, returnSummary } from "./worker_return.mjs";
 import { cleanContextTokens, cleanOwns, hideQuotedMarks, normalizeOwnedPath, pathsOverlap } from "./wave_planner.mjs";
@@ -451,7 +451,8 @@ export function createStudio({
   dataDir = null, // v1.1.4 (HST-26): long worker reports are saved below it; null = they are only shortened
   keeper = createWorktreeKeeper({ worktrees, now }), // v1.3.0 (WRK-44): puts a folder away and makes it again
 }) {
-  const reportFiles = createReportFiles({ dataDir, scrub: scrubWorkerText });
+  const scrub = combineScrub((s) => orch().scrub(s)); // v1.3.1 (DAT-23): it knows the stored keys too
+  const reportFiles = createReportFiles({ dataDir, scrub });
   const live = new Map(); // jobId -> running context
   const locks = new Map(); // key -> mutex
   const lockFor = (key) => {
@@ -1479,10 +1480,12 @@ export function createStudio({
           }
           const leftovers = snapshotId && !r.ok ? await checkLeftovers(ctx, dept, snapshotId, grants, brief) : "";
           if (r.blockedByWorker) {
-            giveBack({ status: "blocked", summary: `Question: ${r.reason}` });
-            return { task, ok: false, status: "blocked", summary: "The worker needs an answer.", ret: { ...parseWorkerReturn(said), blocked: r.reason }, workerId };
+            const ret = parseWorkerReturn(said, { scrub });
+            const reason = neutralizeReturnLabels(ret.blocked || r.reason, { scrub });
+            giveBack({ status: "blocked", summary: `Question: ${reason}` });
+            return { task, ok: false, status: "blocked", summary: "The worker needs an answer.", ret: { ...ret, blocked: reason }, workerId };
           }
-          last = oneLine(neutralizeReturnLabels(r.error || said) || "the worker failed", SUMMARY_CHARS); // no return follows a failed try, so its prose must not look like one
+          last = oneLine(neutralizeReturnLabels(r.error || said, { scrub }) || "the worker failed", SUMMARY_CHARS); // no return follows a failed try, so its prose must not look like one
           let raw = r.error || said || last;
           if (seatGone(r)) { // the next seat takes over at once; when none is left the launch above answers quotaExhausted or signedOut
             if (!brief.provider || image) noteSeatGone(ctx, dept, r);
@@ -1504,17 +1507,17 @@ export function createStudio({
                 raw = last;
               } else if (brief.requestedBy && !readOnly && !audit.files.length) { // HST-32: asking again would only pay for the same answer (Isolated: an empty copy is already gone here)
                 const clean = !tries.length; // after a rejected try, "nothing changed" is a failure and never settles the request
-                const summary = oneLine(`${clean ? `${NO_CHANGE}: it may already have been right.` : `Not done: a try was rejected (${oneLine(attempts.at(-1)?.error || "no reason was kept", 160)}), and the next one changed nothing.`} The bee said: ${oneLine(neutralizeReturnLabels(said), 300) || "nothing"}`, SUMMARY_CHARS);
+                const summary = oneLine(`${clean ? `${NO_CHANGE}: it may already have been right.` : `Not done: a try was rejected (${oneLine(attempts.at(-1)?.error || "no reason was kept", 160)}), and the next one changed nothing.`} The bee said: ${oneLine(neutralizeReturnLabels(said, { scrub }), 300) || "nothing"}`, SUMMARY_CHARS);
                 giveBack({ status: "blocked", summary });
                 tellLead(ctx, dept, `the file request "${oneLine(brief.name || brief.task, 60)}" changed no file`, brief.requestedBy);
-                return { task, ok: false, status: "blocked", summary, ret: parseWorkerReturn(said), workerId };
+                return { task, ok: false, status: "blocked", summary, ret: parseWorkerReturn(said, { scrub }), workerId };
               } else {
                 const methods = checkMethods(ctx, dept, task, brief, wt, audit);
                 if (methods.reject) throw new Error(methods.reject);
                 const merged = wt ? await integrateWorker(ctx, wt) : null;
                 methods.settle();
                 if (merged?.commit) save(ctx, { spent: { integrationHead: merged.commit } });
-                const ret = parseWorkerReturn(said); // HST-14: read from the whole reply, before anything is flattened or clipped
+                const ret = parseWorkerReturn(said, { scrub }); // HST-14: read from the whole reply, before anything is flattened or clipped
                 giveBack({ status: "done", summary: returnSummary(ret, SUMMARY_CHARS), verdict: null, snapshotId, ...(merged ? { baseCommit: merged.before || null, headCommit: merged.commit || null } : {}) });
                 return { task, ok: true, status: "done", summary: ret.body, ret, files: readOnly ? [] : audit.files, workerId };
               }
@@ -1541,12 +1544,12 @@ export function createStudio({
           redo = conflict || Boolean(r.timedOut && r.diffStat?.empty !== true); // the retry is told where the set-aside work is
           const excluded = excludedKind({ failureKind: r.failureKind, timedOut: r.timedOut, stalled: r.stalled, conflict });
           tries.push({ excluded, signature: excluded ? "" : failureSignature({ text: raw }), diffHash: excluded || n > 2 ? null : await attemptDiffHash(ctx, wt, readOnly ? null : snapshotId, filesBefore) });
-          attempts.push({ n, workerId, error: failureTail({ stderr: raw }, { max: 600 }) });
+          attempts.push({ n, workerId, error: failureTail({ stderr: raw }, { scrub, max: 600 }) });
           const stuck = decideTask(tries, { last: n >= maxAttempts });
           const again = n < maxAttempts && !stuck.stop;
           giveBack({ status: again ? "queued" : "failed", summary: last });
           if (stuck.stop)
-            noteStuck(ctx, { trigger: stuck.trigger, taskId: task.id, deptId: dept.id, title: brief.name || oneLine(brief.task, 90), error: last, tail: failureTail({ stderr: raw }), tries: n, attempts, drawn: drawnOnly(ctx, refused) });
+            noteStuck(ctx, { trigger: stuck.trigger, taskId: task.id, deptId: dept.id, title: brief.name || oneLine(brief.task, 90), error: last, tail: failureTail({ stderr: raw }, { scrub }), tries: n, attempts, drawn: drawnOnly(ctx, refused) });
           if (!again)
             return { task, ok: false, status: "failed", summary: `Failed after ${n} attempts: ${last}${stuck.stop ? ` This task is stuck${ctx.readOnlyJob ? "" : ", so the user is asked how to go on"}. Do not plan it again.` : ""}`, workerId };
           n++;
@@ -1594,7 +1597,7 @@ export function createStudio({
   function noteStuck(ctx, { trigger, taskId = null, deptId = null, title, error = "", tail = "", tries = 0, file = null, previousJob = false, attempts = [], drawn = null }) {
     const id = newId("stk");
     ctx.stuck = { ...(rows().getJob(ctx.id)?.spent?.stuck || {}) }; // a click may have changed an older entry meanwhile
-    ctx.stuck[id] = { id, trigger, taskId, deptId, title: oneLine(title, 160), error: oneLine(failureTail({ stderr: error }), 300), tail, tries, at: now(), offered: false, investigated: false, settled: null, ...(file ? { file } : {}), ...(previousJob ? { previousJob: true } : {}), ...(attempts.length ? { attempts } : {}), ...(drawn ? { contractFiles: drawn.files, contractRevision: drawn.revision } : {}) };
+    ctx.stuck[id] = { id, trigger, taskId, deptId, title: oneLine(title, 160), error: oneLine(failureTail({ stderr: error }, { scrub }), 300), tail, tries, at: now(), offered: false, investigated: false, settled: null, ...(file ? { file } : {}), ...(previousJob ? { previousJob: true } : {}), ...(attempts.length ? { attempts } : {}), ...(drawn ? { contractFiles: drawn.files, contractRevision: drawn.revision } : {}) };
     save(ctx, { spent: { stuck: ctx.stuck } });
     ctx.notes.push(`Stuck: ${oneLine(title, 120)}. ${ctx.readOnlyJob ? "Do" : "The user is asked how to go on, so do"} not send the same work out again`);
   }
@@ -1900,12 +1903,12 @@ export function createStudio({
     const items = tasks.map((t) => {
       const b = readBrief(t);
       const r = results.find((x) => x.task.id === t.id);
-      const reply = parseWorkerReturn(savedReply(dept, t));
+      const reply = parseWorkerReturn(savedReply(dept, t), { scrub });
       const ret = r?.ret || (reply.body || reply.proof || reply.stillOpen ? reply : null);
       const why = String(r?.summary || t.summary || "").trim();
       const files = r?.files || (t.status === "done" && !isReadOnly(b) && t.workerId ? store.getWorker?.(t.workerId)?.files : null) || null;
       const body = t.status === "done" ? ret?.body || why : [why, reply.body && !why.includes(reply.body) ? reply.body : ""].filter(Boolean).join("\n");
-      return { taskId: t.id, head: `[${t.status}] ${b.name ? `${oneLine(b.name, 60)}: ` : ""}${oneLine(b.task, 200)}`, body: body || "no summary", lines: ret && t.status === "done" ? returnLines({ ...ret, files }) : r?.ret ? returnLines({ ...r.ret, files: r.files || null }) : [], short: oneLine(why || ret?.body || "no summary", 300) };
+      return { taskId: t.id, head: `[${t.status}] ${b.name ? `${oneLine(b.name, 60)}: ` : ""}${oneLine(b.task, 200)}`, body: body || "no summary", lines: ret && t.status === "done" ? returnLines({ ...ret, files }, { scrub }) : r?.ret ? returnLines({ ...r.ret, files: r.files || null }, { scrub }) : [], short: oneLine(why || ret?.body || "no summary", 300) };
     });
     const shown = ctx.told.filter((x) => x.deptId === dept.id && !x.lead); // HST-33
     const told = [...new Set(shown.map((x) => x.text))];
@@ -2139,8 +2142,8 @@ export function createStudio({
           (c.mandatory === false ? optional : skipped).push(`${c.label}: ${oneLine(r.reason, 80)}`);
           continue;
         }
-        if (!r.ok && !excludedKind({ ...r.result, stopped: r.result?.aborted === true || r.result?.stopped === true })) failure = { ...sealFailureOf(c.label, r.result, r.reason), at: now() }; // the real output, not only "exit code 1"
-        if (!r.ok) return done("failed", `${c.label} failed: ${oneLine(failureTail({ stderr: r.reason }), 200)}`);
+        if (!r.ok && !excludedKind({ ...r.result, stopped: r.result?.aborted === true || r.result?.stopped === true })) failure = { ...sealFailureOf(c.label, r.result, r.reason, { scrub }), at: now() }; // the real output, not only "exit code 1"
+        if (!r.ok) return done("failed", `${c.label} failed: ${oneLine(failureTail({ stderr: r.reason }, { scrub }), 200)}`);
         passed.push(c.label);
       }
       const mandatory = skipped.length;
@@ -2978,7 +2981,7 @@ export function createStudio({
       `THE LAST RAW FAILURE\n${e.tail || e.error || "No output was kept."}`, e.findings ? `AN EARLIER INVESTIGATOR SAID (a lead, not proof)\n${e.findings}` : "",
       files.length ? `FILES CHANGED SO FAR\n${files.slice(0, 80).map((f) => `- ${f}`).join("\n")}` : "",
     ].filter(Boolean).join("\n\n");
-    return { text: scrubWorkerText(text), cwd: it && fs.existsSync(it.cwd) ? it.cwd : project.path };
+    return { text: scrub(text), cwd: it && fs.existsSync(it.cwd) ? it.cwd : project.path };
   }
   /** The council's brief goes on the stuck card. Starting with it is the user's next click. */
   function saveStuckBrief(jobId, stuckId, brief) {

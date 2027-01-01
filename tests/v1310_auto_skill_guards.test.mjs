@@ -68,6 +68,11 @@ describe("v1.3.10 automatic proper-fix & guard-test skill activation", () => {
     assert.match(ctx, /regression or guard test/i);
     assert.match(WORKER_SPEED_RULES, /NEVER apply a quick band-aid/i);
     assert.match(WORKER_SPEED_RULES, /regression\/guard test/i);
+    // v1.3.1: honest tests, as a swap of the same line: the prompt may not grow (1,695 characters in v1.3.0)
+    assert.match(WORKER_SPEED_RULES, /failing regression\/guard test first/);
+    assert.match(WORKER_SPEED_RULES, /never stub the safety\/logic helper under test/);
+    assert.match(WORKER_SPEED_RULES, /assert the real end result, not just a saved value/);
+    assert.ok(WORKER_SPEED_RULES.length <= 1695 && WORKER_SPEED_RULES.split("\n").length === 11, String(WORKER_SPEED_RULES.length));
     assert.match(PROPER_FIX_GUARD_RULES, /root-cause-tracing/);
     assert.match(PROPER_FIX_GUARD_RULES, /architectural-fitness-guards/);
     assert.match(PROPER_FIX_GUARD_RULES, /Prefer a permanent guard test over adding prose to rules\.md/);

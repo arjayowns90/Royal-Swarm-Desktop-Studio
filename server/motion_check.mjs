@@ -5,6 +5,7 @@
 // Data flow: raw frame files -> motion_worker.mjs (one picture at a time -> small grid) -> analyzeMotion() -> warnings + frame numbers.
 // Limits: a capture has a fixed frame rate, so a glitch shorter than one picture is not seen, and real frames per second are not measured.
 import { Worker } from "node:worker_threads";
+import { combineScrub } from "./secret_cleaner.mjs"; // v1.3.1 (DAT-23)
 
 export const MOTION_MAX_FRAMES = 60;
 export const MOTION_MAX_SUSPECTS = 2;
@@ -166,7 +167,8 @@ const LOG_LINE_CHARS = 220;
  * before it, whose errors count as well. available: false = the capture printed nothing at all and no error is known, so nobody knows;
  * that is never "no errors". Folders become "<project>" and secrets are removed.
  */
-export function engineLog(runs, { projectDir = "", scrub = (s) => s } = {}) {
+export function engineLog(runs, { projectDir = "", scrub } = {}) {
+  const mask = combineScrub(scrub);
   const texts = [runs].flat().map((r) => [r?.stdout, r?.stderr].map((s) => String(s ?? "")).join("\n").replace(/\u001b\[[0-9;]*[A-Za-z]/g, ""));
   const all = texts.join("\n").split(/\r?\n/).filter((l) => ENGINE_ERROR_RE.test(l));
   if (!all.length && !texts[0]?.trim()) return { available: false, errors: 0, lines: [] };
@@ -174,7 +176,7 @@ export function engineLog(runs, { projectDir = "", scrub = (s) => s } = {}) {
   const clean = (l) => {
     let s = l.trim();
     for (const root of roots) s = s.replaceAll(root, "<project>");
-    s = scrub(s).replace(/[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+/gi, "<home>").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ");
+    s = mask(s).replace(/[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+/gi, "<home>").replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ");
     return s.length > LOG_LINE_CHARS ? `${s.slice(0, LOG_LINE_CHARS - 1)}…` : s;
   };
   return { available: true, errors: all.length, lines: [...new Set(all.map(clean))].slice(0, LOG_LINES) };

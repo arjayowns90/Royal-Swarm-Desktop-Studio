@@ -690,6 +690,109 @@ describe("cockpit on a synthetic desktop", { skip: !findBrowser(), timeout: 60_0
     { out: ["queue-remove:q2", "none", "approve:s1", "none", "wf-edit:b"], labels: ["Remove one <i>", "Use Letter <b>", "Edit Letter <b>", "Delete Letter <b>"], fold: ["false", "true", null] });
   });
 
+  // ==== v1.3.1: a late answer belongs to the form, the preview or the run that asked for it ====
+  /** Short names for the workflow part, used by every test below. */
+  const FLOW = `const k = (n) => q('[data-sky-key="' + n + '"]'); const form = () => (k("wf-name") ? [k("wf-name").value, k("wf-steps").value] : null); const type = (name, steps) => { k("wf-name").value = name; k("wf-steps").value = steps; };
+    const val = (n) => q('[data-sky-value="' + n + '"]'); const shownSteps = () => [...root.querySelectorAll(".sky-prev li")].map((li) => li.textContent); const sentTo = (p) => posts.filter(([x]) => x === p).map(([, b]) => b); const plan = (line) => ({ steps: [{ line, risk: "low" }] });
+    act("wf-open");`;
+
+  test("REQ-W1-1: an unchanged workflow form closes after Save", async () => {
+    assert.deepEqual(await rig(FLOW + `const reply = later(); answers.push(reply); act("wf-edit", "a"); type("Letter 2", "press up"); act("wf-save"); await rest(); const waiting = form(); reply.yes({ workflow: { id: "a" } }); await rest(10); return { waiting, after: form(), sent: sentTo("workflows"), toasts };`),
+      { waiting: ["Letter 2", "press up"], after: null, sent: [{ id: "a", name: "Letter 2", steps: "press up" }], toasts: [] });
+  });
+
+  test("REQ-W1-1: what is typed while Save waits stays, with the cursor, and the next Save changes the same workflow", async () => {
+    assert.deepEqual(await rig(FLOW + `const reply = later(); answers.push(reply); act("wf-new"); type("Note", "press up"); act("wf-save"); await rest();
+      type("Note 2", "press up\\npress down"); k("wf-steps").focus(); k("wf-steps").setSelectionRange(3, 5); reply.yes({ workflow: { id: "n1" } }); await rest(10);
+      const kept = form(); const a = document.activeElement; const cursor = [a === k("wf-steps"), a.selectionStart, a.selectionEnd]; await redraw(); await redraw(); const redrawn = form();
+      answers.push({ workflow: { id: "n1" } }); act("wf-save"); await rest(10); return { kept, cursor, redrawn, after: form(), sent: sentTo("workflows"), toasts };`),
+      { kept: ["Note 2", "press up\npress down"], cursor: [true, 3, 5], redrawn: ["Note 2", "press up\npress down"], after: null, sent: [{ name: "Note", steps: "press up" }, { id: "n1", name: "Note 2", steps: "press up\npress down" }], toasts: [] });
+  });
+
+  test("REQ-W1-1: a form that was opened while Save waits stays open, also folded and also after an error", async () => {
+    for (const [open, want] of [[`act("wf-new"); type("Mine", "undo");`, ["Mine", "undo"]], [`act("wf-edit", "b"); type("Other 2", "undo");`, ["Other 2", "undo"]], [`act("wf-edit", "a");`, ["Letter <b>", 'type "{{body}}"\nfocus "{{app}}"\ntype "{{app}}"']], [`act("wf-new"); type("Mine", "undo"); act("wf-open");`, ["Mine", "undo"]]])
+      for (const fail of [false, true])
+        assert.deepEqual(await rig(FLOW + `const reply = later(); answers.push(reply); act("wf-edit", "a"); type("Letter 2", "press up"); act("wf-save"); await rest(); act("wf-cancel"); ${open}
+          ${fail ? 'reply.no(new Error("The name is taken"))' : 'reply.yes({ workflow: { id: "a" } })'}; await rest(10); if (!k("wf-name")) act("wf-open"); return [form(), toasts];`), [want, fail ? ["The name is taken"] : []], open);
+  });
+
+  test("REQ-W1-1: a second Save waits for the first, so one new workflow never becomes two", async () => {
+    assert.deepEqual(await rig(FLOW + `const one = later(); answers.push(one, { workflow: { id: "n1" } }); act("wf-new"); type("Note", "press up"); act("wf-save"); await rest(); type("Renamed", "press up"); act("wf-save"); await rest(); const early = sentTo("workflows").length;
+      one.yes({ workflow: { id: "n1" } }); await rest(20); return { early, sent: sentTo("workflows"), after: form(), toasts };`),
+      { early: 1, sent: [{ name: "Note", steps: "press up" }, { id: "n1", name: "Renamed", steps: "press up" }], after: null, toasts: [] });
+    assert.deepEqual(await rig(FLOW + `const one = later(); answers.push(one); act("wf-new"); type("Note", "press up"); act("wf-save"); act("wf-save"); one.yes({ workflow: { id: "n1" } }); await rest(20); return [sentTo("workflows").length, form(), toasts];`), [1, null, []], "a double click saves once");
+    assert.deepEqual(await rig(FLOW + `const one = later(); answers.push(one); act("wf-edit", "a"); type("Note", "press up"); act("wf-save"); await rest(); type("Note 2", "press up"); one.yes({ workflow: { id: "a" } }); await rest(20); const open = form(); type("Note", "press up"); act("wf-save"); await rest(20); return [open, form(), toasts];`), [["Note 2", "press up"], null, []], "typed back to what is saved: Save closes the form");
+  });
+
+  test("REQ-W1-2: a late preview never reaches another workflow, a closed one or a newer preview", async () => {
+    assert.deepEqual(await rig(FLOW + `const a = later(); const b = later(); answers.push(a, b); act("wf-pick", "a"); act("wf-preview"); act("wf-pick", "b"); act("wf-preview"); await rest();
+      a.yes(plan("step of A")); await rest(10); const early = shownSteps(); b.yes(plan("step of B")); await rest(10); return { early, last: shownSteps(), asked: sentTo("workflows/preview").map((x) => x.id), toasts };`),
+      { early: [], last: ["step of BLow risk"], asked: ["a", "b"], toasts: [] });
+    assert.deepEqual(await rig(FLOW + `const a = later(); const b = later(); answers.push(a, b); act("wf-pick", "a"); act("wf-preview"); act("wf-pick", "b"); act("wf-preview"); await rest();
+      b.yes(plan("step of B")); await rest(10); a.yes(plan("step of A")); await rest(10); return [shownSteps(), toasts];`), [["step of BLow risk"], []], "B answered first");
+    for (const reply of ['yes(plan("step of A"))', 'no(new Error("A value is missing"))'])
+      assert.deepEqual(await rig(FLOW + `const a = later(); answers.push(a); act("wf-pick", "a"); act("wf-preview"); await rest(); act("wf-close"); a.${reply}; await rest(10); const closed = [Boolean(val("body")), toasts.length]; act("wf-pick", "a"); return { closed, again: shownSteps(), toasts };`), { closed: [false, 0], again: [], toasts: [] }, reply);
+    assert.deepEqual(await rig(FLOW + `const one = later(); const two = later(); answers.push(one, two); act("wf-pick", "b"); val("body").value = "old"; act("wf-preview"); val("body").value = "new"; act("wf-preview"); await rest();
+      two.yes(plan("new")); await rest(10); one.yes(plan("old")); await rest(10); return [shownSteps(), sentTo("workflows/preview").map((x) => x.values.body), toasts];`), [["newLow risk"], ["old", "new"], []], "two previews of one workflow");
+    assert.deepEqual(await rig(FLOW + `answers.push(new Error("A value is missing")); act("wf-pick", "b"); act("wf-preview"); await rest(10); return toasts;`), ["A value is missing"], "an error of the open preview is still shown");
+  });
+
+  test("REQ-W1-3: Start runs the workflow and the values of the click, whatever is opened meanwhile", async () => {
+    const start = `const pic = later(); setShot(pic); act("wf-pick", "b"); val("body").value = "first"; act("wf-run"); await rest();`;
+    const sent = [{ id: "b", values: { body: "first" } }];
+    assert.deepEqual(await rig(FLOW + start + `act("wf-pick", "a"); val("body").value = "mine"; val("app").value = "Notes"; pic.yes(shot); await rest(20); return { sent: sentTo("workflows/run"), open: val("app") && [val("body").value, val("app").value], toasts };`), { sent, open: ["mine", "Notes"], toasts: [] }, "switched");
+    assert.deepEqual(await rig(FLOW + start + `act("wf-close"); pic.yes(shot); await rest(20); return { sent: sentTo("workflows/run"), open: Boolean(val("body")), toasts };`), { sent, open: false, toasts: [] }, "closed");
+    assert.deepEqual(await rig(FLOW + start + `val("body").value = "later"; sky.onUpdate(); await rest(10); act("wf-preview"); pic.yes(shot); await rest(20); return { sent: sentTo("workflows/run"), open: Boolean(val("body")), toasts };`), { sent, open: false, toasts: [] }, "the same one, changed and previewed");
+    assert.deepEqual(await rig(FLOW + `const reply = later(); answers.push(reply); act("wf-pick", "b"); act("wf-run"); await rest(20); const asked = sentTo("workflows/run").length; act("wf-pick", "a"); val("body").value = "mine"; reply.yes({}); await rest(20); return [asked, val("body")?.value ?? null, toasts];`), [1, "mine", []], "switched while the server starts it");
+  });
+
+  test("REQ-W1-4: a late answer to an edited step leaves newer typing and a newer edit alone", async () => {
+    const edit = `const step = { id: "s1", sig: "1", type: "press", line: "press up", state: "pending", risk: "medium", lock: false, reasons: [], codes: [] }; S.plan = { currentId: "s1", steps: [step], title: "x" }; sky.onUpdate(); await rest(10); const reply = later(); answers.push(reply); act("edit"); k("edit").value = "press down"; act("edit-save"); await rest();`;
+    assert.deepEqual(await rig(FLOW + edit + `reply.yes({ state: { ...S } }); await rest(10); return [Boolean(k("edit")), toasts];`), [false, []], "unchanged: closed");
+    assert.deepEqual(await rig(FLOW + edit + `k("edit").value = "press left"; reply.yes({ state: { ...S } }); await rest(10); return [k("edit")?.value ?? null, toasts];`), ["press left", []], "typed meanwhile");
+    assert.deepEqual(await rig(FLOW + edit + `act("mode-dry"); await rest(); act("edit-cancel"); act("edit"); k("edit").value = "press left"; reply.yes({ state: { ...S } }); await rest(10); return [k("edit")?.value ?? null, toasts];`), ["press left", []], "opened again after Dry-Run ended the job");
+  });
+
+  // ==== v1.3.1, audit round 1: what was typed counts, also when it ends up as the same words again ====
+  /** Types like a person: the value and its "input" event. */
+  const TYPED = FLOW + `const write = (el, v) => { el.value = v; el.dispatchEvent(new Event("input", { bubbles: true })); };`;
+
+  test("A-B-A: Save A, Save B, back to A: neither answer closes the form, and the next Save sends A again", async () => {
+    assert.deepEqual(await rig(TYPED + `const a = later(); const b = later(); answers.push(a, b); act("wf-edit", "b"); write(k("wf-name"), "A"); act("wf-save"); await rest(); write(k("wf-name"), "B"); act("wf-save"); await rest(); write(k("wf-name"), "A");
+      a.yes({ workflow: { id: "b" } }); await rest(10); const first = form()?.[0] ?? null; b.yes({ workflow: { id: "b" } }); await rest(10); const second = form()?.[0] ?? null;
+      if (k("wf-name")) { act("wf-save"); await rest(10); } return { first, second, after: form(), sent: sentTo("workflows").map((x) => x.name), toasts };`),
+      { first: "A", second: "A", after: null, sent: ["A", "B", "A"], toasts: [] });
+  });
+
+  test("A-B-A: one Save, typed away and back while it waits, keeps the form open", async () => {
+    assert.deepEqual(await rig(TYPED + `const a = later(); answers.push(a); act("wf-edit", "b"); write(k("wf-steps"), "press up"); act("wf-save"); await rest(); write(k("wf-steps"), "press down"); write(k("wf-steps"), "press up");
+      a.yes({ workflow: { id: "b" } }); await rest(10); const kept = form(); act("wf-save"); await rest(10); return { kept, after: form(), sent: sentTo("workflows").length, toasts };`),
+      { kept: ["Other", "press up"], after: null, sent: 1, toasts: [] });
+  });
+
+  const STEP = (state) => `const step = { id: "s1", sig: "1", type: "press", line: "press up", state: "${state}", risk: "medium", lock: false, reasons: [], codes: [] }; S.plan = { currentId: "s1", steps: [step], title: "x" }; sky.onUpdate(); await rest(10); const reply = later(); answers.push(reply); act("edit"); write(k("edit"), "press down");`;
+  test("A-B-A: a step that was typed away and back while it is saved stays open", async () => {
+    assert.deepEqual(await rig(TYPED + STEP("pending") + `act("edit-save"); await rest(); write(k("edit"), "press left"); write(k("edit"), "press down"); reply.yes({ state: { ...S } }); await rest(10); return [k("edit")?.value ?? null, toasts];`), ["press down", []]);
+    assert.deepEqual(await rig(TYPED + STEP("pending") + `act("edit-save"); await rest(); reply.yes({ state: { ...S } }); await rest(10); return [Boolean(k("edit")), toasts];`), [false, []], "nothing typed meanwhile: closed");
+  });
+
+  test("an approved step: its edit is sent as typed, and the field stays there while it is saved", async () => {
+    assert.deepEqual(await rig(TYPED + STEP("approved") + `k("edit").focus(); act("edit-save"); await rest(); const during = [k("edit")?.value ?? null, document.activeElement === k("edit")]; reply.yes({ state: { ...S } }); await rest(10); return { sent: sentTo("edit"), during, open: Boolean(k("edit")), toasts };`),
+      { sent: [{ stepId: "s1", line: "press down" }], during: ["press down", true], open: false, toasts: [] });
+    assert.deepEqual(await rig(TYPED + STEP("approved") + `act("edit-save"); await rest(); reply.no(new Error("Unknown key")); await rest(10); return [k("edit")?.value ?? null, toasts];`), ["press down", ["Unknown key"]], "a refused edit keeps the words");
+  });
+
+  test("a preview that was asked for with other values is dropped, also after A-B-A and for an error", async () => {
+    for (const [typed, left] of [[["new"], "new"], [["new", "old"], "old"]]) for (const end of ['yes(plan("old"))', 'no(new Error("A value is missing"))'])
+      assert.deepEqual(await rig(TYPED + `const one = later(); answers.push(one); act("wf-pick", "b"); write(val("body"), "old"); act("wf-preview"); await rest(); for (const v of ${JSON.stringify(typed)}) write(val("body"), v); one.${end}; await rest(10);
+        const late = shownSteps(); answers.push(plan("fresh")); act("wf-preview"); await rest(10); return { late, now: shownSteps(), value: val("body").value, toasts };`), { late: [], now: ["freshLow risk"], value: left, toasts: [] }, `${typed} ${end}`);
+    assert.deepEqual(await rig(TYPED + `const one = later(); answers.push(one); act("wf-pick", "b"); write(val("body"), "old"); act("wf-preview"); await rest(); write(box, "a command"); one.yes(plan("old")); await rest(10); return shownSteps();`), ["oldLow risk"], "typing somewhere else changes nothing");
+  });
+
+  test("REQ-W1-4: deleting one workflow leaves the open form of another alone", async () => {
+    assert.deepEqual(await rig(FLOW + `act("wf-delete", "a"); act("wf-edit", "b"); type("Other 2", "undo"); S.workflows = [wfs[1]]; await rest(20); return [form(), toasts];`), [["Other 2", "undo"], []]);
+  });
+
   /** Keys and mouse as a person gives them: the page sees them as trusted. */
   const press = async (k, vk, text) => { await page.S("Input.dispatchKeyEvent", { type: "keyDown", code: k === " " ? "Space" : k, key: k, windowsVirtualKeyCode: vk, text }); await page.S("Input.dispatchKeyEvent", { type: "keyUp", code: k === " " ? "Space" : k, key: k, windowsVirtualKeyCode: vk }); };
   const APPROVE = `document.querySelector('#view-sky [data-sky-act="approve"]')`;

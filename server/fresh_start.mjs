@@ -7,8 +7,8 @@
 import crypto from "node:crypto";
 import { withPacket } from "./blind_review.mjs";
 import { clipMiddle, FRESH_NOTE_END, isImportedArchive, realMessages } from "./context_meter.mjs";
-import { scrubWorkerText } from "./keystore.mjs";
 import { isToollessQueenRunner, pickScout } from "./router.mjs";
+import { cleanUntilStable, combineScrub } from "./secret_cleaner.mjs";
 import { neutralizeControlMarkers } from "./wave_planner.mjs";
 
 export const FRESH_NOTE_MAX_BYTES = 6144;
@@ -109,11 +109,11 @@ export function factLines({ branch = null, commit = null, worktrees = [], planIt
  * Sections + facts + quotes -> { ok, note, leftOut, forged }. Finished points go first when it is too long, decisions never.
  * forged = lines of the draft that posed as a checked quote or fact. They are dropped: only `quotes` and `facts` may look like that.
  */
-export function buildNote({ sections, facts = factLines(), quotes = [] }) {
-  let forged = 0;
-  const own = (lines) => lines.map((l) => l.replaceAll(FRESH_NOTE_END, "")).filter((l) => (isServerLine(l) ? (forged++, false) : true));
+export function buildNote({ sections, facts = factLines(), quotes = [], scrub }) {
+  let forged = 0; const clean = (l) => cleanUntilStable(l, { scrub, marks: [FRESH_NOTE_END] }); // v1.3.1 (DAT-23): without the end line a split key is whole again
+  const own = (lines) => lines.map(clean).filter((l) => (isServerLine(l) ? (forged++, false) : true));
   const s = { done: own(sections.done), left: own(sections.left), decided: own(sections.decided), open: own(sections.open) };
-  const said = quotes.map((q) => `- The user said: "${q}"`);
+  const said = quotes.map((q) => `- The user said: "${clean(q)}"`);
   let leftOut = 0;
   const text = () => [["done", facts.done], ["left", facts.left], ["decided", said], ["open", facts.open]].map(([k, extra]) => {
     const body = [...s[k], ...(k === "done" && leftOut ? [`- (${leftOut} more finished point${leftOut === 1 ? "" : "s"} left out to fit.)`] : []), ...extra];
@@ -164,8 +164,8 @@ export function pickDrafter(state, { scoutSlot, seats = [], exclude = [] } = {})
  * timeoutMs }. scrub removes secrets before any word of the chat reaches a file or another AI model.
  * draft(threadId, { signal }) -> { note, revision, ... }; apply(threadId, { note, revision }) -> the new message list.
  */
-export function createFreshStart({ store, orchestrator, busyReason, endNow = () => store.getProtocol() === "end_now", getRouterState, readSeats, facts = async () => ({}), scrub = scrubWorkerText, tmpRoot = undefined, timeoutMs = DRAFT_TIMEOUT_MS }) {
-  const drafting = new Set();
+export function createFreshStart({ store, orchestrator, busyReason, endNow = () => store.getProtocol() === "end_now", getRouterState, readSeats, facts = async () => ({}), scrub, tmpRoot = undefined, timeoutMs = DRAFT_TIMEOUT_MS }) {
+  const drafting = new Set(); const mask = combineScrub(scrub); // DAT-23: never "off"
 
   /** Why this chat cannot be replaced right now, or null. Synchronous, so nothing can start between the check and the save. */
   function blocked(threadId, { compacting = false } = {}) {
@@ -197,7 +197,7 @@ export function createFreshStart({ store, orchestrator, busyReason, endNow = () 
     if (drafting.has(threadId)) throw httpError(409, "A Fresh Start note is already being written for this chat.");
     const { t, messages: live } = need(threadId, { starts: true });
     const revision = revisionOf(live);
-    const clean = (s) => String(scrub(String(s ?? "")) ?? "");
+    const clean = (s) => mask(String(s ?? ""));
     // Secrets go first, on whole messages: cutting into lines or files before that could split one in two.
     const messages = live.map((m) => ({ ...m, text: clean(m?.text), meta: { ...m?.meta, ...(m?.meta?.freshNote ? { freshNote: clean(m.meta.freshNote) } : {}) } }));
     const ctl = new AbortController();
@@ -227,7 +227,7 @@ export function createFreshStart({ store, orchestrator, busyReason, endNow = () 
       if (!r.ok) throw httpError(502, `The note could not be written: ${oneLine(r.error || "no answer", 200)}. Nothing was changed.`);
       const answer = parseFreshReply(r.text);
       const quotes = answer.ok ? verifiedQuotes(answer.quotes, messages) : [];
-      const built = answer.ok ? buildNote({ sections: answer.sections, facts: known, quotes }) : answer;
+      const built = answer.ok ? buildNote({ sections: answer.sections, facts: known, quotes, scrub: mask }) : answer;
       if (!built.ok) throw httpError(502, `The note is not usable: ${built.error}. Nothing was changed.`);
       const read = packet.codes.filter((c) => answer.codes.some((x) => x.includes(c))).length;
       return {
