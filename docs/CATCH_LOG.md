@@ -63,5 +63,13 @@ What the code audit before each release caught, and what now keeps it from comin
 | v1.3.1 | R1 | first-pass | 3 | `builder_brief.mjs --strict` counted `tests/**` as extra files, missed glob/folder patterns, and `design_rules.mjs` duplicated `uncoveredFiles` | Test `design_rule_resolver` |
 | v1.3.1 | R2 | repair-induced | 4 | Studio `blockedByWorker` branch passed raw `r.reason` into `giveBack` and overwrote cleaned `ret.blocked` | Test `v2120_studio_loops`, helper `neutralizeReturnLabels()` |
 | v1.3.1 | R2 | repair-induced | 7 | `DAT-23` `SAME_TEXT` and optional-chain regexes false-flagged real cleaners like `(s) => (s).replaceAll(...)` and `scrub?.(s) ?? s.replaceAll(...)` | Guard `data_safety:scrub-never-off`, test `guards_mutation` |
+| v1.4.0 | R1 | first-pass | 3 | HST-20: the council cards and the Royal Council confirmation did not show which seats use Lightning or its extra quota | Guard `model_catalog:codex-service-tier`, test `v132_codex_lightning_ui` |
+| v1.4.0 | R1 | first-pass | 6 | A Codex session without a recorded speed was taken for normal speed, although `config.toml` could have started it fast | Guard `model_catalog:codex-service-tier`, test `v132_codex_lightning` |
+| v1.4.0 | R1 | first-pass | 3 | A help check that timed out once ended a warm Lightning session and forced a cold start | Guard `model_catalog:codex-service-tier`, test `v132_codex_lightning` |
+| v1.4.0 | R1 | first-pass | 3 | An effort change before the speed data was loaded was refused in Direct chat and dropped Lightning on an action card | Guard `model_catalog:codex-service-tier`, test `v132_codex_lightning` |
+| v1.4.0 | R1 | first-pass | 1 | A second quick click on the Lightning switch used the state from before the first save | Guard `model_catalog:codex-service-tier`, test `v132_codex_lightning_ui`, card WEB |
+| v1.4.0 | R1 | first-pass | 3 | The first start with an empty model cache did not read the Codex speed data | Guard `model_catalog:codex-service-tier`, test `v132_codex_lightning` |
+| v1.4.0 | R1 | first-pass | 3 | Worker cards in the chat did not show the Lightning badge | Guard `model_catalog:codex-service-tier`, test `v132_codex_lightning_ui` |
+| v1.4.0 | R1 | first-pass | 5 | A release with new features was numbered as a patch, which also skipped its README gallery section | NO_NEW_GUARD_REASON: renumbered to v1.4.0; `gates:release-readme-gallery` checks the gallery of the chosen number |
 
 Not counted: v1.3.0 R2 also found a new test file that was missing from the test list. `scripts/test_tiers.mjs --check` reports that by itself.

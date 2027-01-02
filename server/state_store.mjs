@@ -11,7 +11,7 @@ import crypto from "node:crypto";
 import { RENAME_RETRY_CODES, renameWithRetry, sleepSync, writeFileAtomic, writeJsonAtomic } from "./atomic_file.mjs";
 import { PROTOCOLS, PRIOS, TASK_MODEL_SLOTS, DEFAULT_TASK_MODELS } from "./router.mjs";
 import { defaultCouncil, isCustomCouncil, normalizeCouncil } from "./council_presets.mjs"; // v2.13.0
-import { DEFAULT_ORDER, PROVIDER_CATALOG, EXTRA_CLI_IDS, DIRECT_PROVIDER_RE, SIGNIN_CLIS, MODEL_EFFORTS } from "./discovery.mjs";
+import { DEFAULT_ORDER, PROVIDER_CATALOG, EXTRA_CLI_IDS, DIRECT_PROVIDER_RE, SIGNIN_CLIS, MODEL_EFFORTS, savedServiceTier } from "./discovery.mjs";
 import { normalizeCapabilityDefaults } from "./capabilities.mjs";
 import { normalizeOnboarding, migrateOnboarding } from "./setup_defaults.mjs"; // v1.3.18 First-Time Setup
 import { DEFAULT_APPEARANCE, normalizeAppearance, migrateAppearance, STYLES } from "./appearance.mjs";
@@ -1221,6 +1221,13 @@ export const SESSION_MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9_.:\/-]{0,119}$/;
  */
 export const DIRECT_SESSION_RUNNERS = Object.freeze(["claude", "codex", "agy"]);
 export const directSessionKey = (runner) => (DIRECT_SESSION_RUNNERS.includes(runner) ? `direct:${runner}` : null);
+/** v1.4.0 (MOD-07): the two sessions that can have a Codex service tier. */
+const isCodexSession = (k) => k === "codex" || k === "direct:codex";
+/** What a Codex session can have started with. Anything else, or nothing saved, is unknown (null). */
+const SESSION_TIERS = Object.freeze(["fast", "default"]);
+const sessionTier = (v) => (SESSION_TIERS.includes(v) ? v : null);
+/** thread.cliSessionTiers as loaded: only Codex sessions, only known speeds. */
+const cleanSessionTiers = (v) => Object.fromEntries(Object.entries(v && typeof v === "object" && !Array.isArray(v) ? v : {}).filter(([k, x]) => isCodexSession(k) && sessionTier(x)));
 const isSessionKey = (k) => CLI_SESSION_RUNNERS.includes(k) || DIRECT_SESSION_RUNNERS.some((r) => k === `direct:${r}`);
 
 const DIRECT_MODEL_RE = /^[A-Za-z0-9._:@/-]{1,120}$/;
@@ -1228,9 +1235,10 @@ export const DIRECT_EFFORTS = MODEL_EFFORTS;
 /**
  * thread.directModel: null (= 👑 Queen Bee / Hive mode) or { providerId, model, label, effort }. Strict shape check
  * (the server additionally checks the pick against the live model catalog). model "" = that CLI's own default model;
- * a model id never starts with "-". Throws on anything else.
+ * a model id never starts with "-". Throws on anything else. v1.4.0 (MOD-07): serviceTier "fast" = Codex Lightning; only strict
+ * (a live save) throws for a wrong one, loading drops it and keeps the pin.
  */
-export function normalizeDirectModel(v) {
+export function normalizeDirectModel(v, { strict = false } = {}) {
   if (v === null || v === undefined) return null;
   if (typeof v !== "object" || Array.isArray(v)) throw new Error("directModel must be null or an object");
   const providerId = v.providerId;
@@ -1243,7 +1251,7 @@ export function normalizeDirectModel(v) {
   const effort = v.effort == null ? null : v.effort;
   if (effort !== null && !DIRECT_EFFORTS.includes(effort))
     throw new Error(`directModel.effort must be one of ${DIRECT_EFFORTS.join(", ")}`);
-  return { providerId, model, label: label || model || providerId, effort };
+  return { providerId, model, label: label || model || providerId, effort, ...savedServiceTier(v.serviceTier, providerId, { strict, where: "directModel.serviceTier" }) };
 }
 
 const tokenCount = (v) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.round(Number(v)) : 0);
@@ -1737,6 +1745,8 @@ function freshState() {
       mutedSignInClis: [],
       // v1.2.28: per-seat Default model pins (Settings › CLI Paths & Local Models). Empty = follow the latest flagship.
       modelPins: {},
+      // v1.4.0 (MOD-07): Codex Lightning for bees on a seat's own model: { codex: "fast" } or {}. Beside modelPins, which stays a map of model ids.
+      workerServiceTiers: {},
       // v2.5.0: Settings › CLI & Model Updates — online model auto-refresh (default ON) and local model reconcile (default
       // ON); both are independent of the opt-in CLI auto-update toggle (cli_watcher_state.json, default OFF).
       autoRefreshModels: true,
@@ -1916,11 +1926,32 @@ export function normalizeModelPins(v, { strict = false } = {}) {
 }
 
 /**
+ * v1.4.0 (MOD-07): settings.workerServiceTiers - { codex: "fast" } or {}. null removes it. strict: anything else throws
+ * (PATCH /api/settings -> 400); lenient (loading a saved state): it is dropped.
+ */
+export function normalizeWorkerServiceTiers(v, { strict = false } = {}) {
+  if (v == null) return {};
+  if (typeof v !== "object" || Array.isArray(v)) {
+    if (strict) throw Object.assign(new Error('workerServiceTiers must be an object like { codex: "fast" }'), { status: 400 });
+    return {};
+  }
+  const out = {};
+  for (const k of Object.keys(v)) {
+    const where = `workerServiceTiers.${k.slice(0, 32)}`;
+    if (k !== "codex" && strict) throw Object.assign(new Error(`${where}: Lightning only works with Codex models`), { status: 400 });
+    const { serviceTier } = savedServiceTier(v[k], k, { strict, where });
+    if (serviceTier) out[k] = serviceTier;
+  }
+  return out;
+}
+
+/**
  * v1.2.30: settings.taskModels - per-task routing slots { scout: { providerId, model, effort } }. A missing / null / ""
  * slot falls back to its default (scout = Claude Code Sonnet 5.6 Medium). providerId is any Direct-model provider id
  * (catalog seat or local server), model follows the Direct-model rule ("" = the seat's own default model), effort is
  * one of MODEL_EFFORTS or null. strict: anything invalid throws (PATCH /api/settings -> 400); lenient (loading a
- * saved state): an invalid slot is reset to its default.
+ * saved state): an invalid slot is reset to its default. v1.4.0 (MOD-07): serviceTier "fast" = Codex Lightning, left out when off. A
+ * slot is always saved whole, so one without serviceTier is off. A damaged one never resets the slot.
  */
 export function normalizeTaskModels(v, { strict = false, base = null } = {}) {
   const fail = (msg) => { if (strict) throw new Error(msg); };
@@ -1962,7 +1993,7 @@ export function normalizeTaskModels(v, { strict = false, base = null } = {}) {
       out[k] = { ...DEFAULT_TASK_MODELS[k] };
       continue;
     }
-    out[k] = { providerId: pid, model, effort };
+    out[k] = { providerId: pid, model, effort, ...savedServiceTier(x.serviceTier, pid, { strict, where: `taskModels.${k}.serviceTier` }) };
   }
   return out;
 }
@@ -2266,6 +2297,7 @@ export class StateStore {
     for (const t of this.state.threads) {
       if (!t || typeof t !== "object") continue;
       try { t.directModel = normalizeDirectModel(t.directModel); } catch { t.directModel = null; }
+      if (t.cliSessionTiers !== undefined) t.cliSessionTiers = cleanSessionTiers(t.cliSessionTiers); // v1.4.0 (MOD-07)
     }
     this.state.settings.voice = migrateVoice(this.state.settings.voice);
     // v2.13.0: a profile from before the three councils. A seat list the user edited is kept as a custom team, an untouched one
@@ -2332,6 +2364,7 @@ export class StateStore {
     if (typeof this.state.settings.promptSuggestions !== "boolean") this.state.settings.promptSuggestions = true;
     this.state.settings.mutedSignInClis = normalizeMutedSignInClis(this.state.settings.mutedSignInClis); // v1.2.22
     this.state.settings.modelPins = normalizeModelPins(this.state.settings.modelPins); // v1.2.28
+    this.state.settings.workerServiceTiers = normalizeWorkerServiceTiers(this.state.settings.workerServiceTiers); // v1.4.0
     if (typeof this.state.settings.autoRefreshModels !== "boolean")
       this.state.settings.autoRefreshModels = true; // v2.5.0
     if (typeof this.state.settings.autoReconcileLocal !== "boolean")
@@ -3217,6 +3250,8 @@ export class StateStore {
       ui.mutedSignInClis = normalizeMutedSignInClis(patch.mutedSignInClis, { strict: true });
     // v1.2.28: per-seat Default model pins (full replace; {} = every seat follows the latest flagship)
     if ("modelPins" in patch) ui.modelPins = normalizeModelPins(patch.modelPins, { strict: true });
+    // v1.4.0: Codex Lightning for bees (full replace; {} = off)
+    if ("workerServiceTiers" in patch) ui.workerServiceTiers = normalizeWorkerServiceTiers(patch.workerServiceTiers, { strict: true });
     // v2.5.0: CLI & Model Updates toggles (booleans only)
     for (const k of ["autoRefreshModels", "autoReconcileLocal"]) if (k in patch) {
       if (typeof patch[k] !== "boolean") throw new Error(`${k} must be true or false`);
@@ -3596,7 +3631,7 @@ export class StateStore {
       patch.projectId = body.projectId;
     }
     // v1.2.6: pin a Direct model on this thread (null = back to 👑 Queen Bee / Hive mode)
-    if ("directModel" in body) patch.directModel = normalizeDirectModel(body.directModel);
+    if ("directModel" in body) patch.directModel = normalizeDirectModel(body.directModel, { strict: true });
     if (!Object.keys(patch).length)
       throw new Error("nothing to update (title, pinned, unread, archived, projectId or directModel)");
     return this.updateThread(id, patch);
@@ -4180,7 +4215,7 @@ export class StateStore {
   // ==== Rewriting history — sessions, edit and resend, compaction (DAT-01) ====
 
   /** Remember the real CLI session id (Claude Code session_id / Codex thread_id) for this thread + runner. */
-  setCliSession(threadId, runner, sessionId, model = undefined) {
+  setCliSession(threadId, runner, sessionId, model = undefined, serviceTier = null) {
     const t = this.getThread(threadId);
     if (!t || !isSessionKey(runner)) return null;
     const id = typeof sessionId === "string" && SESSION_ID_RE.test(sessionId) ? sessionId : null;
@@ -4196,7 +4231,14 @@ export class StateStore {
     const nextModels = { ...models };
     if (id && wantModel && (!sameId || !models[runner])) nextModels[runner] = wantModel;
     else if (!sameId) delete nextModels[runner];
-    this.updateThread(threadId, { cliSessions: next, cliSessionModels: nextModels, contextSchema: FULL_CONTEXT_SCHEMA });
+    // v1.4.0 (MOD-07): thread.cliSessionTiers[runner] = the speed this Codex session STARTED with, "fast" or "default"; no entry =
+    // unknown. Codex ignores another tier on resume, so the same session keeps its first one.
+    const tiers = t.cliSessionTiers && typeof t.cliSessionTiers === "object" ? { ...t.cliSessionTiers } : {};
+    if (!sameId) {
+      const started = id && isCodexSession(runner) ? sessionTier(serviceTier) : null;
+      if (started) tiers[runner] = started; else delete tiers[runner];
+    }
+    this.updateThread(threadId, { cliSessions: next, cliSessionModels: nextModels, cliSessionTiers: tiers, contextSchema: FULL_CONTEXT_SCHEMA });
     return next;
   }
 
@@ -4208,10 +4250,11 @@ export class StateStore {
     const t = this.getThread(threadId);
     if (!t) return false;
     const filled = (v) => Boolean(v && typeof v === "object" && Object.keys(v).length);
-    if (!filled(t.cliSessions) && !filled(t.cliSessionModels) && !t.resumeSessionId && !t.queenCtxHash && !t.studioCtx) return false;
+    if (!filled(t.cliSessions) && !filled(t.cliSessionModels) && !filled(t.cliSessionTiers) && !t.resumeSessionId && !t.queenCtxHash && !t.studioCtx) return false;
     const previous = { ...t };
     t.cliSessions = {};
     t.cliSessionModels = {};
+    t.cliSessionTiers = {};
     t.resumeSessionId = null;
     delete t.queenCtxHash;
     delete t.studioCtx;
@@ -4232,6 +4275,14 @@ export class StateStore {
     if (typeof own !== "string" || !SESSION_ID_RE.test(own)) return null;
     const m = t.cliSessionModels?.[runner];
     return typeof m === "string" && SESSION_MODEL_RE.test(m) ? m : null;
+  }
+
+  /** v1.4.0 (MOD-07): the service tier the stored Codex session for `runner` started with: "fast", "default", or null (unknown or no session). */
+  cliSessionTierFor(threadId, runner) {
+    const t = this.getThread(threadId);
+    const own = t?.cliSessions?.[runner];
+    if (!isCodexSession(runner) || typeof own !== "string" || !SESSION_ID_RE.test(own)) return null;
+    return sessionTier(t.cliSessionTiers?.[runner]);
   }
 
   /** The stored CLI session id for this thread + runner (untouched imported Claude / Codex archives fall back to their own id). */

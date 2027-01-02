@@ -15,7 +15,7 @@ import { applyPlannedOps, unsafePathShape, CLI_SESSION_RUNNERS, SESSION_ID_RE, d
 import { cleanAppActions, cleanAppLookup } from "./app_actions.mjs";
 import { buildModelCatalog, closestEffort, findCatalogModel, looksLikeAuthError, MODEL_EFFORTS, PROVIDER_CATALOG, seatModelBlock, seatModelEntry, SIGNIN_CLIS } from "./discovery.mjs";
 import { formatHardwareContext, isHeavyItem, isGpuItem } from "./hardware.mjs";
-import { NO_EFFORT, probeCodexSubagentFeatures, sentEffort, usageContextTokens } from "./runners.mjs";
+import { NO_EFFORT, probeCodexSubagentFeatures, sentEffort, sentServiceTier, usageContextTokens } from "./runners.mjs";
 import { computeThreadContext, freshNoteLines, packHistory, historyStart, historyBudgetTokens, cliPromptMaxBytes, fitPromptBytes, clipMiddleBytes, queenHistoryLine, directHistoryLine, contextModelKey, realUsage, queenSessionCeiling, queenSessionOverCeiling, resolveContext, runContext, windowPromptBytes, estimateTokens, HISTORY_WORKER_CHARS, AUTO_COMPACT_DEFAULT, SYSTEM_TOOLS_TOKENS } from "./context_meter.mjs";
 import { HANDOFF_PROMPT_HINT, SUGGEST_PROMPT_HINT, extractHandoff, extractNextSuggestion, createSuggestionStreamFilter } from "./prompt_suggest.mjs";
 import { appendNote, formatNoteEntry, notesStatus } from "./notes_relay.mjs";
@@ -428,6 +428,12 @@ const beeModel = (item, pick) => {
   return pick?.tier?.override ? { model: pick.tier.override, explicitModel: false, tieredModel: true } : {};
 };
 
+/**
+ * v1.4.0 (MOD-07): a bee's own Lightning wish. The Scout slot brings its own, and a Scout fallback or a one-shot shortcut is always off.
+ * {} = an ordinary bee: runProvider() reads the user's switch for the bees.
+ */
+const beeTier = (pick, manual) => (manual || pick?.scout ? { serviceTier: pick?.serviceTier ?? null } : {});
+
 /** The seat and model one bee runs on, as the context numbers want it. */
 const seatHint = (item, pick) => ({ providerId: pick?.providerId || pick?.provider?.id || null, runner: pick?.provider?.runner || null, model: beeModel(item, pick).model || pick?.provider?.model || null });
 
@@ -672,12 +678,33 @@ export function chooseQueenTier({ kind = "turn", text = "", enabled = true, slas
  * v2.5.0 (#10): may a stored warm Queen session be resumed for this turn? Both tiers known and different -> no; an
  * explicitly requested model (Fast Coordinator / manual) that differs from the model the session started with -> no.
  * Unknown legacy values stay compatible (an auto-promoted default never breaks a warm session, MOD-01).
+ * v1.4.0 (MOD-07): sessionSpeed = the service tier the session started with, speed = the one this turn would send, wantedSpeed = the
+ * one the user picked, codexServiceTier = what the help text of this codex.exe proved (see sameSessionSpeed()).
  */
-export function queenSessionCompatible({ sessionTier = null, tier = null, sessionModel = null, explicitModel = null } = {}) {
+export function queenSessionCompatible({ sessionTier = null, tier = null, sessionModel = null, explicitModel = null, sessionSpeed = null, speed = null, wantedSpeed = null, codexServiceTier = undefined } = {}) {
+  if (!sameSessionSpeed(sessionSpeed, speed, { wanted: wantedSpeed, codexServiceTier })) return false;
   if (sessionTier && tier && sessionTier !== tier) return false;
   if (explicitModel && sessionModel && explicitModel !== sessionModel) return false;
   return true;
 }
+
+/**
+ * v1.4.0 (MOD-07): `codex exec resume` ignores another service tier without an error: a session stays at the speed it started with. So it
+ * only goes on while the speed stays the same. codexServiceTier of the seat:
+ * - true: the build is told a speed on every run, so an unknown start (a session from before v1.4.0, an imported chat) may have been fast
+ *   through the user's own config.toml. It starts fresh once, and from then on its speed is known.
+ * - null: the help text could not be read just now, so nothing is sent. That alone never ends a session the user still wants as it is.
+ * - anything else (an older build, another CLI): nothing saved = normal speed.
+ */
+function sameSessionSpeed(started, sent, { wanted = null, codexServiceTier = undefined } = {}) {
+  if (codexServiceTier === true) return started === (sent === "fast" ? "fast" : "default");
+  if (codexServiceTier === null && (!started || (started === "fast" && wanted === "fast"))) return true;
+  return (started || "default") === (sent || "default");
+}
+/** What is proven about the service tier of this seat. Only Codex has one; undefined = the question does not come up. */
+const codexTierOf = (provider) => (provider?.runner === "codex" ? provider.codexServiceTier : undefined);
+/** The speed the stored session `key` of this chat started with: "fast", "default" or null (unknown). */
+const sessionSpeedOf = (store, threadId, key) => (typeof store.cliSessionTierFor === "function" ? store.cliSessionTierFor(threadId, key) : null);
 
 export function preferWarmQueenTier(tier, { fastProviderId = null, fastRunner = null, deepProviderId = null, deepRunner = null, lastQueenProviderId = null, sessionFor = () => null, directTurnsSinceQueen = false } = {}) {
   if (!tier || tier.tier !== "fast" || directTurnsSinceQueen) return tier;
@@ -777,6 +804,7 @@ export function queenActivityMeta(q, extraSteps = []) {
     if (q.queenModel) meta.queenModel = String(q.queenModel).slice(0, 80);
     if (q.tierReason) meta.tierReason = String(q.tierReason).slice(0, 120);
   }
+  if (q?.serviceTier === "fast") meta.serviceTier = "fast"; // v1.4.0 (MOD-07): what was really sent; normal speed is not written down
   if (Number(q?.durationMs) > 0) meta.durationMs = Math.round(Number(q.durationMs));
   const steps = activitySteps(q?.steps, extraSteps);
   if (steps.length) meta.steps = steps;
@@ -2946,8 +2974,12 @@ export class Orchestrator {
   /** Does the next turn of this chat go on in a CLI session that is still there? */
   hasLiveSession(thread, hint) {
     if (!thread?.id || typeof this.store.cliSessionFor !== "function") return false;
-    if (thread.directModel?.providerId) return Boolean(this.directResumeId(thread.id, hint.runner, { providerId: hint.providerId, model: hint.model || "" }));
-    return CLI_SESSION_RUNNERS.includes(hint.runner) && Boolean(this.store.cliSessionFor(thread.id, hint.runner)) && !this.directTurnsSinceQueen(thread.id) && !this.queenSeatChanged(thread.id, hint.providerId) && !this.handoffSinceQueen(thread.id);
+    const provs = (this.getCachedProviders ? this.getCachedProviders() : null) || this.lastProviders || {};
+    const codexServiceTier = codexTierOf(provs[hint.providerId]);
+    const speedOf = (slot) => (slot?.providerId === hint.providerId ? sentServiceTier(provs[hint.providerId], hint.model || "", slot.serviceTier) : null);
+    if (thread.directModel?.providerId) return Boolean(this.directResumeId(thread.id, hint.runner, { providerId: hint.providerId, model: hint.model || "", serviceTier: speedOf(thread.directModel), wanted: thread.directModel.serviceTier, codexServiceTier }));
+    const slot = this.lastQueenTier(thread.id) === "fast" ? this.coordinatorSlot() : this.queenSlot();
+    return CLI_SESSION_RUNNERS.includes(hint.runner) && sameSessionSpeed(sessionSpeedOf(this.store, thread.id, hint.runner), speedOf(slot), { wanted: slot?.providerId === hint.providerId ? slot.serviceTier : null, codexServiceTier }) && Boolean(this.store.cliSessionFor(thread.id, hint.runner)) && !this.directTurnsSinceQueen(thread.id) && !this.queenSeatChanged(thread.id, hint.providerId) && !this.handoffSinceQueen(thread.id);
   }
 
   /**
@@ -3143,7 +3175,7 @@ export class Orchestrator {
    * The worker always leaves the active set (finally), even when a state save or the runner throws, so a crash can
    * never leave NORMAL protocol permanently "one worker busy".
    */
-  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false, resume = null, model = null, record = null, web = false, addDirs = [], checkPermission = null, explicitModel = null, onHandle = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [], noteQuota = false, tieredModel = false, imageRun = false, pictures = null, reads = null, limits = null, maxTurns = 0, noTools = false, contextTokens = null }) {
+  async runProvider({ provider, prompt, cwd, effort, readOnly, role, workerId, threadId, task, heavy = false, resume = null, model = null, record = null, web = false, addDirs = [], checkPermission = null, explicitModel = null, onHandle = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [], noteQuota = false, tieredModel = false, imageRun = false, pictures = null, reads = null, limits = null, maxTurns = 0, noTools = false, contextTokens = null, serviceTier = undefined }) {
     if (!cwd) throw new Error("run needs a working folder");
     let imageLimit = false; // v2.8.4 (HST-12): Nano Banana's own limit never rests the seat's text quota
     const restIfEmpty = (res) => { if (imageLimit) return res; if (noteQuota && classifyWorkerFailure(res) === "quota") this.noteQuotaExhausted(provider.id, res); return res; };
@@ -3187,12 +3219,17 @@ export class Orchestrator {
       const runStartedAt = Date.now();
       // v2.13.0 (MOD-06): the card shows the level the CLI really gets; when it is not the one asked for, that one is kept beside it
       const shownEffort = sentEffort(provider, actualModel, effort);
+      // v1.4.0 (MOD-07): asked again at every launch and retry. A caller that says nothing runs at normal speed; only an ordinary bee on
+      // Codex follows the user's switch for the bees.
+      const wantedTier = serviceTier === undefined && role === "worker" && provider.id === "codex" ? this.store.state?.settings?.workerServiceTiers?.codex : serviceTier;
+      const sentTier = sentServiceTier(provider, actualModel, wantedTier ?? null);
+      const sessionTier = codexTierOf(provider) === true ? sentTier || "default" : null; // what a session that starts now is saved with; never shown as Lightning
       // v1.2.0 (CTX-12): sized here, after every seat pick, failover and relaunch, because this is the only door to a CLI
       const windowHint = this.contextHint({ providerId: provider.id, runner: provider.runner, model: actualModel }, provider);
       const size = runContext({ hint: windowHint, picked: this.savedContext(windowHint), asked: contextTokens, autoCompactAt: role === "queen" || role === "direct" ? this.store.getContextSettings?.()?.autoCompactAt ?? "auto" : "auto" });
       const sendSize = size.sent && (size.knob !== "autocompact" || provider.claudeAutocompact === true);
       const sizeRecord = size.knob ? { contextUsed: size.used, contextKnob: sendSize ? size.knob : "rsds", contextAsked: size.asked } : {};
-      this.safeUpsertWorker({ id: workerId, threadId, providerId: provider.id, model: actualModel, role, task, readOnly: Boolean(readOnly), effort: shownEffort, ...(shownEffort && shownEffort !== effort ? { effortAsked: effort } : {}), status: "working", startedAt: runStartedAt, activityCheck: null, ...sizeRecord, ...webRecord, ...(record || {}) });
+      this.safeUpsertWorker({ id: workerId, threadId, providerId: provider.id, model: actualModel, role, task, readOnly: Boolean(readOnly), effort: shownEffort, ...(shownEffort && shownEffort !== effort ? { effortAsked: effort } : {}), status: "working", startedAt: runStartedAt, activityCheck: null, ...sizeRecord, ...webRecord, ...(record || {}), serviceTier: sentTier || undefined });
       let handle;
       let streamFilter = null;
       // v1.2.26 audit R2: one streaming scrubber per run - a key split across two text deltas is caught (sliding tail),
@@ -3249,7 +3286,7 @@ export class Orchestrator {
         const permCheck = readOnly ? null : (typeof checkPermission === "function" ? checkPermission : this.writablePermissionCheck(threadId, role));
         handle = this.runners.startRun({
           ...(permCheck ? { checkPermission: permCheck } : {}),
-          provider, prompt, cwd, effort, readOnly, stallTimeoutMs, maxRunMs, ...(role === "direct" ? { pollStallMs: 0 } : {}), activityCheckMs: activityCheckMsFor(role), onActivityCheck: noteCheck, ...thinkerLimits, ...councilPoll, ...(resume ? { resume } : {}), ...(hasModel && model ? { model } : {}),
+          provider, prompt, cwd, effort, serviceTier: sentTier, readOnly, stallTimeoutMs, maxRunMs, ...(role === "direct" ? { pollStallMs: 0 } : {}), activityCheckMs: activityCheckMsFor(role), onActivityCheck: noteCheck, ...thinkerLimits, ...councilPoll, ...(resume ? { resume } : {}), ...(hasModel && model ? { model } : {}),
           ...(runAccount ? { accountEnv: runAccount.env } : {}), // v2.4 Wave C2: pooled account config dir (BG-02 strip stays in runners)
           ...(threadId ? { browserScope: `thread:${threadId}` } : {}), // v2.3 (BRW-04): per-chat agent browser approvals
           ...(workerId ? { browserTabKey: `bee:${workerId}` } : {}), // v2.4.2 (BRW-07): each bee drives its OWN agent tab
@@ -3322,7 +3359,7 @@ export class Orchestrator {
       // v2.7.2 (HST-10): before the finally below wakes the waiting bees and before the slot is free, so none starts on this seat
       restIfEmpty(res);
       const runDurationMs = Math.max(1, Date.now() - runStartedAt);
-      res = { ...res, durationMs: runDurationMs };
+      res = { ...res, durationMs: runDurationMs, ...(sentTier ? { serviceTier: sentTier } : {}), ...(sessionTier ? { sessionTier } : {}) };
       this.safeUpsertWorker({
         id: workerId, status: res.stopped ? "stopped" : (res.ok ? "done" : "failed"), endedAt: Date.now(), ...(res.userStopped ? { stopping: false } : {}),
         output: (role === "queen" || role === "direct") && typeof res.text === "string" ? extractNextSuggestion(res.text).cleanText : res.text, steps: role === "queen" || role === "direct" ? visibleReplySteps(res.steps) : res.steps, sessionId: res.sessionId || null, error: res.error || (res.ok ? null : (res.stderr || "").slice(-2000)),
@@ -3537,7 +3574,9 @@ export class Orchestrator {
     // v2.5.0 (#10): the Fast Coordinator can run on the Queen seat itself (same provider + runner, model override), so a
     // warm session is resumed only when its Queen tier AND any explicitly requested model match — switching Fast
     // Sonnet <-> Deep Fable never resumes the other tier's session (or runs its model).
+    const startedModel = (resume) => (resume && pinnedModel) || (typeof runModel === "string" && runModel) || pick.provider?.model || null;
     if (stored && !queenSessionCompatible({
+      sessionSpeed: sessionSpeedOf(this.store, threadId, runner), speed: sentServiceTier(pick.provider, startedModel(true), pick.serviceTier), wantedSpeed: pick.serviceTier ?? null, codexServiceTier: codexTierOf(pick.provider), // v1.4.0 (MOD-07)
       sessionTier: this.lastQueenTier(threadId), tier: tierInfo?.tier || null,
       sessionModel: pinnedModel, explicitModel: typeof runModel === "string" && runModel ? runModel : null,
     })) {
@@ -3545,7 +3584,6 @@ export class Orchestrator {
       pinnedModel = null;
     }
     const modelFor = (resume) => (resume && pinnedModel ? pinnedModel : runModel);
-    const startedModel = (resume) => (resume && pinnedModel) || (typeof runModel === "string" && runModel) || pick.provider?.model || null;
     let lastRunModel = null; // the model the final run really used (recorded with its session id)
     // v1.2.19: one extra line asks for a hidden next-prompt suggestion (zero extra AI calls)
     // v1.3.31: the prompt builder learns which model really runs (its window caps the packed history)
@@ -3576,7 +3614,7 @@ export class Orchestrator {
       this.emit("orchestrator", { threadId, phase: "queen", providerId: pick.providerId, resumed: Boolean(resume), web: web === true });
       const m = modelFor(resume);
       lastRunModel = startedModel(resume);
-      return this.runProvider({ provider: pick.provider, prompt: await make(Boolean(resume)), cwd: project?.path || this.standaloneCwd(threadId), effort, readOnly: true, role: "queen", workerId: id, threadId, task: "queen", resume, web, pictures, reads, ...(opts.onHandle ? { onHandle: opts.onHandle } : {}), addDirs: this.grantedFolders(threadId), ...(typeof m === "string" ? { model: m, explicitModel: Boolean(m) && m === runModel } : {}), ...(tierInfo ? { record: { queenTier: tierInfo.tier } } : {}) });
+      return this.runProvider({ provider: pick.provider, prompt: await make(Boolean(resume)), cwd: project?.path || this.standaloneCwd(threadId), effort, readOnly: true, role: "queen", workerId: id, threadId, task: "queen", serviceTier: pick.serviceTier ?? null, resume, web, pictures, reads, ...(opts.onHandle ? { onHandle: opts.onHandle } : {}), addDirs: this.grantedFolders(threadId), ...(typeof m === "string" ? { model: m, explicitModel: Boolean(m) && m === runModel } : {}), ...(tierInfo ? { record: { queenTier: tierInfo.tier } } : {}) });
     };
     const t0 = Date.now();
     let res = await once(stored);
@@ -3617,7 +3655,7 @@ export class Orchestrator {
     if (isAuthFailure(res) && !turn?.stopped) return this.queenSignedOut({ opts, pick, res, tierInfo, durationMs: Date.now() - t0 });
     if (continuity && !res.pictureLimit && res.sessionId && (res.ok || String(res.text || "").trim()) && !isAuthFailure(res)) {
       try {
-        this.store.setCliSession(threadId, runner, res.sessionId, lastRunModel);
+        this.store.setCliSession(threadId, runner, res.sessionId, lastRunModel, res.sessionTier ?? res.serviceTier ?? null);
       } catch (e) {
         this.emit("error", { threadId, error: `session id not saved: ${String(e?.message || e)}` });
       }
@@ -3942,7 +3980,7 @@ export class Orchestrator {
     // Manual slash workers (e.g. `/f` Fable) edit files: their explicit readOnly flag wins over the seat default.
     // Auto-routed items never get write access to a read-only seat (beeReadOnly; Fable follows its task).
     const routingRecord = pick?.reason ? { routingReason: oneLine(String(pick.reason), 300) } : null;
-    return this.runProvider({ provider: pick.provider, prompt, cwd: runCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, imageRun: item.taskType === "image_gen", task: studio?.title || item.task, heavy, web: item.web === true, addDirs: readOnly && !studio ? this.grantedFolders(threadId) : extraDirs, ...(routingRecord ? { record: routingRecord } : {}), ...(studio ? this.studioRunOptions(item, project) : {}), contextTokens: item.contextTokens ?? null, ...beeModel(item, pick) });
+    return this.runProvider({ provider: pick.provider, prompt, cwd: runCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, imageRun: item.taskType === "image_gen", task: studio?.title || item.task, heavy, web: item.web === true, addDirs: readOnly && !studio ? this.grantedFolders(threadId) : extraDirs, ...(routingRecord ? { record: routingRecord } : {}), ...(studio ? this.studioRunOptions(item, project) : {}), contextTokens: item.contextTokens ?? null, ...beeModel(item, pick), ...beeTier(pick, manual) });
   }
 
   /** v1.2.0 (CTX-12): a small window that was asked for or picked must hold the whole task. Returns the plain reason when it does not, else null. */
@@ -4035,7 +4073,8 @@ export class Orchestrator {
     }
     if (heavy) this.heavyWorkers.add(workerId);
     this.safeUpsertWorker({ id: workerId, endedAt: null, error: null, followups: this.followups.get(workerId)?.length || 0, lastSteer: step.kind });
-    return this.runProvider({ provider: pick.provider, prompt, cwd: steerCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, imageRun: item.taskType === "image_gen", task: studio?.title || item.task, heavy, resume, web: item.web === true, addDirs: readOnly && !studio ? this.grantedFolders(threadId) : extraDirs, ...(studio ? this.studioRunOptions(item, project) : {}), contextTokens: item.contextTokens ?? null, ...beeModel(item, pick) });
+    return this.runProvider({ provider: pick.provider, prompt, cwd: steerCwd, effort: item.effort, readOnly, role: "worker", workerId, threadId, imageRun: item.taskType === "image_gen", task: studio?.title || item.task, heavy, resume, web: item.web === true, addDirs: readOnly && !studio ? this.grantedFolders(threadId) : extraDirs, ...(studio ? this.studioRunOptions(item, project) : {}), contextTokens: item.contextTokens ?? null, ...beeModel(item, pick),
+      ...(resume ? { serviceTier: previous.serviceTier ?? null } : beeTier(pick, manual)) }); // v1.4.0 (MOD-07): its session keeps the speed it started with
   }
 
   /**
@@ -6938,9 +6977,10 @@ export class Orchestrator {
    * explicitModel: did the user choose this model? null = a passed model counts as chosen, unless Royal-Swarm matched it.
    * strictEffort (MOD-06): the user chose this level, so a model without it is refused with the reason, never run lower.
    * limits: { stallMs } of a council, instead of the app's own silence limit; { maxRunMs } only when a caller really wants a fixed end.
+   * serviceTier (v1.4.0, MOD-07): the Lightning wish of a council seat or a pinned Lead. Left out = normal speed, also for an automatic Lead.
    * overrideSave (v1.1.11): the user picked this seat by name for this one run although it is on SAVE. Nothing automatic may pass it.
    */
-  async runJobSeat({ provider, model = null, effort = "high", prompt, cwd, readOnly = true, threadId = null, projectId = null, role = "lead", workerId = null, task = "", record = {}, resume = null, onHandle = null, turn = null, signal = null, writeLock = null, readOnlyDirs = [], skipQuotaOut = false, tieredModel = false, explicitModel = null, strictEffort = false, limits = null, overrideSave = false, contextTokens = null }) {
+  async runJobSeat({ provider, model = null, effort = "high", prompt, cwd, readOnly = true, threadId = null, projectId = null, role = "lead", workerId = null, task = "", record = {}, resume = null, onHandle = null, turn = null, signal = null, writeLock = null, readOnlyDirs = [], skipQuotaOut = false, tieredModel = false, explicitModel = null, strictEffort = false, limits = null, overrideSave = false, contextTokens = null, serviceTier = null }) {
     const id = workerId || `${role}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     const chosen = model || provider.model || "";
     const runEffort = this.effortOn(provider, chosen, effort);
@@ -7020,7 +7060,7 @@ export class Orchestrator {
             this.queuedIds.delete(id);
             this.lastLaunchAt = Date.now();
             this.inFlight.add(id);
-            run = this.runWithFinalTurn({ provider, model: model || undefined, explicitModel: typeof explicitModel === "boolean" ? explicitModel : Boolean(model) && !tieredModel, tieredModel, prompt, cwd, effort: runEffort, readOnly, role, workerId: id, threadId, task, resume, record: { projectId, ...record }, onHandle, noSubagents: true, disableFeatures, readOnlyDirs, noteQuota: skipQuotaOut, contextTokens }, { limits, capped });
+            run = this.runWithFinalTurn({ provider, model: model || undefined, explicitModel: typeof explicitModel === "boolean" ? explicitModel : Boolean(model) && !tieredModel, tieredModel, prompt, cwd, effort: runEffort, readOnly, role, workerId: id, threadId, task, resume, record: { projectId, ...record }, onHandle, noSubagents: true, disableFeatures, readOnlyDirs, noteQuota: skipQuotaOut, contextTokens, serviceTier }, { limits, capped });
           }
         } finally { unlock(); }
         if (run) return { ...(await run), workerId: id };
@@ -7067,13 +7107,14 @@ export class Orchestrator {
     if (stale && Object.values(stale.cliSessions || {}).some(Boolean))
       this.store.updateThread(threadId, { cliSessions: {}, leadSession: null });
     const continuity = memoryOn && CLI_SESSION_RUNNERS.includes(runner);
-    const stored = continuity && this.store.getThread(threadId)?.leadSession === key ? this.store.cliSessionFor(threadId, runner) : null;
+    const sent = sentServiceTier(pick.provider, pick.model || pick.provider?.model || "", pick.serviceTier); // v1.4.0 (MOD-07)
+    const stored = continuity && this.store.getThread(threadId)?.leadSession === key && sameSessionSpeed(sessionSpeedOf(this.store, threadId, runner), sent, { wanted: pick.serviceTier ?? null, codexServiceTier: codexTierOf(pick.provider) }) ? this.store.cliSessionFor(threadId, runner) : null;
     const once = async (resume, id = workerId) => {
       const prompt = clipMiddleBytes(await buildPrompt({ resuming: Boolean(resume), session: resume || null }), this.promptCap({ runner, providerId: pick.providerId, model: pick.model || null }, contextTokens), { headShare: 0.3 });
       const v = verifyDirective(prompt, directive);
       if (!v.ok)
         return { ...this.directiveRefusal(`lead_${randomUUID().slice(0, 8)}`, v.reason, { threadId, projectId: project?.id || null, role: "lead", providerId: pick.providerId, task, queuedAt: Date.now(), ...record }), directiveBlocked: true };
-      return this.runJobSeat({ provider: pick.provider, model: pick.model || null, effort: pick.effort || "medium", prompt, cwd, readOnly: true, threadId, projectId: project?.id || null, role: "lead", workerId: id, task, record, resume, onHandle, turn, readOnlyDirs, skipQuotaOut: true, tieredModel: Boolean(pick.tier?.override), explicitModel: pick.modelPinned === true, contextTokens });
+      return this.runJobSeat({ provider: pick.provider, model: pick.model || null, effort: pick.effort || "medium", prompt, cwd, readOnly: true, threadId, projectId: project?.id || null, role: "lead", workerId: id, task, record, resume, onHandle, turn, readOnlyDirs, skipQuotaOut: true, tieredModel: Boolean(pick.tier?.override), explicitModel: pick.modelPinned === true, contextTokens, serviceTier: pick.serviceTier ?? null });
     };
     let res = await once(stored);
     // v2.7.2: "quota exhausted" with an empty answer is not a bad session: the same seat is never asked twice for it
@@ -7087,7 +7128,7 @@ export class Orchestrator {
     }
     if (continuity && res.sessionId && (res.ok || String(res.text || "").trim()) && !isAuthFailure(res)) {
       try {
-        this.store.setCliSession(threadId, runner, res.sessionId, pick.model || null);
+        this.store.setCliSession(threadId, runner, res.sessionId, pick.model || null, res.sessionTier ?? res.serviceTier ?? null);
         this.store.updateThread(threadId, { leadSession: key });
       } catch { /* the next turn starts fresh */ }
     }
@@ -7118,10 +7159,12 @@ export class Orchestrator {
    * that same direct session (cliSessions["direct:<runner>"]), or - for an imported Claude Code / Codex chat nobody has
    * answered in Royal-Swarm yet - the imported chat's own session. Anything in between (Queen / Hive / another CLI) means a
    * fresh session with the pasted recent history instead, so no CLI ever resumes another CLI's session id.
+   * serviceTier (v1.4.0, MOD-07): what this turn would send; a Codex session that started at another speed is not resumed. wanted and
+   * codexServiceTier: see sameSessionSpeed().
    */
-  directResumeId(threadId, runner, { providerId, model = "" } = {}) {
+  directResumeId(threadId, runner, { providerId, model = "", serviceTier = null, wanted = null, codexServiceTier = undefined } = {}) {
     const key = directSessionKey(runner);
-    if (!key || typeof this.store.cliSessionFor !== "function") return null;
+    if (!key || typeof this.store.cliSessionFor !== "function" || !sameSessionSpeed(sessionSpeedOf(this.store, threadId, key), serviceTier, { wanted, codexServiceTier })) return null;
     const list = this.store.getMessages?.(threadId) || [];
     let last = null;
     for (let i = list.length - 1; i >= 0; i--) {
@@ -7385,12 +7428,12 @@ export class Orchestrator {
         this.emit("orchestrator", { threadId, phase: "direct", workerId, providerId: provider.id, model, resumed: Boolean(resume) });
         const prompt = this.directPrompt(threadId, { resuming: Boolean(resume), project, readOnly, text, brief, label, rules, memoryText: pad.text, rollingNote, ownRows, runHint: { providerId: provider.id, runner: provider.runner, model: dm.model || null, localContextLength: provider.contextLength ?? null } });
         // v1.2.26 audit: Direct mode gets the same folder grants as Queen Bee (read-only) / writable bees (project extra folders)
-        return this.runProvider({ provider, model: dm.model || "", explicitModel: Boolean(dm.model), prompt, cwd: project?.path || this.standaloneCwd(threadId), effort: runEffort, readOnly, role: "direct", workerId, threadId, task, resume, record, web, imageRun: route?.capability === "image_gen", addDirs: readOnly ? this.grantedFolders(threadId) : this.projectExtraFolders(project) });
+        return this.runProvider({ provider, model: dm.model || "", explicitModel: Boolean(dm.model), prompt, cwd: project?.path || this.standaloneCwd(threadId), effort: runEffort, readOnly, role: "direct", workerId, threadId, task, serviceTier: dm.serviceTier ?? null, resume, record, web, imageRun: route?.capability === "image_gen", addDirs: readOnly ? this.grantedFolders(threadId) : this.projectExtraFolders(project) });
       };
       // v1.2.15: the per-thread Queen lock (one Queen / Direct process per thread; the session id is read inside it)
       const ran = await this.withQueenLock(threadId, async () => {
         if (turn?.stopped || this.userStopped.has(workerId)) return null;
-        const stored = key ? this.directResumeId(threadId, runner, { providerId: provider.id, model }) : null;
+        const stored = key ? this.directResumeId(threadId, runner, { providerId: provider.id, model, serviceTier: sentServiceTier(provider, model, dm.serviceTier), wanted: dm.serviceTier ?? null, codexServiceTier: codexTierOf(provider) }) : null;
         const t1 = Date.now();
         let res = await once(stored);
         let session = stored ? { runner, resumed: true } : null;
@@ -7406,7 +7449,7 @@ export class Orchestrator {
         const durationMs = Date.now() - t1;
         if (key && res.sessionId && (res.ok || String(res.text || "").trim()) && !isAuthFailure(res)) {
           try {
-            this.store.setCliSession(threadId, key, res.sessionId, model);
+            this.store.setCliSession(threadId, key, res.sessionId, model, res.sessionTier ?? res.serviceTier ?? null);
             const saw = this.store.getThread(threadId)?.directMemory;
             if (pad.hash ? saw?.session !== res.sessionId || saw.hash !== pad.hash : saw) this.store.updateThread(threadId, { directMemory: pad.hash ? { session: res.sessionId, hash: pad.hash } : null });
           } catch (e) {
@@ -7451,7 +7494,7 @@ export class Orchestrator {
         direct: true, directSession: key, workerId, providerId: provider.id, model, modelLabel: label, effort: eff,
         ok: Boolean(res.ok), stopped: Boolean(res.stopped), readOnly,
         ...(route ? { routedReply: { capability: route.capability, label: route.label || null } } : {}),
-        ...(session ? { cliSession: session } : {}), ...queenActivityMeta({ durationMs, steps: res.steps }),
+        ...(session ? { cliSession: session } : {}), ...queenActivityMeta({ durationMs, steps: res.steps, serviceTier: res.serviceTier }),
         ...(cp ? { checkpoint: { id: cp.checkpointId, filesChanged: cp.filesChanged } } : {}),
       };
       const msg = this.store.addMessage(threadId, { role: "worker", text: answer + note, meta, usage: res.usage });
@@ -7508,7 +7551,7 @@ export class Orchestrator {
     const name = r.name || rec?.name || null;
     const durationMs = Number(r.durationMs) > 0 ? r.durationMs : (Number(rec?.endedAt) > Number(rec?.startedAt) ? rec.endedAt - rec.startedAt : 0);
     const text = r.blocked ? `Blocked: ${r.reason}` : (this.resultText(r) || (r.userStopped ? (r.stoppedBy === "queen" ? "Stopped by Queen Bee." : "Stopped by you.") : r.error) || "");
-    const wm = this.store.addMessage(threadId, { role: "worker", text, meta: { workerId: r.workerId, ...(name ? { worker: name } : {}), providerId: r.providerId || null, ok: Boolean(r.ok), stopped: Boolean(r.stopped), blocked: Boolean(r.blocked), ...(r.stoppedBy === "queen" ? { stoppedBy: "queen" } : r.userStopped ? { stoppedByUser: true } : {}), ...(r.worktree ? { worktree: r.worktree } : {}), ...queenActivityMeta({ durationMs, steps: r.steps || rec?.steps }) }, usage: r.usage });
+    const wm = this.store.addMessage(threadId, { role: "worker", text, meta: { workerId: r.workerId, ...(name ? { worker: name } : {}), providerId: r.providerId || null, ok: Boolean(r.ok), stopped: Boolean(r.stopped), blocked: Boolean(r.blocked), ...(r.stoppedBy === "queen" ? { stoppedBy: "queen" } : r.userStopped ? { stoppedByUser: true } : {}), ...(r.worktree ? { worktree: r.worktree } : {}), ...queenActivityMeta({ durationMs, steps: r.steps || rec?.steps, serviceTier: r.serviceTier || rec?.serviceTier }) }, usage: r.usage });
     if (wm?.id) r.workerMessageId = wm.id;
     return wm?.id || null;
   }

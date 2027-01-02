@@ -2,6 +2,18 @@
 
 All notable changes to Royal-Swarm Desktop Studio (RSDS). Build files are on the GitHub releases page.
 
+## v1.4.0
+
+**Codex Lightning Mode, Bees bands that fold, and previews for imported Antigravity chats**
+
+- **Codex Lightning Mode:** faster Codex replies for more Codex quota. The switch appears beside the effort level in every model picker (Deep Queen, Fast Coordinator and Scout in Settings, the chat model menu, council seats, department Leads in Studio Setup) plus Queen Bee's action cards. A separate default for worker bees sits under the Codex pin in Settings. It is shown only for models that Codex on your PC lists as fast, with up to 2x or 1.5x speed where Codex says so. A new effort level or another fast model keeps it, a model without it switches it off.
+- **Lightning is off until you switch it on:** on supported Codex builds, a fresh run without Lightning asks Codex for `default` speed instead of inheriting a fast tier from your `config.toml`, and older Codex sessions without a recorded speed start fresh once so their speed is known. Codex keeps the speed a session started with, so switching starts a new session with the chat's history.
+- **Lightning in councils:** the council cards and the Royal Council confirmation dialog show which seats use Lightning, with a note about the extra Codex quota.
+- **Lightning on replies and bees:** reply footers, bee cards and worker cards in the chat say Lightning only when it was really requested for that run.
+- **Bees panel:** Queued Bees and Active Bees fold like Finished Bees, and each remembers its state. A closed heading keeps its count, and closed Active Bees still shows how many bees stalled or failed.
+- **Imported Antigravity chats:** pictures and files in Antigravity's `brain` folder open as read-only previews. Everything else in `.gemini` stays closed.
+- **Settings:** two quick changes in Routing & Queen Speed no longer undo each other while the first is still being saved.
+
 ## v1.3.1
 
 **Hardening patch: Royal-Sky workflows keep what you type, secrets stay hidden in notes, and stricter checks for builders**

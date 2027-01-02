@@ -202,10 +202,18 @@ export const VIZ_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-sr
 // v1.3.0 hardened app shell CSP: no inline scripts, no external images, no plugins/objects, no base-uri hijacking.
 export const SHELL_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' blob:; connect-src 'self' ws://127.0.0.1:* ws://localhost:* wss: https://api.openai.com; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
+/** Where Antigravity keeps the pictures and notes of its chats, below the user's home folder. */
+const ARTIFACT_PATH = [".gemini", "antigravity", "brain"];
+/**
+ * v1.4.0 (HST-36): folders outside every project whose files an imported chat may link to. Read-only and by the strict rule
+ * (containedArtifactFile()). Everything else in .gemini holds logins and settings and stays closed.
+ */
+export const artifactReadableRoots = ({ homeDir } = {}) => (typeof homeDir === "string" && homeDir.trim() ? [path.join(homeDir, ...ARTIFACT_PATH)] : []);
+
 /** Folders a visualization may live in: <home>/.codex/visualizations, <home>/.gemini/antigravity/brain + project folders. */
 export function vizRoots({ homeDir, projectPaths = [] } = {}) {
   const out = [];
-  if (homeDir) out.push(path.join(homeDir, ".codex", "visualizations"), path.join(homeDir, ".gemini", "antigravity", "brain"));
+  if (homeDir) out.push(path.join(homeDir, ".codex", "visualizations"), ...artifactReadableRoots({ homeDir }));
   for (const p of projectPaths) {
     if (typeof p !== "string" || !p.trim()) continue;
     const t = p.trim();
@@ -248,26 +256,34 @@ function strictRootOf(abs, worktreesDir, platform) {
   return strictRoots(worktreesDir).find((d) => { const real = realOrNull(d); return inside(abs, d, platform) || Boolean(real && inside(abs, real, platform)); }) || null;
 }
 /** Real path of worktreesDir, or 403 when it is missing or is itself a link / junction: it must be a real folder inside dataDir. */
-function realWorktreesDir(worktreesDir, platform) {
+function realWorktreesDir(worktreesDir, platform, what = "worktrees folder") {
   const wtLex = path.resolve(worktreesDir);
   const real = realOrNull(wtLex); const parent = realOrNull(path.dirname(wtLex));
   let isLink = true;
   try { isLink = fs.lstatSync(wtLex).isSymbolicLink(); } catch { /* missing or unreadable: refuse */ }
-  if (isLink || !real || !parent || !inside(real, parent, platform) || inside(parent, real, platform)) throw httpError(403, "the worktrees folder is missing or redirected");
+  if (isLink || !real || !parent || !inside(real, parent, platform) || inside(parent, real, platform)) throw httpError(403, `the ${what} is missing or redirected`);
   return real;
 }
 /**
  * Real path of a readable file inside worktreesDir. Throws 403 when it (or a link in it) leaves the folder, is a secret, is
  * not a regular file, or has a second hard link: that can be RoyalSwarm.db under a harmless name, and realpath cannot tell.
  */
-function containedWorktreeFile(abs, worktreesDir, platform) {
-  const root = realWorktreesDir(worktreesDir, platform);
+function containedWorktreeFile(abs, worktreesDir, platform, what = undefined) {
+  const root = realWorktreesDir(worktreesDir, platform, what);
   const sensitiveCheck = (p) => isBlockedWorktreePath(path.relative(inside(p, root, platform) ? root : worktreesDir, p));
   const real = assertContainedReadableFile(abs, { allowedRoots: [worktreesDir], sensitiveCheck, platform });
   let st;
   try { st = fs.statSync(real); } catch { throw httpError(404, "file or folder not found"); }
-  if (!st.isFile() || st.nlink > 1) throw httpError(403, "only regular files without hard links can be read from a worktree");
+  if (!st.isFile() || st.nlink > 1) throw httpError(403, "only regular files without hard links can be read from here");
   return real;
+}
+/**
+ * v1.4.0 (HST-36): a file in one of the artifactReadableRoots(), by the rule of a working copy. Between the home folder and the root there
+ * may be no link either, so a redirected .gemini opens nothing.
+ */
+function containedArtifactFile(abs, root, platform) {
+  if (!insideWithoutLinks(path.resolve(root, ...ARTIFACT_PATH.map(() => "..")), root)) throw httpError(403, "the folder of the imported chats is redirected");
+  return containedWorktreeFile(abs, root, platform, "folder of the imported chats");
 }
 
 /**
@@ -307,9 +323,10 @@ export function resolveVizFile(raw, { roots = [], worktreesDir = null, maxBytes 
  * Verifies realpathSync containment inside active/known project folders OR attachmentsDir,
  * and rejects any path flagged by sensitiveCheck (wrapping sensitiveFolderReason).
  * v2.8.1: files inside worktreesDir (<dataDir>/worktrees) are readable too, under the stricter containedWorktreeFile() rules.
+ * v1.4.0: files inside artifactRoots (artifactReadableRoots()) too, by the same strict rule.
  * Returns the canonical real path on disk, or throws { status: 403 | 404 }.
  */
-export function assertContainedReadableFile(abs, { allowedRoots = [], attachmentsDir = null, worktreesDir = null, sensitiveCheck = null, platform = process.platform } = {}) {
+export function assertContainedReadableFile(abs, { allowedRoots = [], attachmentsDir = null, worktreesDir = null, artifactRoots = [], sensitiveCheck = null, platform = process.platform } = {}) {
   const resolvedAbs = path.resolve(String(abs || ""));
   const attLex = attachmentsDir ? path.resolve(attachmentsDir) : null;
   const attReal = attLex ? realOrNull(attLex) : null;
@@ -321,6 +338,8 @@ export function assertContainedReadableFile(abs, { allowedRoots = [], attachment
   }
   const strict = strictRootOf(resolvedAbs, worktreesDir, platform); // HST-36: before the project rule, because .royalswarm lies inside the project
   if (strict) return containedWorktreeFile(resolvedAbs, strict, platform);
+  const artifact = strictRootOf(resolvedAbs, artifactRoots, platform);
+  if (artifact) return containedArtifactFile(resolvedAbs, artifact, platform);
   const okRoots = (Array.isArray(allowedRoots) ? allowedRoots : [])
     .filter((r) => typeof r === "string" && r.trim())
     .map((r) => ({ lexical: path.resolve(r), real: realOrNull(r) }))

@@ -7,6 +7,7 @@
 // Claude 5h Queen reserve: standard Claude CLI workers stop at 5h >= 85 % so the Queen keeps headroom.
 
 import { pickAccount, accountProviderFor } from "./account_pool.mjs"; // v2.4 Wave C2 multi-account selection
+import { savedServiceTier } from "./discovery.mjs"; // v1.4.0 (MOD-07)
 import { SPECIALTIES, effectiveSpecialty, isSpecialty, specialtySeats } from "./specialties.mjs"; // v2.8.0 department specialties
 
 export const PRIOS = ["burn", "normal", "save"];
@@ -200,6 +201,13 @@ function resolveQueenModelForSeat(p, wantedModel) {
 }
 
 /**
+ * v1.4.0 (MOD-07): the Lightning wish of a slot or pin, as the part to spread into its pick: { serviceTier: "fast" }, or {} for off. It
+ * counts only for the seat and the model it was saved for. A fallback, another seat or another model never calls this, so it runs at
+ * normal speed.
+ */
+const slotTier = (slot, p, model) => (p?.id === slot.providerId && (!slot.model || slot.model === (model || p.model)) ? savedServiceTier(slot.serviceTier, p.id) : {});
+
+/**
  * v2.5.4 (WRK-19): resolve a Queen Bee fallback when the primary Deep Queen seat is SAVE, capped or unavailable.
  * Prefers native tool-capable CLI seats (Claude Opus 5.6 High -> Fable 5.2 High -> Codex Astra High -> any other
  * non-agy review seat in drag order) before falling back to tool-less `agy` seats as a warned last resort.
@@ -284,6 +292,7 @@ export function pickQueen(state, slot = DEFAULT_QUEEN_MODEL, { exclude = [] } = 
       provider: p,
       model,
       effort,
+      ...slotTier(cfg, p, model),
       ...(isToollessQueenRunner(p) ? { warning: "Headless Antigravity Queen runs without direct tools" } : {}),
       reason: `queen: ${p.id}${shownModel ? ` ${shownModel}` : ""}${effort ? ` (${effort})` : ""}`,
     };
@@ -379,7 +388,7 @@ export function pickLead(state, { explain = true, dept = null, queenProviderId =
   // "Use" turns a suggestion into a pin, so it names the seat's own model, never one matched to today's difficulty.
   const suggest = (p, reason) => ({ suggestedProviderId: p.id, suggestedModel: p.model || "", suggestedEffort: effortFor(p), suggestedLabel: seatLabel(p, p.model, effortFor(p)), suggestedReason: reason });
   const poolWarning = (p) => (queenPool && poolOf(p) === queenPool ? `Shares the ${poolLabel(p)} quota with Queen Bee` : null);
-  const finish = (r) => (explain ? r : { ok: r.ok, providerId: r.providerId, provider: r.provider, model: r.model, effort: r.effort, label: r.label, reason: r.reason, ...(r.blocked ? { blocked: r.blocked } : {}) });
+  const finish = (r) => (explain ? r : { ok: r.ok, providerId: r.providerId, provider: r.provider, model: r.model, effort: r.effort, ...(r.serviceTier ? { serviceTier: r.serviceTier } : {}), label: r.label, reason: r.reason, ...(r.blocked ? { blocked: r.blocked } : {}) });
 
   const rawPin = dept?.leadSlot || dept?.modelPin || null;
   const pin = rawPin && typeof rawPin === "object" && typeof rawPin.providerId === "string" && rawPin.providerId ? rawPin : null;
@@ -395,7 +404,7 @@ export function pickLead(state, { explain = true, dept = null, queenProviderId =
       const soft = leadBlock(st, p, { model: wanted });
       const better = best && best.id !== p.id && (soft || poolWarning(p) || (isToollessQueenRunner(p) && !isPlanModeAgy(p))) ? best : null;
       return finish({
-        ok: true, providerId: p.id, provider: p, model, effort, label: seatLabel(p, model, effort), pinned: true, modelPinned: Boolean(wanted),
+        ok: true, providerId: p.id, provider: p, model, effort, ...slotTier(pin, p, model), label: seatLabel(p, model, effort), pinned: true, modelPinned: Boolean(wanted),
         reason: "pinned by you for this department", ...blank, ...(better ? suggest(better, whyBest(better)) : {}),
         skippedNote: soft ? `Pinned seat is running low: ${soft}` : null,
         poolWarning: isToollessQueenRunner(p) && !isPlanModeAgy(p) ? "Headless Antigravity leads without direct file tools" : poolWarning(p),
@@ -464,7 +473,7 @@ export function pickCoordinator(state, slot = DEFAULT_COORDINATOR_MODEL) {
     if (model && queen && queen.id !== p.id && queen.runner && queen.runner === p.runner && eligible(queen) && queen.prio !== "save" && !isExhausted(queen, role, state)) {
       return { ok: true, providerId: queen.id, provider: queen, model, effort, coordinator: true, reason: `fast coordinator -> ${model} on the Queen seat (${queen.runner})` };
     }
-    return { ok: true, providerId: p.id, provider: p, model, effort, coordinator: true, reason: `fast coordinator -> ${p.id}${model ? ` ${model}` : ""}` };
+    return { ok: true, providerId: p.id, provider: p, model, effort, ...slotTier(cfg, p, model), coordinator: true, reason: `fast coordinator -> ${p.id}${model ? ` ${model}` : ""}` };
   }
 
   // Configured slot is SAVE / unavailable / capped -> spill cleanly to the next eligible non-SAVE native-tool review seat
@@ -526,7 +535,7 @@ export function pickScout(state, slot = DEFAULT_SCOUT_MODEL, { loop = false, exc
   const model = p ? slotModelForSeat(p, cfg.model) : "";
   const noFable = fableModelBlock(state, p, model, "worker", { exclude });
   if (p && !skip.has(p.id) && eligible(p) && !p.queenOnly && p.prio !== "save" && !isExhausted(p, "worker", state) && !noFable) {
-    return { ok: true, providerId: p.id, provider: p, model, effort, scout: true, reason: `scout -> ${p.id}${model ? ` ${model}` : ""} (Scout slot)` };
+    return { ok: true, providerId: p.id, provider: p, model, effort, ...slotTier(cfg, p, model), scout: true, reason: `scout -> ${p.id}${model ? ` ${model}` : ""} (Scout slot)` };
   }
   const why = !p ? "not configured" : p.prio === "save" ? "on SAVE" : p.needsSignIn === true ? "not signed in" : !eligible(p) ? "unavailable" : isExhausted(p, "worker", state) || !noFable ? "at its cap" : `may not run Fable (${noFable})`;
   const fb = pickForTask("read_heavy", state, { loop, exclude: [...skip, cfg.providerId, "fable"] });

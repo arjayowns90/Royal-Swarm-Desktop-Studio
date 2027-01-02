@@ -25,7 +25,7 @@ import { mountV2OptionsPanel } from "./v2_options_panel.js"; // v2.0.0 Int 4B v2
 import { capabilityDefaultsRows } from "./capability_picker.js";
 import { LINK_CLICK_TYPES, LINK_CLICK_OPTIONS, LINK_CLICK_TYPE_LABELS, LINK_CLICK_TYPE_HINTS, LINK_CLICK_ACTION_LABELS, linkClickAction } from "./link_click.js"; // v2.3 Chat Links
 import { ASPECT_BUCKETS, ASPECT_LABELS, profileNames, isBuiltinProfile, PANEL_IDS, PANEL_TITLES, listPanels, activeTree, SNAP_STEPS, PROFILE_OPT_LIMITS, DEFAULT_MIN_SIZES, panelTitle } from "./flex_tree.js";
-import { effortOptionsHtml, slotEfforts } from "./shared_utils.js";
+import { effortOptionsHtml, keptServiceTier, lightningSwitchHtml, slotEfforts, slotSpeedInfo } from "./shared_utils.js";
 import { mountCouncilSettings } from "./council_settings.js"; // v2.13.0 Settings > Councils
 import { TTS_ENGINE_IDS, STT_ENGINE_IDS, TTS_ENGINE_INFO, STT_ENGINE_INFO, fmtBytes, activeVoice } from "./voice_engines.js"; // v1.2.34
 
@@ -275,7 +275,7 @@ export function scoutRoutingHtml(s = {}, catalog = null) {
     <div class="scout-row">
       ${tog("data-autodelegate", on, "Auto-delegate bulky reads &amp; scouting", "On: Queen Bee always spawns a Scout bee for heavy reading. Off: she may read herself (scouts stay available).")}
       <div class="scout-pick"${on ? "" : " hidden"}><label class="field">Scout / Big Reads model<select data-scout-model aria-label="Scout / Big Reads model">${scoutModelOptions(cat, cur)}</select><small>Default: Sonnet 5.6 · Medium (Claude Code).</small></label>
-        <label class="field">Effort<select data-scout-effort aria-label="Scout effort">${effortOptionsHtml(slotEfforts(cat, cur), cur.effort || "", { modelDefault: true })}</select></label>
+        <label class="field">Effort<select data-scout-effort aria-label="Scout effort">${effortOptionsHtml(slotEfforts(cat, cur), cur.effort || "", { modelDefault: true })}</select></label>${lightningSwitchHtml(slotSpeedInfo(cat, cur), cur, "data-scout-fast")}
         <button type="button" class="btn sm ghost" data-scout-reset title="Back to Sonnet 5.6 Medium">Reset</button></div>
     </div></div>`;
 }
@@ -305,14 +305,17 @@ export function coordinatorRoutingHtml(s = {}, catalog = null) {
   const cur = s.taskModels?.coordinator && typeof s.taskModels.coordinator === "object" ? s.taskModels.coordinator : DEFAULT_COORDINATOR_SLOT;
   const cat = Array.isArray(catalog) ? catalog : [];
   const on = s.fastCoordinatorEnabled !== false;
+  // v1.4.0 (WRK-17): only a switch between two CLIs can wait for a warm chat
+  const cliOf = (slot) => { const pid = slot.providerId === "fable" ? "claude" : slot.providerId; return cat.find((g) => (g?.models || []).some((m) => m.providerId === pid))?.cli || pid; };
+  const warm = on && cliOf(curQ) !== cliOf(cur) ? `<small class="lt-note" data-coord-warm>After Deep Queen answers in a chat, she may keep it for a while. Start a new chat to use the Fast Coordinator.</small>` : "";
   return `<div class="set-sec" data-queen-speed><h3>Queen Bee &amp; Speed · Deep Queen vs Fast Coordinator</h3><p class="desc"><b>Deep Queen Bee</b> leads architecture, tough root-cause debugging, worker failure recovery, <code>/queen</code> (or <code>/deep</code>) turns and release sign-off. <b>Fast Coordinator</b> answers quick questions, short replies, status checks and clean batch reviews in seconds. Every reply shows which one answered.</p>
     <div class="scout-row">
       <div class="scout-pick" data-queen-pick><label class="field">Deep Queen Bee model<select data-queen-model aria-label="Deep Queen Bee model">${scoutModelOptions(cat, curQ)}</select><small>Default: Opus 5.6 · High (Claude Code). Picking Fable 5.2 automatically uses Fable's dedicated weekly bucket.</small></label>
-        <label class="field">Effort<select data-queen-effort aria-label="Deep Queen effort">${effortOptionsHtml(slotEfforts(cat, curQ), curQ.effort || "", { modelDefault: true })}</select></label>
+        <label class="field">Effort<select data-queen-effort aria-label="Deep Queen effort">${effortOptionsHtml(slotEfforts(cat, curQ), curQ.effort || "", { modelDefault: true })}</select></label>${lightningSwitchHtml(slotSpeedInfo(cat, curQ), curQ, "data-queen-fast")}
         <button type="button" class="btn sm ghost" data-queen-reset title="Back to Opus 5.6 High">Reset</button></div>
       <label class="toggle"><span>Fast Coordinator for routine turns<small>Off: Deep Queen answers every turn (slower, deepest reasoning).</small></span><input type="checkbox" class="sw" data-fastcoord ${on ? "checked" : ""}></label>
       <div class="scout-pick"${on ? "" : " hidden"}><label class="field">Fast Coordinator model<select data-coord-model aria-label="Fast Coordinator model"${on ? "" : " disabled"}>${scoutModelOptions(cat, cur)}</select><small>Default: Sonnet 5.6 · Medium (Claude Code).</small></label>
-        <label class="field">Effort<select data-coord-effort aria-label="Fast Coordinator effort"${on ? "" : " disabled"}>${effortOptionsHtml(slotEfforts(cat, cur), cur.effort || "", { modelDefault: true })}</select></label>
+        <label class="field">Effort<select data-coord-effort aria-label="Fast Coordinator effort"${on ? "" : " disabled"}>${effortOptionsHtml(slotEfforts(cat, cur), cur.effort || "", { modelDefault: true })}</select></label>${lightningSwitchHtml(slotSpeedInfo(cat, cur), cur, "data-coord-fast", { disabled: !on })}${warm}
         <button type="button" class="btn sm ghost" data-coord-reset title="Back to Sonnet 5.6 Medium">Reset</button></div>
     </div></div>`;
 }
@@ -384,6 +387,7 @@ export function createSettings({ dismissHosted = () => {}, backgrounds = null, g
   let navPinTimer = 0;
   let reapplyLeafFilter = null;
 
+  const routingSaves = { sent: 0, applied: 0, open: 0 }; // v1.4.0: the saves of Settings › Routing that are on their way
   const isDirty = () => Boolean(draft) && JSON.stringify(draft) !== initialDraftJson;
 
   // Every page is drawn at once but asks the server for nothing. ensureSection loads it when the user first looks at it.
@@ -483,6 +487,7 @@ export function createSettings({ dismissHosted = () => {}, backgrounds = null, g
       council: structuredClone(s.council || {}), // v2.13.0 { presets: { fac, hc, qrc } }
       voice: { mode: "realtime", realtimeModel: "gpt-realtime-mini", pushToTalk: true, pushToTalkKey: "Space", autoMuteSec: 20, ttsEngine: "gpt", readAloudEngine: "match", sttEngine: "windows", edgeVoice: "en-US-EmmaMultilingualNeural", inputDeviceId: "", autoReadAloud: false, singleAudioAutoPause: true, ...(s.voice || {}) }, displayName: s.displayName || "",
       modelPins: { ...(s.modelPins || {}) }, // v1.2.28 per-seat Default model pins
+      workerServiceTiers: { ...(s.workerServiceTiers || {}) }, // v1.4.0 (MOD-07) { codex: "fast" } or {}
       planLabels: { ...(s.planLabels || {}) }, // v1.2.29 optional per-seat Plan label overrides
     };
     initialDraftJson = JSON.stringify(draft);
@@ -1184,9 +1189,16 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         <div data-v2o-host="accounts"></div>`;
       c.querySelectorAll("[data-cli]").forEach((i) => (i.oninput = () => { draft.cliOverrides[i.dataset.cli] = i.value.trim(); }));
       c.querySelectorAll("[data-planlabel]").forEach((i) => (i.oninput = () => { const k = i.dataset.planlabel; const v = i.value.trim(); if (v) draft.planLabels[k] = v.slice(0, 40); else delete draft.planLabels[k]; }));
-      c.querySelectorAll("[data-modelpin]").forEach((sel) => (sel.onchange = () => { const k = sel.dataset.modelpin; if (sel.value) draft.modelPins[k] = sel.value; else delete draft.modelPins[k]; }));
+      c.querySelectorAll("[data-modelpin]").forEach((sel) => (sel.onchange = () => { const k = sel.dataset.modelpin; if (sel.value) draft.modelPins[k] = sel.value; else delete draft.modelPins[k]; if (k === "codex") drawWorkerLightning(); }));
       if (!deferApi) mountV2OptionsPanel(c.querySelector('[data-v2o-host="accounts"]'), { api, toast, esc, cards: ["accounts"] });
       // wired after the accounts mount so the clis section stays compact (v2.5.0 quick link to CLI & Model Updates)
+      const drawWorkerLightning = () => { const host = c.querySelector("[data-worker-lightning]"); if (host) host.innerHTML = workerLightningHtml(provs); };
+      c.querySelector("[data-worker-lightning]")?.addEventListener("change", (e) => {
+        if (!e.target.matches("[data-worker-fast]")) return;
+        if (e.target.checked) draft.workerServiceTiers.codex = "fast"; else delete draft.workerServiceTiers.codex;
+        drawWorkerLightning();
+        c.querySelector("[data-worker-fast]")?.focus({ preventScroll: true });
+      });
       c.querySelectorAll("[data-models-refresh]").forEach((b) => (b.onclick = () => onUpdateModels()));
       c.querySelectorAll("[data-goto-cli-updates]").forEach((b) => (b.onclick = () => back.querySelector('.opt-leaf[data-leaf="cli_updates"]')?.click())); // v2.5.0 quick link
     } else if (section === "cli_updates") {
@@ -1279,17 +1291,19 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         ${modelMatchingHtml(s)}
         ${coordinatorRoutingHtml(s, getState().modelCatalog)}
         ${scoutRoutingHtml(s, getState().modelCatalog)}`;
+      // v1.4.0: with several saves on the way only the newest answer counts, and the page is drawn again after the last one
       const persist = async (patch) => {
+        const mine = ++routingSaves.sent; routingSaves.open++;
+        let problem = null;
         try {
           const saved = await api("/api/settings", patch);
           const st = getState();
-          if (st && saved && typeof saved === "object") st.settings = saved;
-          rerender("routing");
-          onSaved?.();
-        } catch (e) {
-          toast(e.message, { error: true });
-          rerender("routing");
-        }
+          if (st && saved && typeof saved === "object" && mine > routingSaves.applied) { st.settings = saved; routingSaves.applied = mine; }
+        } catch (e) { problem = e; }
+        routingSaves.open--;
+        if (problem) toast(problem.message, { error: true });
+        if (!routingSaves.open) rerender("routing");
+        if (!problem) onSaved?.();
       };
       c.querySelector("[data-smartrouting]").onchange = (e) => persist({ smartRouting: e.target.checked });
       c.querySelector("[data-promptsuggestions]").onchange = (e) => persist({ promptSuggestions: e.target.checked }); // v1.2.19
@@ -1310,32 +1324,33 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
         const levels = ["low", "medium", "high", "xhigh", "max", "ultra"];
         sel.value = !want || !efforts ? want : efforts.filter((e) => levels.indexOf(e) <= levels.indexOf(want)).at(-1) || "";
       };
-      const scoutPick = () => {
-        const [providerId, ...rest] = String(c.querySelector("[data-scout-model]").value).split("::");
-        const effort = c.querySelector("[data-scout-effort]").value || null;
-        persist({ taskModels: { scout: { providerId, model: rest.join("::"), effort } } });
+      /**
+       * Saves one slot as the page shows it: model, level and Lightning (v1.4.0, MOD-07). The switch on the page counts and not the saved
+       * state, so a quick second change never undoes the first. null = off: the server leaves the key out.
+       */
+      const slotPick = (role, slot, { newModel = false } = {}) => {
+        const [providerId, ...rest] = String(c.querySelector(`[data-${role}-model]`).value).split("::");
+        const next = { providerId, model: rest.join("::"), effort: c.querySelector(`[data-${role}-effort]`).value || null };
+        const sw = c.querySelector(`[data-${role}-fast]`);
+        const was = { ...(newModel ? {} : next), serviceTier: sw?.checked ? "fast" : null };
+        const serviceTier = keptServiceTier(was, next, slotSpeedInfo(getState().modelCatalog, next).supported).serviceTier || null;
+        if (sw) sw.checked = Boolean(serviceTier);
+        persist({ taskModels: { [slot]: { ...next, serviceTier } } });
       };
-      c.querySelector("[data-scout-model]").onchange = () => { refitEffort("scout"); scoutPick(); };
-      c.querySelector("[data-scout-effort]").onchange = scoutPick;
+      const wireSlot = (role, slot) => {
+        c.querySelector(`[data-${role}-model]`).onchange = () => { refitEffort(role); slotPick(role, slot, { newModel: true }); };
+        c.querySelector(`[data-${role}-effort]`).onchange = () => slotPick(role, slot);
+        const sw = c.querySelector(`[data-${role}-fast]`);
+        if (sw) sw.onchange = () => slotPick(role, slot);
+      };
+      wireSlot("scout", "scout");
       c.querySelector("[data-scout-reset]").onclick = () => persist({ taskModels: { scout: null } });
       // v2.5.4 Deep Queen model / effort picker (Settings › Routing; saves immediately via taskModels.queen)
-      const queenPick = () => {
-        const [providerId, ...rest] = String(c.querySelector("[data-queen-model]").value).split("::");
-        const effort = c.querySelector("[data-queen-effort]").value || null;
-        persist({ taskModels: { queen: { providerId, model: rest.join("::"), effort } } });
-      };
-      c.querySelector("[data-queen-model]").onchange = () => { refitEffort("queen"); queenPick(); };
-      c.querySelector("[data-queen-effort]").onchange = queenPick;
+      wireSlot("queen", "queen");
       c.querySelector("[data-queen-reset]").onclick = () => persist({ taskModels: { queen: null } });
       // v1.2.32 Queen speed: Fast Coordinator toggle + model / effort slot (each change saves at once)
       c.querySelector("[data-fastcoord]").onchange = (e) => persist({ fastCoordinatorEnabled: e.target.checked });
-      const coordPick = () => {
-        const [providerId, ...rest] = String(c.querySelector("[data-coord-model]").value).split("::");
-        const effort = c.querySelector("[data-coord-effort]").value || null;
-        persist({ taskModels: { coordinator: { providerId, model: rest.join("::"), effort } } });
-      };
-      c.querySelector("[data-coord-model]").onchange = () => { refitEffort("coord"); coordPick(); };
-      c.querySelector("[data-coord-effort]").onchange = coordPick;
+      wireSlot("coord", "coordinator");
       c.querySelector("[data-coord-reset]").onclick = () => persist({ taskModels: { coordinator: null } });
     } else if (section === "voice") {
       const keyField = (prov, label, hint) => `<label class="field" data-keyrow="${prov}">${label}<span class="key-row"><input type="password" data-key="${prov}" placeholder="Paste key — saved encrypted" autocomplete="off" spellcheck="false"><button type="button" class="btn sm" data-keysave="${prov}">Save key</button><button type="button" class="btn sm" data-keyclear="${prov}">Clear</button></span><small><span class="key-badge" data-keybadge="${prov}">checking…</span> ${hint}</small></label>`;
@@ -1999,6 +2014,14 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
   }
 
   // ==== Models and saving ====
+  /** v1.4.0 (MOD-07): Lightning for the bees, judged by the pinned Codex model, on Auto by the newest one this seat would take. */
+  function workerLightningHtml(provs) {
+    const seat = (provs?.providers || []).find((p) => p?.id === "codex");
+    const model = draft.modelPins.codex || seat?.modelResolution?.upgradeAvailable?.id || seat?.model || "";
+    const slot = { providerId: "codex", model, serviceTier: draft.workerServiceTiers.codex };
+    return lightningSwitchHtml(slotSpeedInfo(getState().modelCatalog, slot), slot, "data-worker-fast", { label: "Lightning Mode for worker bees" });
+  }
+
   /** v1.2.28: "Models" - the one-click Update Models button + a Default model pin per installed CLI seat. */
   function modelsSection(provs) {
     const catalog = Array.isArray(getState().modelCatalog) ? getState().modelCatalog : [];
@@ -2009,7 +2032,7 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
       const pin = draft.modelPins[p.id] || "";
       if (pin && !entries.some((m) => m.model === pin)) entries.push({ model: pin, label: pin });
       const opts = entries.map((m) => `<option value="${esc(m.model)}"${m.model === pin ? " selected" : ""}>${esc(m.label || m.model)}</option>`).join("");
-      return `<label class="field">${esc(longName(p.id))}<select data-modelpin="${esc(p.id)}"><option value=""${pin ? "" : " selected"}>Auto — latest flagship</option>${opts}</select></label>`;
+      return `<label class="field">${esc(longName(p.id))}<select data-modelpin="${esc(p.id)}"><option value=""${pin ? "" : " selected"}>Auto — latest flagship</option>${opts}</select></label>${p.id === "codex" ? `<div class="lt-host" data-worker-lightning>${workerLightningHtml(provs)}</div>` : ""}`;
     }).join("");
     return `<div class="set-sec"><h3>Models</h3><p class="desc">Pull new models from your CLIs, local servers &amp; the GitHub model catalog — no app update needed. A Default model pin keeps a seat on that model.</p>
       <div class="rules-row"><button type="button" class="btn sm" data-models-refresh>↻ Update Models</button><button type="button" class="btn sm ghost" data-goto-cli-updates>CLI &amp; Model Updates →</button></div>
@@ -2066,8 +2089,10 @@ ${customizer ? customizerHtml() : ""}${backgrounds ? backgrounds.settingsHtml() 
     try {
       const cliOverrides = Object.fromEntries(Object.entries(draft.cliOverrides).filter(([, v]) => v));
       const safety = { ...draft.safety };
-      const councilChanged = JSON.stringify(draft.council) !== JSON.stringify(JSON.parse(initialDraftJson || "{}").council);
-      const saved = await api("/api/settings", { style: draft.style, palette: draft.palette, displayName: draft.displayName, safety, localModel: draft.localModel, cliOverrides, ...(councilChanged ? { council: draft.council } : {}), voice: { mode: draft.voice.mode, realtimeModel: draft.voice.realtimeModel, pushToTalk: draft.voice.pushToTalk, pushToTalkKey: draft.voice.pushToTalkKey, autoMuteSec: draft.voice.autoMuteSec, ttsEngine: draft.voice.ttsEngine, sttEngine: draft.voice.sttEngine, edgeVoice: draft.voice.edgeVoice, inputDeviceId: draft.voice.inputDeviceId || "", readAloudEngine: draft.voice.readAloudEngine || "match", autoReadAloud: Boolean(draft.voice.autoReadAloud), singleAudioAutoPause: draft.voice.singleAudioAutoPause !== false }, modelPins: draft.modelPins, planLabels: draft.planLabels });
+      const before = JSON.parse(initialDraftJson || "{}");
+      const councilChanged = JSON.stringify(draft.council) !== JSON.stringify(before.council);
+      const beesFast = draft.workerServiceTiers.codex || null; const beesFastChanged = beesFast !== (before.workerServiceTiers?.codex || null); // v1.4.0 (MOD-07): null = off
+      const saved = await api("/api/settings", { style: draft.style, palette: draft.palette, displayName: draft.displayName, safety, localModel: draft.localModel, cliOverrides, ...(councilChanged ? { council: draft.council } : {}), ...(beesFastChanged ? { workerServiceTiers: { codex: beesFast } } : {}), voice: { mode: draft.voice.mode, realtimeModel: draft.voice.realtimeModel, pushToTalk: draft.voice.pushToTalk, pushToTalkKey: draft.voice.pushToTalkKey, autoMuteSec: draft.voice.autoMuteSec, ttsEngine: draft.voice.ttsEngine, sttEngine: draft.voice.sttEngine, edgeVoice: draft.voice.edgeVoice, inputDeviceId: draft.voice.inputDeviceId || "", readAloudEngine: draft.voice.readAloudEngine || "match", autoReadAloud: Boolean(draft.voice.autoReadAloud), singleAudioAutoPause: draft.voice.singleAudioAutoPause !== false }, modelPins: draft.modelPins, planLabels: draft.planLabels });
       if (!draft) {
         onSaved?.();
         return;

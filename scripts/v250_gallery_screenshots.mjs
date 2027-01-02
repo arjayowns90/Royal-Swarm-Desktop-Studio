@@ -1,6 +1,6 @@
-// Full-window (1440x900) GitHub visual gallery screenshots for Royal-Swarm Desktop Studio v2.5.0+ (13..57).
+// Full-window (1440x900) GitHub visual gallery screenshots for Royal-Swarm Desktop Studio v2.5.0+ (13..59).
 // 100% SYNTHETIC data in a throwaway Public temp directory, strict DOM privacy scan before every capture.
-// Usage: node scripts/v250_gallery_screenshots.mjs [--only-studio | --only-wizard | --only-media | --only-workflow | --only-sky | --only-v130] [output-folder] [browser-executable]
+// Usage: node scripts/v250_gallery_screenshots.mjs [--only-studio | --only-wizard | --only-media | --only-workflow | --only-sky | --only-v130 | --only-v140] [output-folder] [browser-executable]
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,7 +22,8 @@ const onlyMedia = process.argv.includes("--only-media");
 const onlyWorkflow = process.argv.includes("--only-workflow");
 const onlySky = process.argv.includes("--only-sky");
 const onlyV130 = process.argv.includes("--only-v130");
-const onlyStudio = onlyWizard || onlyMedia || onlyWorkflow || onlySky || onlyV130 || process.argv.includes("--only-studio");
+const onlyV140 = process.argv.includes("--only-v140");
+const onlyStudio = onlyWizard || onlyMedia || onlyWorkflow || onlySky || onlyV130 || onlyV140 || process.argv.includes("--only-studio");
 const argv = process.argv.slice(2).filter((a) => !a.startsWith("--"));
 const VW = 1440;
 const VH = 900;
@@ -197,7 +198,7 @@ process.on("exit", killBrowserSync);
 
 try {
   const tmpRoot = isWin && process.env.PUBLIC && fs.existsSync(process.env.PUBLIC) ? process.env.PUBLIC : os.tmpdir();
-  demo = await startDemo({ port: 0, tmpRoot, claudeVersion: "2.1.400", names: { user: "Demo", projects: ["acme-web-app", "billing-service"] }, serverOptions: { requireAuth: true, mediaOptions: mediaDemoOptions(), royalSkyOptions: skyDemoOptions(), runners: { ...runners, startRun: artStartRun } } });
+  demo = await startDemo({ port: 0, tmpRoot, claudeVersion: "2.1.400", codexSpeed: true, names: { user: "Demo", projects: ["acme-web-app", "billing-service"] }, serverOptions: { requireAuth: true, mediaOptions: mediaDemoOptions(), royalSkyOptions: skyDemoOptions(), runners: { ...runners, startRun: artStartRun } } });
   demoBaseDir = path.dirname(demo.dataDir);
   seedSyntheticStore(demo.homeDir, demo.dataDir, demo.projectDir);
   const token = demo.app.accessToken;
@@ -245,8 +246,8 @@ try {
   await evaluate(`localStorage.setItem("hmd_thread", ${JSON.stringify(demo.threadId)}); true`);
   await sleep(300);
 
-  const shot = async (name) => {
-    for (const w of demo.app.store.state.workers) if (w.status === "working") demo.app.store.upsertWorker({ id: w.id, lastActivityAt: Date.now() }); // a working bee is not "stalled"
+  const shot = async (name, { stalled = [] } = {}) => {
+    for (const w of demo.app.store.state.workers) if (w.status === "working" && !stalled.includes(w.id)) demo.app.store.upsertWorker({ id: w.id, lastActivityAt: Date.now() }); // a working bee is not "stalled"
     await evaluate(SETTLE);
     await sleep(250);
     const html = await evaluate("document.documentElement.outerHTML");
@@ -312,6 +313,31 @@ try {
     await sleep(400);
     await shot("57-v130-working-copies.png");
     await closeSettings();
+  };
+
+  // ---- NEW v1.4.0: Codex Lightning Mode, and the Bees bands that fold
+  const v140Shots = async () => {
+    const need = async (expr) => { if (!(await waitFor(expr, 15000))) throw new Error(`timeout: ${expr}`); };
+    const { store } = demo.app;
+    store.updateSettings({ taskModels: { coordinator: { providerId: "codex", model: "gpt-6.3-astra", effort: "medium", serviceTier: "fast" } } });
+    for (const w of store.state.workers) if (w.status === "working" && !["worker-auth-sync", "worker-cache-fix", "queen-review-w4"].includes(w.id)) store.upsertWorker({ id: w.id, status: "done", endedAt: Date.now() }); // bees of earlier pictures
+    store.upsertWorker({ id: "worker-test-suite", endedAt: Date.now() - 6 * 60_000 }); // a fresh failure
+    const quiet = "worker-cache-fix"; store.upsertWorker({ id: quiet, startedAt: Date.now() - 9 * 60_000, lastActivityAt: Date.now() - 4 * 60_000 });
+    await evaluate(`localStorage.setItem("hmd_thread", ${JSON.stringify(demo.threadId)}); localStorage.setItem("hmd_bees_queued", "1"); localStorage.setItem("hmd_bees_active", "1"); localStorage.setItem("hmd_bees_finished", "0"); location.reload(); true`);
+    await sleep(600);
+    await need("document.readyState === 'complete' && !!document.querySelector('#models .mcard') && !!window.__hmd");
+    await openSettings("routing", "!!document.querySelector('[data-coord-fast]')");
+    await need(`document.querySelector("[data-coord-fast]")?.checked === true && /Up to 2x speed - Uses more Codex quota/.test(document.querySelector("[data-queen-speed]").innerText)`);
+    await evaluate(`document.querySelector("[data-queen-speed]").scrollIntoView({ block: "start" }); true`);
+    await need(`(() => { const r = document.querySelector("[data-coord-fast]").closest("label").getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; })()`);
+    await sleep(400);
+    await shot("58-v140-codex-lightning.png", { stalled: [quiet] });
+    await closeSettings();
+    for (const band of ["queued", "buzzing"]) { await evaluate(`document.querySelector('#bees [data-toggle-band="${band}"]').click(); true`); await need(`document.querySelector('#bees [data-toggle-band="${band}"]')?.getAttribute("aria-expanded") === "false"`); }
+    const heads = `[...document.querySelectorAll("#bees [data-toggle-band]")].map((b) => b.textContent.replace(/\\s+/g, " ").trim()).join(" | ")`;
+    await need(`/Queued Bees \\(1\\).*Active Bees \\(2\\).*1 failed.*1 stalled/i.test(${heads})`);
+    await sleep(2500); // the last toast is gone
+    await shot("59-v140-collapsible-bees.png", { stalled: [quiet] });
   };
 
   if (!onlyStudio) {
@@ -397,7 +423,7 @@ try {
     await clickTab("arcade", "20-arcade-games.png");
   }
 
-  if (!onlyWizard && !onlyMedia && !onlyWorkflow && !onlySky && !onlyV130) {
+  if (!onlyWizard && !onlyMedia && !onlyWorkflow && !onlySky && !onlyV130 && !onlyV140) {
   // ---- NEW v2.6.0+: Royal-Swarm Studio showcase (100% synthetic Game Dev studio + Council run)
   const cfgRes = await apiCall("/api/v2/studio/config", { projectId: demo.projectId, patch: { enabled: true } });
   if (cfgRes?.error) throw new Error(`studio config failed: ${cfgRes.error}`);
@@ -550,6 +576,7 @@ try {
   // ---- NEW v1.1.0: Royal-Sky. The screen in the preview is an invented order program on a canvas (scripts/royal_sky_demo.mjs):
   // the desktop shell is a stand-in, so nothing of the real screen is read and nothing is clicked.
   if (onlyV130) { await v130Shots(); break pages; }
+  if (onlyV140) { await v140Shots(); break pages; }
   if (onlySky || !onlyStudio) {
     const must = async (expr) => { if (!(await waitFor(expr, 15000))) throw new Error(`timeout: ${expr}`); };
     const reload = async () => { await evaluate("location.reload(); true"); await sleep(400); await must("document.readyState === 'complete' && !!document.querySelector('#models .mcard') && !!window.__hmd"); };
@@ -782,6 +809,7 @@ try {
     await shot("55-v120-project-memory.png");
   }
   await v130Shots();
+  await v140Shots();
 
   }
   console.log("ALL_GALLERY_SCREENSHOTS_OK");

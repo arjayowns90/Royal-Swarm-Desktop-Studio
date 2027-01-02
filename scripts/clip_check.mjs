@@ -35,10 +35,10 @@ export async function withTestPage(fn, { browserPath = findBrowser(), timeoutMs 
       });
       ws = new WebSocket(url);
       await new Promise((r, no) => { ws.onopen = r; ws.onerror = () => no(new Error("the browser did not answer")); });
-      let id = 0; let session = null; const waiting = new Map();
+      let id = 0; let session = null; let closed = false; const waiting = new Map();
       ws.onmessage = (m) => { const d = JSON.parse(m.data); const p = waiting.get(d.id); if (!p) return; waiting.delete(d.id); if (d.error) p.no(new Error(d.error.message)); else p.ok(d.result); };
-      ws.onclose = () => { for (const p of waiting.values()) p.no(new Error("the browser closed")); waiting.clear(); };
-      const send = (method, params = {}) => new Promise((ok, no) => { waiting.set(++id, { ok, no }); ws.send(JSON.stringify({ id, method, params, ...(session ? { sessionId: session } : {}) })); });
+      ws.onclose = () => { closed = true; for (const p of waiting.values()) p.no(new Error("the browser closed")); waiting.clear(); };
+      const send = (method, params = {}) => (closed || ws.readyState !== WebSocket.OPEN ? Promise.reject(new Error("the browser closed")) : new Promise((ok, no) => { waiting.set(++id, { ok, no }); ws.send(JSON.stringify({ id, method, params, ...(session ? { sessionId: session } : {}) })); }));
       const { targetId } = await send("Target.createTarget", { url: "about:blank" });
       session = (await send("Target.attachToTarget", { targetId, flatten: true })).sessionId;
       await send("Page.enable"); await send("Runtime.enable");
@@ -54,7 +54,8 @@ export async function withTestPage(fn, { browserPath = findBrowser(), timeoutMs 
         async open(to) {
           const nav = await send("Page.navigate", { url: to });
           if (nav.errorText) throw new Error(`the page did not open: ${nav.errorText}`);
-          while (!(await evaluate("document.readyState === 'complete' && location.href !== 'about:blank'").catch(() => false))) await sleep(50);
+          while (!closed && ws.readyState === WebSocket.OPEN && !(await evaluate("document.readyState === 'complete' && location.href !== 'about:blank'").catch(() => false))) await sleep(50);
+          if (closed || ws.readyState !== WebSocket.OPEN) throw new Error("the browser closed");
           await settle();
         },
         async measure() { await settle(); return evaluate(measureExpression()); },

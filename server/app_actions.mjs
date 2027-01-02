@@ -10,7 +10,7 @@
 // limit. The chat stores display text. So a restart, a restored backup or a forked chat can never bring a card back to life.
 import crypto from "node:crypto";
 import { PRIOS, PROTOCOLS, TASK_MODEL_SLOTS, TASK_MODEL_LABELS, DEFAULT_TASK_MODELS } from "./router.mjs";
-import { PROVIDER_CATALOG, MODEL_EFFORTS, closestEffort, findCatalogModel } from "./discovery.mjs";
+import { PROVIDER_CATALOG, MODEL_EFFORTS, closestEffort, findCatalogModel, savedServiceTier } from "./discovery.mjs";
 import { STYLES, STYLE_LABELS, FONTS, DENSITIES, SEASON_MODES, PATTERNS, SURFACES, BG_SCOPES, WINDOW_EFFECTS, APPEARANCE_RANGES } from "./appearance.mjs";
 import { fmtTokens, optionLabel } from "./context_meter.mjs";
 import { PALETTES, AI_HEAD_MODES, AI_HEAD_PALETTE_CHOICES, AI_HEAD_MATERIALS, PERMISSION_MODES, SAFETY_RANGES, STALL_RANGES, RUN_CEILING_RANGES, VOICE_AUTO_MUTE_RANGE, normalizeProjectStudio, settleAppAction } from "./state_store.mjs";
@@ -171,13 +171,15 @@ const order = {
 };
 const slotModel = {
   id: "model_slot", title: "Model and effort", panel: "routing", tier: "confirm", scope: "app", expose: "value", undo: true, covers: ["taskModels"],
-  aliases: ["queen model", "deep queen", "queen effort", "scout model", "scout effort", "coordinator model", "coordinator effort", "fast coordinator model", "reasoning effort", "effort level", /\beffort\s+to\b/],
-  hint: "target = queen | scout | coordinator; value = {\"provider\",\"model\",\"effort\"}, leave out what stays",
+  aliases: ["queen model", "deep queen", "queen effort", "scout model", "scout effort", "coordinator model", "coordinator effort", "fast coordinator model", "reasoning effort", "effort level", /\beffort\s+to\b/, "lightning", "lightning mode", "service tier"],
+  hint: "target = queen | scout | coordinator; value = {\"provider\",\"model\",\"effort\",\"serviceTier\"}, leave out what stays; serviceTier \"fast\" = Codex Lightning (uses more quota), null = off",
   heading: (d, target) => `Model for ${TASK_MODEL_LABELS[target]}`,
-  read: (d, target) => { const { providerId, model, effort } = settingsOf(d).taskModels?.[target] || DEFAULT_TASK_MODELS[target]; return { providerId, model: model || "", effort: effort || null }; },
-  show: (v) => [flatLine(v.model || "default model", 60), v.effort ? words(v.effort) : "", `on ${v.providerId}`].filter(Boolean).join(" · "),
+  read: (d, target) => { const { providerId, model, effort, serviceTier } = settingsOf(d).taskModels?.[target] || DEFAULT_TASK_MODELS[target]; return { providerId, model: model || "", effort: effort || null, ...savedServiceTier(serviceTier, providerId) }; },
+  show: (v) => [flatLine(v.model || "default model", 60), v.effort ? words(v.effort) : "", v.serviceTier ? "Lightning" : "", `on ${v.providerId}`].filter(Boolean).join(" · "),
   live: (d) => TASK_MODEL_SLOTS.map((s) => `${s}=${slotModel.show(slotModel.read(d, s))}`).join(", "),
-  effect: () => "Used from the next turn. Work that is running keeps its model.",
+  effect: (d, target, value) => `${value?.serviceTier ? "Lightning gives faster answers. Uses more Codex quota. " : ""}Used from the next turn. Work that is running keeps its model.`,
+  /** A checked slot says "off" by leaving serviceTier out. Asked again as it is, that would mean "leave it on", so here off is said aloud. */
+  ask: (v) => ({ ...v, serviceTier: v.serviceTier ?? null }),
   validate(raw, d) {
     const target = oneOf(TASK_MODEL_SLOTS, TASK_MODEL_LABELS).parse(raw.target);
     const cur = slotModel.read(d, target);
@@ -192,7 +194,16 @@ const slotModel = {
       effort = closestEffort(known.efforts, effort);
     }
     if (known && !known.efforts?.length) { if (v.effort) throw bad("that model has no effort levels"); effort = null; }
-    return { target, value: { providerId, model, effort } };
+    // v1.4.0 (MOD-07): only a model the live list shows as fast. A slot without a model id is judged by its seat's own model. A wish that
+    // is already on stays with its own model, also while the list has no speed data yet; another model without Lightning turns it off.
+    const asked = savedServiceTier(v.serviceTier, providerId, { strict: true, where: "serviceTier" });
+    const listed = known || (model ? null : findCatalogModel(d.catalog(), { providerId, model: d.providers()?.[providerId]?.model || "" }));
+    const sameModel = providerId === cur.providerId && model === cur.model;
+    const provenFast = listed?.speedTiers?.includes("fast") === true;
+    const can = provenFast || (sameModel && cur.serviceTier === "fast");
+    if (asked.serviceTier && !can) throw bad("that model has no Lightning mode on this PC");
+    const tier = v.serviceTier === undefined && can ? savedServiceTier(cur.serviceTier, providerId) : asked;
+    return { target, value: { providerId, model, effort, ...tier } };
   },
   apply: (d, target, value) => d.apply.settings({ taskModels: { [target]: { ...value } } }),
 };
@@ -405,7 +416,7 @@ export const APP_ACTION_REGISTRY = freeze([
   panelOnly("cli_paths", "CLI paths", "clis", ["cli path", "cli folder"], { covers: ["cliOverrides"], expose: "presence", read: has("cliOverrides") }),
   panelOnly("local_endpoints", "Local model servers", "clis", ["local endpoint", "local server", "ollama address", "lm studio address"], { covers: ["localEndpoints"], expose: "presence", read: has("localEndpoints") }),
   panelOnly("local_model", "Local model", "clis", ["default local model"], { covers: ["localModel"], expose: "presence", read: has("localModel") }),
-  panelOnly("model_pins", "Default model pins", "clis", ["model pin", "pinned model"], { covers: ["modelPins"], expose: "presence", read: has("modelPins") }),
+  panelOnly("model_pins", "Default model pins", "clis", ["model pin", "pinned model"], { covers: ["modelPins", "workerServiceTiers"], expose: "presence", read: has("modelPins") }),
   panelOnly("plan_labels", "Plan labels", "clis", ["plan label", "subscription label"], { covers: ["planLabels"], expose: "presence", read: has("planLabels") }),
   // ---- only the real control: this PC, files and installs
   panelOnly("hardware_acceleration", "Hardware acceleration", "window::tray", ["hardware acceleration", "gpu acceleration"], { covers: ["hardwareAcceleration"], expose: "value", read: (d) => settingsOf(d).hardwareAcceleration !== false, show: BOOL.show }),
@@ -537,6 +548,8 @@ export function createAppActions({ store, apply, gate = () => null, catalog = ()
   let timer = null;
 
   // ---- Cards: what the user sees. Every word is written here.
+  /** The checked value of a card as a proposal again. */
+  const again = ({ entry: e, args }) => ({ action: e.id, target: args.target, value: e.ask ? e.ask(args.value) : args.value });
   const snapshot = (e, target, c) => hashOf(e.snapshot ? e.snapshot(d, target, c) : e.read(d, target, c));
   const keyOf = (e, target, c) => `${e.id}\u0000${target}\u0000${e.scope === "project" ? c.projectId : ""}`;
   const contextOf = (threadId) => ({ threadId, projectId: store.getThread(threadId)?.projectId || null });
@@ -628,7 +641,7 @@ export function createAppActions({ store, apply, gate = () => null, catalog = ()
   /** The value moved since the card was drawn: write a fresh card in the same place and ask again. */
   function stale(rec, message) {
     let fresh = null;
-    try { fresh = prepare({ action: rec.entry.id, target: rec.args.target, value: rec.args.value }, rec.ctx); } catch (e) { return answer(409, show(rec, { state: "failed", receipt: `Not applied. ${flatLine(e?.message, 200)}.` }), { code: "stale", error: "This change no longer fits." }); }
+    try { fresh = prepare(again(rec), rec.ctx); } catch (e) { return answer(409, show(rec, { state: "failed", receipt: `Not applied. ${flatLine(e?.message, 200)}.` }), { code: "stale", error: "This change no longer fits." }); }
     if (fresh.same) return answer(409, show(rec, { state: "superseded", receipt: `${label(rec)} is already ${fresh.view.after}` }), { code: "stale", error: "It is already set." });
     rec.state = "stale";
     const next = { ...fresh, key: rec.key, messageId: rec.messageId };
@@ -639,7 +652,7 @@ export function createAppActions({ store, apply, gate = () => null, catalog = ()
   async function runApply(rec) {
     const { entry: e, args, ctx: c } = rec;
     let same = false;
-    try { const again = e.validate({ target: args.target, value: args.value }, d, c); same = snapshot(e, args.target, c) === rec.beforeHash && hashOf(again.value) === hashOf(args.value); } catch { /* no longer valid: stale() says why */ }
+    try { const checked = e.validate(again(rec), d, c); same = snapshot(e, args.target, c) === rec.beforeHash && hashOf(checked.value) === hashOf(args.value); } catch { /* no longer valid: stale() says why */ }
     if (!same) return stale(rec, "This changed since the card was made. Check the new values.");
     let failure = null;
     try { await e.apply(d, args.target, args.value, c); } catch (err) { failure = err; }

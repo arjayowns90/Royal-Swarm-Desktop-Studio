@@ -25,7 +25,7 @@ export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url
 export const TIERS = Object.freeze(["fast", "integration", "browser"]);
 /** Every CLI mode: one tier, or `all` (every tier in TIERS order after a single guard gate). */
 export const RUN_MODES = Object.freeze([...TIERS, "all"]);
-export const BROWSER_TEST_RE = /\bfindBrowser\s*\(|\bopenCdpPage\s*\(/;
+export const BROWSER_TEST_RE = /\bfindBrowser\s*\(|\bopenCdpPage\s*\(|\bwithTestPage\s*\(/;
 export const INTEGRATION_TEST_RE = /\bcreate[A-Za-z]*Server\s*\(|\.listen\s*\(|\bstartServer\s*\(|\bstartDemo\s*\(|["']node:sqlite["']|\bnew StateStore\s*\(|\bnew Orchestrator\s*\(|\bcreateServer\s*\(|\bspawn(?:Sync)?\s*\(|\bexecFile(?:Sync)?\s*\(|\bopenDatabase\s*\(|\bmakeHive\s*\(|\bv2120_studio_rig\b/;
 
 /** One fresh, hidden guard run with nothing else going on: { ok, ms } (wall clock, the start of node included). */
@@ -100,7 +100,7 @@ export function tierFiles(root = REPO_ROOT) {
 export const runExitCode = (results, leftover, mode) => (mode === "all" ? (results.some(([, s]) => s !== 0) ? 1 : 0) : results[0][1]) || (leftover ? 1 : 0);
 
 export function tierConcurrency(tier) {
-  return tier === "browser" ? 1 : Math.max(2, Math.min(os.availableParallelism?.() || 4, 8));
+  return tier === "browser" ? 1 : Math.max(2, Math.min(os.availableParallelism?.() || 4, tier === "integration" ? 4 : 8));
 }
 
 const isMain = process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;

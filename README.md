@@ -4,7 +4,7 @@
 
 A Windows desktop app that runs the AI coding CLIs you already use as one coordinated team, from your own computer.
 
-**Version 1.3.1 (RSDS)** · GPL-3.0-only
+**Version 1.4.0 (RSDS)** · GPL-3.0-only
 
 [Download](../../releases/latest) · [Tutorial](docs/TUTORIAL.md) · [FAQ](docs/FAQ.md) · [Changelog](CHANGELOG.md)
 
@@ -62,26 +62,29 @@ Password fields and password managers are painted black before the picture of th
   about what it is doing now. Failed or silent bees are never hidden in a folded group.
 - **Dockable layout.** Drag panels into any arrangement, collapse them into edge tabs, pop them out to other monitors,
   and save layout profiles. The `planned.md` checklist has its own panel.
-- **Built-in interactive Browser.** A tabbed browser panel that both you and the models can use, with page
-  screenshots and annotations sent straight to chat.
+- **Built-in interactive Browser.** Tabs that you and the models share, with page screenshots and notes sent to chat.
 - **Quick Search and keybinds.** `Ctrl+K` finds any chat, project, panel or setting, every shortcut can be changed,
   and the app can run from the system tray and Start with Windows.
-- **Clean Alt-Tab.** One drawing pipeline for the whole window, and every animation pauses when you switch away, so no
-  stripe or flicker is left on screen.
+- **Clean Alt-Tab.** One drawing pipeline for the whole window, and every animation pauses when you switch away.
 
 ### Your tools and history
 
 - **Local Media Studio v2.** Plan a film as a storyboard, make picture batches on your own GPU with ComfyUI, upscale them,
   join clips into a reel and export with FFmpeg on the processor or the graphics card.
 - **Kling, Higgsfield, ComfyUI and Grok Build.** Built-in connections for each. A paid run always needs your own click.
-- **Chat import and export.** Import Claude Code, Codex and Antigravity chats with one click, keep them in sync
-  automatically, and Export as Markdown.
+- **Chat import and export.** Import Claude Code, Codex and Antigravity chats, keep them in sync, and Export as Markdown.
 - **Extensions and chat tools.** Skills, rule files, MCP servers with masked secrets, themes and Cross-CLI Bridges, plus
   attachments, sketches, a context meter and voice input.
 
 ## Screenshots — Complete Visual Tour
 
 Click any image to view full size. Every picture uses 100 % synthetic demo data.
+
+### New in v1.4 — Codex Lightning Mode & Collapsible Bees
+<table><tr>
+    <td width="50%"><img src="docs/screenshots/58-v140-codex-lightning.png" alt="Routing and Queen Speed settings with the Fast Coordinator on a Codex model and the Lightning Mode switch turned on, labeled Up to 2x speed - Uses more Codex quota"><br><sub><b>Codex Lightning Mode:</b> Faster Codex replies where your Codex supports it, set per model, council seat, department Lead or for all worker bees. It uses more Codex quota and is off until you switch it on.</sub></td>
+    <td width="50%"><img src="docs/screenshots/59-v140-collapsible-bees.png" alt="Main window with the Bees panel on the right: Queued Bees and Active Bees are folded, and the Active Bees heading still shows its count, one failed and one stalled bee"><br><sub><b>Bees bands that fold:</b> Queued Bees and Active Bees fold like Finished Bees and stay that way. A closed heading keeps its count and still warns about stalled or failed bees.</sub></td>
+</tr></table>
 
 ### New in v1.3 — Smooth Rolling Messages & Working Copies in Your Project
 <table><tr>

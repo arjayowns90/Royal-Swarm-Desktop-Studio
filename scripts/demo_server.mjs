@@ -94,10 +94,11 @@ export const DEFAULT_DEMO_NAMES = Object.freeze({ user: "Alex", projects: Object
 
 /**
  * Start the demo. Options: port, metricsOptions, serverOptions (merged last), tmpRoot (parent folder of the throwaway
- * data folder; default os.tmpdir()), names ({ user, projects: [main, ...others] }).
+ * data folder; default os.tmpdir()), names ({ user, projects: [main, ...others] }), codexSpeed (true = the demo Codex can do Lightning,
+ * from an invented model list in the demo folder).
  * Returns { app, url, dataDir, homeDir, projectDir, projectId, threadId, close }.
  */
-export async function startDemo({ port = 0, metricsOptions = {}, serverOptions = {}, tmpRoot = os.tmpdir(), names = DEFAULT_DEMO_NAMES, claudeVersion = "" } = {}) {
+export async function startDemo({ port = 0, metricsOptions = {}, serverOptions = {}, tmpRoot = os.tmpdir(), names = DEFAULT_DEMO_NAMES, claudeVersion = "", codexSpeed = false } = {}) {
   const N = { ...DEFAULT_DEMO_NAMES, ...names };
   const [mainName, ...otherNames] = N.projects?.length ? N.projects : DEFAULT_DEMO_NAMES.projects;
   // v1.2.26: projects live NEXT TO the data folder (a project inside Royal-Swarm's own dataDir is refused by the store)
@@ -109,6 +110,9 @@ export async function startDemo({ port = 0, metricsOptions = {}, serverOptions =
   fs.mkdirSync(dataDir, { recursive: true });
   const homeDir = path.join(baseDir, "home"); // synthetic, empty unless a caller seeds it
   fs.mkdirSync(homeDir, { recursive: true });
+  const codexCachePath = path.join(baseDir, "codex_models.json"); // never this PC's own Codex list
+  if (codexSpeed) fs.writeFileSync(codexCachePath, JSON.stringify({ models: [["gpt-6.3-astra", "GPT-6.3-Astra"], ["gpt-6.2-astra", "GPT-6.2-Astra"], ["gpt-6.2-sol", "GPT-6.2-Sol"]].map(([slug, display_name], i) => ({ slug, display_name, priority: i + 1, visibility: "list", supported_reasoning_levels: ["low", "medium", "high"].map((effort) => ({ effort })), additional_speed_tiers: ["fast"], service_tiers: [{ id: "priority", name: "Fast", description: "2x speed" }] })) }));
+  const demoProviders = codexSpeed ? { ...PROVIDERS, codex: { ...PROVIDERS.codex, codexServiceTier: true } } : PROVIDERS;
   const now = Date.now();
   const weekReset = now + 0.62 * WEEK; // ~Day 3 of 7 -> pace line at 38 %
   const fiveReset = now + 3 * H; // 2nd hour of the 5h window -> pace at 40 %
@@ -125,7 +129,8 @@ export async function startDemo({ port = 0, metricsOptions = {}, serverOptions =
   const app = await startServer({
     port, dataDir, swarmStatePath: path.join(dataDir, "shared-swarm.json"),
     runners: { ...runners, startRun: demoStartRun },
-    discover: async () => ({ at: Date.now(), clis: { claude: { cli: "claude", found: true, path: "demo", ...(claudeVersion ? { version: claudeVersion } : {}) }, codex: { cli: "codex", found: true, path: "demo" }, agy: { cli: "agy", found: true, path: "demo" }, qwen: { cli: "qwen", found: true, path: "demo" }, copilot: { cli: "copilot", found: false } }, local: { ollama: { reachable: true, models: PROVIDERS.ollama.models } }, providers: PROVIDERS }),
+    discover: async () => ({ at: Date.now(), clis: { claude: { cli: "claude", found: true, path: "demo", ...(claudeVersion ? { version: claudeVersion } : {}) }, codex: { cli: "codex", found: true, path: "demo" }, agy: { cli: "agy", found: true, path: "demo" }, qwen: { cli: "qwen", found: true, path: "demo" }, copilot: { cli: "copilot", found: false } }, local: { ollama: { reachable: true, models: PROVIDERS.ollama.models } }, providers: demoProviders }),
+    ...(codexSpeed ? { modelUpdaterOptions: { codexCachePath } } : {}),
     agyRunner: async () => agy,
     telemetryPaths: { claudeRl: path.join(dataDir, "rl-claude.json"), fableRl: path.join(dataDir, "rl-fable.json"), codexRl: path.join(dataDir, "rl-codex.json"), codexSessions: path.join(dataDir, "no-sessions"), ownClaudeRl: path.join(dataDir, "own-claude.json"), ownFableRl: path.join(dataDir, "own-fable.json"), browserUsage: path.join(dataDir, "browser-usage.json") },
     metricsOptions,

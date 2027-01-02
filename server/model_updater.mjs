@@ -15,7 +15,7 @@
 // coordinator with one widened follow-up live here too; "New models ready" notices are deduplicated in a ledger.
 import fs from "node:fs";
 import path from "node:path";
-import { isValidModelId, MODEL_EFFORTS, PROVIDER_CATALOG, CLI_MODELS, buildModelCatalog } from "./discovery.mjs";
+import { isValidModelId, MODEL_EFFORTS, PROVIDER_CATALOG, CLI_MODELS, SERVICE_TIERS, buildModelCatalog } from "./discovery.mjs";
 import { resolveSeatModel, cleanRevision, BUILTIN_MODEL_META, agyListsModel, agyFresh, compareSemver } from "./cli_models.mjs";
 import { seatToCli } from "./cli_lock.mjs";
 import { parseRepo, DEFAULT_REPO } from "./updater.mjs";
@@ -271,7 +271,24 @@ function codexLabel(displayName, slug) {
 }
 
 /**
- * Read Codex CLI's models cache. Read-only, never throws, never writes. Only slug / label / efforts survive (never the
+ * v1.4.0 (MOD-07): speed data comes only from Codex's own list on this PC. It never goes through metaCopy() / modelMetaFields(): a
+ * models.json from the internet uses those. This number marks a saved Codex list that was read with speed data; v1.3.1 wrote none.
+ */
+export const CODEX_SPEED_META_VERSION = 1;
+const SPEEDUP_RE = /^(2|1\.5)x speed(?:,|$)/;
+/** How much faster the Fast tier is: 2, 1.5 or null. Only the number leaves this function, never Codex's text. */
+function codexSpeedup(serviceTiers) {
+  const text = own((Array.isArray(serviceTiers) ? serviceTiers : []).find((t) => own(t, "name") === "Fast"), "description");
+  const m = typeof text === "string" ? SPEEDUP_RE.exec(text) : null;
+  return m ? Number(m[1]) : null;
+}
+function codexSpeed(tiers, speedup) {
+  const speedTiers = Object.freeze(SERVICE_TIERS.filter((t) => Array.isArray(tiers) && tiers.includes(t)));
+  return { speedTiers, speedup: speedTiers.length && (speedup === 2 || speedup === 1.5) ? speedup : null };
+}
+
+/**
+ * Read Codex CLI's models cache. Read-only, never throws, never writes. Only slug / label / efforts / speed survive (never the
  * file's identity / etag / client_version / model_messages). -> { ok: true, models, flagship } | { ok: false, error }
  */
 export function readCodexModelsCache(file) {
@@ -298,14 +315,14 @@ export function readCodexModelsCache(file) {
     const raw = Array.isArray(levels) ? levels.map((l) => (l && typeof l === "object" ? own(l, "effort") : l)) : [];
     const efforts = MODEL_EFFORTS.filter((e) => raw.includes(e));
     const pr = Number(own(m, "priority"));
-    rows.push({ slug, label: codexLabel(own(m, "display_name"), slug), efforts, priority: Number.isFinite(pr) ? pr : Number.MAX_SAFE_INTEGER, i: rows.length });
+    rows.push({ slug, label: codexLabel(own(m, "display_name"), slug), efforts, priority: Number.isFinite(pr) ? pr : Number.MAX_SAFE_INTEGER, i: rows.length, speed: codexSpeed(own(m, "additional_speed_tiers"), codexSpeedup(own(m, "service_tiers"))) });
   }
   rows.sort((a, b) => a.priority - b.priority || a.i - b.i);
   const seen = new Set(); const models = [];
   for (const r of rows) {
     if (seen.has(r.slug)) continue;
     seen.add(r.slug);
-    models.push(Object.freeze({ id: r.slug, label: r.label, efforts: Object.freeze(r.efforts), defaultEffort: r.efforts.includes("medium") ? "medium" : (r.efforts[0] ?? null) }));
+    models.push(Object.freeze({ id: r.slug, label: r.label, efforts: Object.freeze(r.efforts), defaultEffort: r.efforts.includes("medium") ? "medium" : (r.efforts[0] ?? null), ...r.speed }));
     if (models.length >= MAX_MODELS_PER_PROVIDER) break;
   }
   return { ok: true, models: Object.freeze(models), flagship: models[0]?.id ?? null };
@@ -432,6 +449,9 @@ export function buildOverlay({ codex = null, byok = null, remote = null, agy = n
     const m = meta[pid]?.[e.id] || e;
     list.push(Object.freeze({ model: e.id, label: e.label, efforts: Object.freeze([...(e.efforts || [])]), defaultEffort: e.defaultEffort ?? null, source, ...metaCopy(m) }));
   };
+  // v1.4.0 (MOD-07): per model of the Codex seat, built-in ones too, so this comes before add() leaves those out
+  const codexSpeedModels = dict();
+  for (const e of codex?.models || []) if (Array.isArray(e?.speedTiers)) codexSpeedModels[e.id] = Object.freeze(codexSpeed(e.speedTiers, e.speedup));
   for (const e of codex?.models || []) add("codex", e, "codex");
   const be = byokEntries(byok?.models);
   for (const pid of Object.keys(be)) for (const e of be[pid]) add(pid, e, "byok");
@@ -458,7 +478,7 @@ export function buildOverlay({ codex = null, byok = null, remote = null, agy = n
     codex: codex ? Object.freeze({ ok: true, checkedAt: Number(codex.readAt) || 0, models: Object.freeze((codex.models || []).map((m) => Object.freeze({ id: m.id }))) }) : null,
     agy: agy ? Object.freeze({ ok: true, checkedAt: Number(agy.checkedAt) || 0, models: Object.freeze((agy.models || []).map((m) => Object.freeze({ id: m.id, efforts: Object.freeze([...(m.efforts || [])]) }))), rawIds: Object.freeze([...(agy.rawIds || [])]) }) : null,
   });
-  return Object.freeze({ models, defaults, meta, evidence, catalogVersion: cat?.catalogVersion ?? null });
+  return Object.freeze({ models, defaults, meta, evidence, codexSpeedModels: Object.freeze(codexSpeedModels), catalogVersion: cat?.catalogVersion ?? null });
 }
 
 /**
@@ -488,6 +508,7 @@ export function seatCatalog(overlay) {
   return out;
 }
 
+const NO_SPEED = Object.freeze(dict());
 /**
  * Pure: providers -> new providers with { extraModels, model, label, modelSource } on each CLI seat. Never mutates its
  * input (a test `discover` may return one shared object). Local servers (and unknown seats) are returned as-is.
@@ -543,7 +564,7 @@ export function applyModelOverlay(providers, overlay, { pins = null, cliVersions
     const agyEv = overlay?.evidence?.agy;
     const unlisted = cliKey === "agy" && agyFresh(agyEv, now) ? [...builtinIds(id)].filter((m) => m && !agyListsModel(agyEv, m)) : [];
     const resolution = { source: modelSource, family: r.family, pinned: Boolean(pin), ...(r.pinUnavailable ? { pinUnavailable: true } : {}), ...(r.upgradeAvailable ? { upgradeAvailable: { ...r.upgradeAvailable } } : {}) };
-    out[id] = { ...p, extraModels: Object.freeze(extra), model, label, modelSource, modelResolution: Object.freeze(resolution), ...(blocked.length ? { blockedModels: Object.freeze(blocked) } : {}), ...(unlisted.length ? { unlistedModels: Object.freeze(unlisted) } : {}) };
+    out[id] = { ...p, extraModels: Object.freeze(extra), model, label, modelSource, modelResolution: Object.freeze(resolution), ...(id === "codex" ? { codexSpeedModels: overlay?.codexSpeedModels || NO_SPEED } : {}), ...(blocked.length ? { blockedModels: Object.freeze(blocked) } : {}), ...(unlisted.length ? { unlistedModels: Object.freeze(unlisted) } : {}) };
   }
   return out;
 }
@@ -555,12 +576,14 @@ const EMPTY_SECTIONS = Object.freeze({ remote: null, codex: null, byok: null, ag
 
 function validCodexSection(c) {
   if (!isPlain(c)) return null;
-  const models = normModelList(own(c, "models"), MAX_MODELS_PER_PROVIDER);
+  const marked = own(c, "speedMetaVersion") === CODEX_SPEED_META_VERSION;
+  const raw = own(c, "models"); const plain = normModelList(raw, MAX_MODELS_PER_PROVIDER); // same order and length as raw
+  const models = marked ? Object.freeze(plain.map((m, i) => Object.freeze({ ...m, ...codexSpeed(own(raw[i], "speedTiers"), own(raw[i], "speedup")) }))) : plain;
   for (const m of models) if (!CODEX_SLUG_RE.test(m.id)) throw reject("invalid codex slug");
   const fl = own(c, "flagship");
   const flagship = typeof fl === "string" && models.some((m) => m.id === fl) ? fl : (models[0]?.id ?? null);
   const readAt = Number(own(c, "readAt")) || 0;
-  return Object.freeze({ readAt, models, flagship });
+  return Object.freeze({ readAt, models, flagship, ...(marked ? { speedMetaVersion: CODEX_SPEED_META_VERSION } : {}) });
 }
 function validIdList(v) {
   if (v == null) return null;
@@ -619,10 +642,11 @@ export function loadOverlayCache(dataDir) {
 /** Save the cache (model ids, labels and a repo slug only) atomically. */
 export function saveOverlayCache(dataDir, cache) {
   const plainCatalog = (c) => (c ? { schema: 1, catalogVersion: c.catalogVersion, updatedAt: c.updatedAt, providers: Object.fromEntries(CATALOG_PROVIDERS.filter((id) => c.providers[id]).map((id) => [id, { default: c.providers[id].default, seatLabel: c.providers[id].seatLabel, models: c.providers[id].models.map((m) => ({ id: m.id, label: m.label, efforts: [...m.efforts], defaultEffort: m.defaultEffort, ...metaCopy(m) })) }])) } : null);
+  const speedKnown = cache?.codex?.speedMetaVersion === CODEX_SPEED_META_VERSION; // v1.4.0 (MOD-07)
   const out = {
     schema: 1, savedAt: Number(cache?.savedAt) || Date.now(),
     remote: cache?.remote ? { repo: cache.remote.repo, fetchedAt: cache.remote.fetchedAt, catalog: plainCatalog(cache.remote.catalog) } : null,
-    codex: cache?.codex ? { readAt: cache.codex.readAt, models: cache.codex.models.map((m) => ({ id: m.id, label: m.label, efforts: [...m.efforts], defaultEffort: m.defaultEffort })), flagship: cache.codex.flagship } : null,
+    codex: cache?.codex ? { readAt: cache.codex.readAt, models: cache.codex.models.map((m) => ({ id: m.id, label: m.label, efforts: [...m.efforts], defaultEffort: m.defaultEffort, ...(speedKnown ? codexSpeed(m.speedTiers, m.speedup) : {}) })), flagship: cache.codex.flagship, ...(speedKnown ? { speedMetaVersion: CODEX_SPEED_META_VERSION } : {}) } : null,
     byok: cache?.byok ? { fetchedAt: cache.byok.fetchedAt, models: { anthropic: cache.byok.models.anthropic ? [...cache.byok.models.anthropic] : null, openai: cache.byok.models.openai ? [...cache.byok.models.openai] : null } } : null,
     // v2.5.0 (DAT-04): ids / labels / efforts / timestamps only — never an exePath, env or credential
     agy: cache?.agy ? { checkedAt: Number(cache.agy.checkedAt) || 0, models: cache.agy.models.map((m) => ({ id: m.id, label: m.label, efforts: [...m.efforts], defaultEffort: m.defaultEffort })), rawIds: [...cache.agy.rawIds] } : null,
@@ -630,6 +654,23 @@ export function saveOverlayCache(dataDir, cache) {
   };
   writeJsonAtomic(cachePath(dataDir), out);
   return out;
+}
+
+/** A good read of Codex's own list as the section that is saved. */
+const codexSection = (read, readAt) => ({ readAt, models: read.models, flagship: read.flagship, speedMetaVersion: CODEX_SPEED_META_VERSION });
+
+/**
+ * v1.4.0 (MOD-07): the first start, new or after the update. A Codex list that is missing, empty or without speed data is read once from
+ * Codex's own file on this PC: no download, no other tool, no scan. -> the cache to use (the same one when there is nothing to do or the file is unreadable)
+ */
+export function addCodexSpeed(dataDir, cache, codexCachePath, { now = Date.now } = {}) {
+  if ((cache?.codex?.models?.length && cache.codex.speedMetaVersion === CODEX_SPEED_META_VERSION) || !codexCachePath) return cache;
+  const read = readCodexModelsCache(codexCachePath);
+  if (!read.ok) return cache;
+  const base = cache && typeof cache === "object" ? cache : {};
+  const t = now(); const next = { ...base, savedAt: t, codex: codexSection(read, t) };
+  try { saveOverlayCache(dataDir, next); } catch { /* read-only data folder: it counts for this session */ }
+  return next;
 }
 
 /** Pure: catalog entries whose key is in `after` and not in `before`. */
@@ -672,7 +713,7 @@ export async function refreshModels({ dataDir, state = null, keys = {}, fetchImp
 
   // Codex CLI cache: a fresh read replaces the saved copy; a failed read falls back to it.
   const cxv = cx.status === "fulfilled" ? cx.value : { ok: false, error: "invalid" };
-  const codexSec = cxv.ok ? { readAt: t, models: cxv.models, flagship: cxv.flagship } : prev.codex;
+  const codexSec = cxv.ok ? codexSection(cxv, t) : prev.codex;
 
   // Remote catalog: the saved copy is used only for the SAME repository.
   const rmv = rm.status === "fulfilled" ? rm.value : { ok: false, error: "failed" };

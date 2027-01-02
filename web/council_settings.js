@@ -3,7 +3,7 @@
 // The list of models, the reason beside each one that cannot sit now, and the defaults come from GET /api/v2/council/models.
 // The *Html functions are pure strings (unit-tested in Node); mountCouncilSettings() edits the dialog's draft, "Save changes" saves it.
 import { esc } from "./api.js";
-import { arr, effortOptionsHtml } from "./shared_utils.js";
+import { arr, effortOptionsHtml, keptServiceTier, lightningSwitchHtml, LIGHTNING_QUOTA, speedInfoOf } from "./shared_utils.js";
 import { COUNCIL_NAMES, effortText } from "./council_start.js";
 
 export const COUNCIL_ORDER = Object.freeze(["fac", "hc", "qrc"]);
@@ -14,6 +14,7 @@ const RECOMMEND = [["small", "Small, low-risk jobs"], ["normal", "Normal and ris
 const icon = (id) => `<svg class="cn-ico" aria-hidden="true"><use href="#i-${id}"/></svg>`;
 const keyOf = (s) => `${s.provider}::${s.model || ""}`;
 const seatsOn = (p) => arr(p?.seats).filter((s) => s.enabled !== false);
+const fastSeats = (p) => seatsOn(p).filter((s) => s.serviceTier === "fast").length; // v1.4.0 (MOD-07)
 /** The number of model turns, as the server counts them (council_presets.mjs councilTurns; a test keeps them equal). */
 export const turnsOf = (rounds, seats) => seats * (rounds > 1 ? rounds + 1 : 1);
 export const findModel = (groups, seat) => arr(groups).flatMap((g) => arr(g.models)).find((m) => m.key === keyOf(seat)) || null;
@@ -23,7 +24,7 @@ const seatLabel = (groups, seat) => findModel(groups, seat)?.label || (seat.mode
 /** "4 seats, High effort, 3 rounds, 16 model turns (12 when the builder sits out)". */
 export function presetSummary(p) {
   const n = seatsOn(p).length; const t = turnsOf(p.rounds, n);
-  return `${n} ${n === 1 ? "seat" : "seats"}, ${effortText(seatsOn(p))}, ${p.rounds} ${p.rounds === 1 ? "round" : "rounds"}, ${t} model turns${p.rounds === 1 ? " + Queen's summary" : ""}${n > MIN_SEATS ? ` (${turnsOf(p.rounds, n - 1)} when one builder sits out)` : ""}`;
+  return `${n} ${n === 1 ? "seat" : "seats"}, ${effortText(seatsOn(p))}, ${p.rounds} ${p.rounds === 1 ? "round" : "rounds"}, ${t} model turns${p.rounds === 1 ? " + Queen's summary" : ""}${n > MIN_SEATS ? ` (${turnsOf(p.rounds, n - 1)} when one builder sits out)` : ""}${fastSeats(p) ? `, ${fastSeats(p)} with Lightning` : ""}`;
 }
 
 /** The model list under a seat: grouped by CLI, with a search box. A model that cannot sit is greyed out and says why. */
@@ -42,10 +43,11 @@ function seatRowHtml(seat, { groups, open, query, error, locked }) {
   const efforts = m ? arr(m.efforts) : groups ? null : [seat.effort].filter(Boolean);
   const none = Array.isArray(efforts) && !efforts.length;
   const id = esc(seat.id);
+  const speed = groups ? speedInfoOf(m, seat.serviceTier === "fast") : { supported: seat.serviceTier === "fast", hint: LIGHTNING_QUOTA }; // the list is still loading
   return `<div class="cn-seat${seat.enabled === false ? " off" : ""}" data-cn-seat="${id}"><input type="checkbox" class="sw" data-cn-on="${id}" aria-label="Use ${esc(label)}"${seat.enabled === false ? "" : " checked"}>`
     + `<button type="button" class="cn-open" data-cn-open="${id}" aria-expanded="${Boolean(open)}"${m?.reason ? ` aria-describedby="cnWhy-${id}"` : ""}><span>${esc(label)}</span>${icon(open ? "chev-up" : "chev-down")}</button>`
     + `<select data-cn-effort="${id}" aria-label="Effort of ${esc(label)}"${none ? " disabled" : ""}>${none ? `<option value="">No effort setting</option>` : effortOptionsHtml(efforts, seat.effort || "")}</select>`
-    + `<button type="button" class="cn-x" data-cn-remove="${id}" aria-label="Remove ${esc(label)}"${locked ? " disabled" : ""}>${icon("x")}</button>${m?.reason ? `<small class="cn-why" id="cnWhy-${id}" data-cn-why>${esc(m.reason)}</small>` : ""}${open ? modelPickerHtml({ groups, query, current: keyOf(seat), error }) : ""}</div>`;
+    + `<button type="button" class="cn-x" data-cn-remove="${id}" aria-label="Remove ${esc(label)}"${locked ? " disabled" : ""}>${icon("x")}</button>${m?.reason ? `<small class="cn-why" id="cnWhy-${id}" data-cn-why>${esc(m.reason)}</small>` : ""}${lightningSwitchHtml(speed, seat, `data-cn-fast="${id}"`, { label: "Lightning" })}${open ? modelPickerHtml({ groups, query, current: keyOf(seat), error }) : ""}</div>`;
 }
 
 /** The whole page. ui: { kind, open: seatId | "+" | null, query, groups, error, note }. */
@@ -65,7 +67,7 @@ export function councilSettingsHtml(council, ui = {}) {
     + `<h4>Models and effort</h4><div class="cn-seats-l">${arr(p.seats).map((s) => seatRowHtml(s, { ...ui, open: ui.open === s.id, locked: s.enabled !== false && n <= MIN_SEATS })).join("")}</div>`
     + (adding ? `<div class="cn-seat add">${modelPickerHtml({ groups: ui.groups, query: ui.query, error: ui.error })}</div>` : "")
     + `<div class="cn-addrow"><button type="button" class="btn sm" data-cn-add aria-expanded="${adding}"${arr(p.seats).length >= MAX_SEATS ? " disabled" : ""}>${adding ? "Close the list" : "+ Add model"}</button><span class="muted">At least ${MIN_SEATS} models</span></div>`
-    + `${ui.note ? `<p class="hs-bad" role="alert">${esc(ui.note)}</p>` : ""}${seatsOn(p).some((s) => s.effort === "ultra") ? `<p class="cn-out" data-cn-ultra>${ULTRA_TEXT}</p>` : ""}</section></div>`;
+    + `${ui.note ? `<p class="hs-bad" role="alert">${esc(ui.note)}</p>` : ""}${seatsOn(p).some((s) => s.effort === "ultra") ? `<p class="cn-out" data-cn-ultra>${ULTRA_TEXT}</p>` : ""}${fastSeats(p) ? `<p class="cn-out" data-cn-lightning>Lightning: ${LIGHTNING_QUOTA} on every turn of its seat.</p>` : ""}</section></div>`;
 }
 
 /** The level a seat gets with a new model: its own when the model has it, else this council's default, else the model's top one (never Ultra by itself). */
@@ -93,7 +95,9 @@ export function mountCouncilSettings(host, { api, getCouncil, onChange = () => {
       p.seats.push({ id, provider: m.provider, model: m.model, effort: effortFor(m, base, base), enabled: true });
     } else {
       const s = p.seats.find((x) => x.id === id); if (!s) return;
+      const seatOf = (x) => ({ providerId: x.provider, model: x.model, serviceTier: x.serviceTier }); const keep = keptServiceTier(seatOf(s), seatOf(m), speedInfoOf(m).supported);
       Object.assign(s, { provider: m.provider, model: m.model, effort: effortFor(m, s.effort, base) });
+      if (!keep.serviceTier) delete s.serviceTier; // v1.4.0 (MOD-07): Object.assign alone would leave it on a model that cannot
     }
     ui.open = null; ui.query = ""; ui.note = "";
     changed(attr("data-cn-open", id));
@@ -116,6 +120,7 @@ export function mountCouncilSettings(host, { api, getCouncil, onChange = () => {
       if (!ui.note) s.enabled = t.checked;
       changed(attr("data-cn-on", s.id));
     } else if (t.matches("[data-cn-effort]")) { seat(t.dataset.cnEffort).effort = t.value || null; changed(attr("data-cn-effort", t.dataset.cnEffort)); }
+    else if (t.matches("[data-cn-fast]")) { const s = seat(t.dataset.cnFast); if (t.checked) s.serviceTier = "fast"; else delete s.serviceTier; changed(attr("data-cn-fast", s.id)); }
     else if (t.matches("[data-cn-recommend]")) { p.recommend = t.value; changed("[data-cn-recommend]"); }
   };
   host.oninput = (e) => {

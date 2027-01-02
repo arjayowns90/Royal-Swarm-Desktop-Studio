@@ -29,7 +29,7 @@ export function progressOf(run) {
   return {
     ...only(run, RUN_FIELDS), light: true, source: only(run.source, ["source", "target", "kind", "stage", "directiveIds"]),
     result: r && {
-      ...only(r, RESULT_FIELDS), seats: each(r.seats, (s) => only(s, ["id", "provider", "model", "label", "cli", "effort", "weight"])), excluded: each(r.excluded, (s) => only(s, ["id", "label", "reason", "builder"])),
+      ...only(r, RESULT_FIELDS), seats: each(r.seats, (s) => only(s, ["id", "provider", "model", "label", "cli", "effort", "serviceTier", "weight"])), excluded: each(r.excluded, (s) => only(s, ["id", "label", "reason", "builder"])),
       seatStates: Object.fromEntries(Object.entries(r.seatStates || {}).map(([id, s]) => [id, only(s, ["status", "round", "error", "failedRound"])])), failures: each(r.failures, (f) => only(f, ["seat", "round", "status", "reason"])),
       rounds: each(r.rounds, (x) => ({ round: x.round, outputs: each(x.outputs, (o) => ({ ...only(o, ["seat", "status", "error", "finalTurn"]), chars: lengthOf(o.text) })) })),
       ...(r.signoffs ? { signoffs: each(r.signoffs, (s) => only(s, ["seat", "status"])) } : {}), ...(r.summary ? { summary: { ...only(r.summary, ["label", "status", "error"]), chars: lengthOf(r.summary.text) } } : {}),
@@ -57,21 +57,21 @@ export function createCouncilService({ store, orch, studio, emit = () => {}, que
   /** Live quota, not only SAVE and sign-in: a pool that is at its cap or was turned away a moment ago cannot sit. */
   const quotaBlocked = (p) => Boolean(p) && (orch().quotaExcluded?.() || []).includes(p.id) || isExhausted(p, "worker", { ...(getState() || {}), providers: providersNow() });
 
-  /** HST-20: exactly what the user read in the warning: the request, who sits at which effort, and what it costs. */
-  const boundTo = ({ kind, ...request }, card) => crypto.createHash("sha256").update(JSON.stringify([request, card.seats.map((s) => [s.id, s.provider, s.model, s.effort]), card.rounds, card.turns, card.parts ?? null, card.frozen ?? null])).digest("hex");
+  /** HST-20: exactly what the user read in the warning: the request, who sits at which effort and speed (MOD-07), and what it costs. */
+  const boundTo = ({ kind, ...request }, card) => crypto.createHash("sha256").update(JSON.stringify([request, card.seats.map((s) => [s.id, s.provider, s.model, s.effort, s.serviceTier || null]), card.rounds, card.turns, card.parts ?? null, card.frozen ?? null])).digest("hex");
   function push(projectId, run) {
     if (run) emit("council_update", { projectId, run: progressOf(run) });
   }
 
   /** One turn of a seat or of the Queen through the shared launch path, as { ok, text, status, error }. */
-  async function turn({ provider, model, effort, strictEffort, prompt, limits, signal, runId, projectId, threadId, task, name, cwd = null, seatRole = "worker" }) {
+  async function turn({ provider, model, effort, serviceTier = null, strictEffort, prompt, limits, signal, runId, projectId, threadId, task, name, cwd = null, seatRole = "worker" }) {
     // v1.1.11 (WRK-42): the seats were picked when the council was called. One that is on SAVE by now answers nothing more, and
     // no other seat steps in. The Queen's own turns come through here too, as "head": she keeps her 98 % cap on Fable.
     const live = typeof routerState === "function" ? await Promise.resolve().then(routerState).catch(() => null) : null;
     const no = pickedSeatBlock(store.state?.priorities, live, provider, model || provider.model, seatRole);
     if (no) return { ok: false, text: "", status: "failed", final: true, error: /on SAVE$/.test(no) ? "Seat is on SAVE" : no };
     const r = await orch().runJobSeat({
-      provider, model, effort, strictEffort, limits, prompt, cwd: cwd || running.get(projectId)?.cwd || store.getProject(projectId)?.path, readOnly: true, projectId, threadId, role: "council", signal, task, skipQuotaOut: true, record: { name, councilRunId: runId },
+      provider, model, effort, serviceTier, strictEffort, limits, prompt, cwd: cwd || running.get(projectId)?.cwd || store.getProject(projectId)?.path, readOnly: true, projectId, threadId, role: "council", signal, task, skipQuotaOut: true, record: { name, councilRunId: runId },
     });
     store.recordDetachedUsage({ projectId, threadId, workerId: r.workerId, provider: provider.id, model: model || provider.model, taskType: "council", durationMs: r.durationMs, usage: r.usage });
     if (r.ok) return { ok: true, text: r.text, finalTurn: r.finalTurn === true };
@@ -157,7 +157,7 @@ export function createCouncilService({ store, orch, studio, emit = () => {}, que
     const p = providersNow();
     return {
       kind: picked.kind, name: picked.name, short: picked.short, stage: picked.stage, rounds: picked.rounds, turns: picked.turns, queenSummary: picked.queenSummary,
-      seats: picked.seats.map((s) => ({ id: s.id, label: s.label, cli: p[s.provider]?.label || s.provider, provider: s.provider, model: s.model, effort: s.effort })), out: picked.out,
+      seats: picked.seats.map((s) => ({ id: s.id, label: s.label, cli: p[s.provider]?.label || s.provider, provider: s.provider, model: s.model, effort: s.effort, ...(s.serviceTier ? { serviceTier: s.serviceTier } : {}) })), out: picked.out,
       canStart: picked.canStart && fit.ok, problem: picked.problem || fit.message || null, ultraNote: picked.seats.some((s) => s.effort === "ultra") ? ULTRA_NOTE : null,
     };
   };

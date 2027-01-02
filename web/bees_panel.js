@@ -9,7 +9,7 @@
 
 import { cliIconSvg, cliIconKey } from "./cli_icons.js";
 import { activityTiming, idleLabel, sanitizeActivityText, WORKER_STALL_SEC } from "./worker_activity.js";
-import { esc } from "./shared_utils.js";
+import { esc, lightningTagHtml } from "./shared_utils.js";
 
 // v2.14.0 (BEE-01): with `groups` (createBeeGroups() + groupContext()) the same cards fill four bands instead: Queen Bee of
 // the open chat (never scrolls away) -> Queued Bees -> Active Bees by Project > Department -> ONE global Finished Bees.
@@ -225,11 +225,12 @@ export function webTagHtml(w) {
 const STATUS_BADGE = { done: ["ok", "✓", "Done"], failed: ["bad", "✕", "Failed"], blocked: ["bad", "✕", "Blocked"], stopped: ["off", "•", "Stopped"] };
 
 /**
- * Full panel markup. opts: { color(pid), shortName(pid), fmtElapsed(ms), now, finishedOpen, finishedShown, finishedFilter }.
+ * Full panel markup. opts: { color(pid), shortName(pid), fmtElapsed(ms), now, finishedOpen, finishedShown, finishedFilter, queuedOpen, activeOpen }.
+ * v1.4.0: queuedOpen and activeOpen count only in the grouped panel (`groups`).
  * Live timers carry data-elapsed="<startedAt>" (ticked by the app once a second). v1.2.30: queued + buzzing bees are
  * always rendered in full; finished bees render `finishedShown` cards (default 50) of the (filtered) newest-first list.
  */
-export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => p, fmtElapsed = fmtDur, now = Date.now(), finishedOpen = true, finishedShown = FINISHED_PAGE, finishedFilter = "", queenLabel = "Fable 5.2 High", queenProviderId = "fable", queenEffort = "high", studio = null, groups = null } = {}) {
+export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => p, fmtElapsed = fmtDur, now = Date.now(), finishedOpen = true, finishedShown = FINISHED_PAGE, finishedFilter = "", queenLabel = "Fable 5.2 High", queenProviderId = "fable", queenEffort = "high", studio = null, groups = null, queuedOpen = true, activeOpen = true } = {}) {
   // v2.14.0: in the grouped panel the pinned Queen is the open chat's own, never the one of another project
   const { queen, queued, buzzing, finished } = beeSections(groups ? (Array.isArray(workers) ? workers : []).filter((w) => !isQueen(w) || (w?.threadId || null) === (groups.threadId || null)) : workers);
   const pill = (w, pid, label) => `<span class="bz-pill" style="--bc:${esc(color(pid))}"${w?.routingReason ? ` data-tip="${esc(w.routingReason)}"` : ""}>${esc(label || modelLabel(w, shortName))}</span>`;
@@ -244,7 +245,7 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
   if (queen && queen.status === "working") {
     queenCard = `<div class="bz-card bz-queen working" style="--bc:${esc(qColor)}" data-id="${esc(queen.id)}" data-tip="Inspect ${esc(beeDisplayName(queen))}">
       <div class="bz-av">${beeSprite(qColor, { size: 32, crown: true })}${effortChevrons(qEffort)}</div>
-      <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(queen))}</span>${webTagHtml(queen)}${pill(queen, qPid, qLabel)}</div>
+      <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(queen))}</span>${webTagHtml(queen)}${lightningTagHtml(queen.serviceTier)}${pill(queen, qPid, qLabel)}</div>
       <div class="bz-role">${esc(firstLine(queen.task && queen.task !== "queen" ? queen.task : "Reviewing worker results & escalations"))}</div></div>
       <div class="bz-right"><span class="bz-time" data-elapsed="${esc(queen.startedAt || "")}">${queen.startedAt ? esc(fmtElapsed(now - queen.startedAt)) : ""}</span><span class="bz-sub">reviewing</span></div></div>`;
   } else {
@@ -275,7 +276,7 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
   // 3. Buzzing now
   const buzzCard = (w) => `<div class="bz-card working${w.stopping ? " stopping" : ""}" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Inspect ${esc(beeDisplayName(w))} · ${esc(w.id)}">
         <div class="bz-av">${beeSprite(color(w.providerId), { size: 30 })}${effortChevrons(w.effort)}</div>
-        <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${directTagHtml(w)}${webTagHtml(w)}${pill(w, w.providerId)}</div>
+        <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${directTagHtml(w)}${webTagHtml(w)}${lightningTagHtml(w.serviceTier)}${pill(w, w.providerId)}</div>
         <div class="bz-role">${esc(firstLine(w.task))}</div>${waveNoteHtml(w)}<div class="bz-live" data-bz-live="${esc(w.id)}" aria-live="off">${esc(sanitizeActivityText(w.lastActivityText) || "Working…")}</div>${beeIdleHtml(w, now)}${beeCheckHtml(w)}${worktreeHtml(w)}</div>
         <div class="bz-right"><span class="bz-time" data-elapsed="${esc(w.startedAt || "")}">${w.startedAt ? esc(fmtElapsed(now - w.startedAt)) : ""}</span>${w.stopping ? `<button type="button" class="bz-btn bz-stop" data-stop="${esc(w.id)}" aria-label="Stopping ${esc(beeDisplayName(w))}" data-tip="Stopping…" disabled>…</button>` : `<button type="button" class="bz-btn bz-stop" data-stop="${esc(w.id)}" aria-label="Stop ${esc(beeDisplayName(w))}" data-tip="Stop this worker">■</button>`}</div></div>`;
   const buzzHtml = buzzing.length
@@ -288,7 +289,7 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
     const d = t0 && t1 && t1 >= t0 ? fmtDur(t1 - t0) : "—";
     return `<div class="bz-card fin ${esc(w.status)}" style="--bc:${esc(color(w.providerId))}" data-id="${esc(w.id)}" data-tip="Open ${esc(beeDisplayName(w))} in the Inspector · ${esc(w.id)}">
         <div class="bz-av"><span class="bz-badge-wrap">${beeSprite(color(w.providerId), { size: 24 })}<span class="bz-badge ${cls}" title="${label}">${mark}</span></span>${effortChevrons(w.effort)}</div>
-        <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${directTagHtml(w)}<span class="bz-dur">${esc(d)}</span></div>
+        <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(beeDisplayName(w))}</span>${directTagHtml(w)}${lightningTagHtml(w.serviceTier)}<span class="bz-dur">${esc(d)}</span></div>
         <div class="bz-row"><span class="bz-role">${esc(firstLine(w.summary || w.output || w.error || w.task, 70))}</span>${pill(w, w.providerId)}</div>${waveNoteHtml(w)}${worktreeHtml(w, { actions: true })}${snapshotHtml(w)}</div></div>`;
   };
 
@@ -307,7 +308,7 @@ export function beesHtml(workers, { color = () => "#f5b942", shortName = (p) => 
   if (groups) {
     // v1.1.4 (BEE-02): with older bees that are only counted, the field says how many it can really look through
     const listedFilter = n0(groups.dropped) ? filterHtml.replace(`placeholder="Filter ${finished.length} finished bees…"`, `placeholder="Filter the ${finished.length} listed bees…"`) : filterHtml;
-    return groupedHtml({ groups, studio, workers, queen, queued, buzzing, finished, matched, q, limit, finishedOpen, tallyHtml, filterHtml: listedFilter, queenCard, queuedCard, buzzCard, finCard, color, shortName, now });
+    return groupedHtml({ groups, studio, workers, queen, queued, buzzing, finished, matched, q, limit, queuedOpen, activeOpen, finishedOpen, tallyHtml, filterHtml: listedFilter, queenCard, queuedCard, buzzCard, finCard, color, shortName, now });
   }
   const step = Math.min(FINISHED_PAGE, remaining);
   const moreHtml = remaining > 0 ? `<div class="bz-more" data-bz-more><button type="button" class="bz-more-btn" data-more-finished data-tip="Render the next ${step} finished bees">Show ${step} more <span class="bz-more-n">(${remaining} remaining)</span></button>`
@@ -542,14 +543,15 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /**
  * The four bands of the panel. groups: { view: createBeeGroups(), threadId, projects, threads, summaries, dropped, studioOn(pid) }.
- * Folded projects and the closed archive render no bee at all, so hundreds of finished bees cost one heading.
+ * Folded projects and closed bands render no bee at all, so hundreds of finished bees cost one heading.
  */
-function groupedHtml({ groups, studio, workers, queen, queued, buzzing, finished, matched, q, limit, finishedOpen, tallyHtml, filterHtml, queenCard, queuedCard, buzzCard, finCard, color, shortName, now }) {
+function groupedHtml({ groups, studio, workers, queen, queued, buzzing, finished, matched, q, limit, queuedOpen = true, activeOpen = true, finishedOpen, tallyHtml, filterHtml, queenCard, queuedCard, buzzCard, finCard, color, shortName, now }) {
   const { view } = groups;
   const place = beePlacer(groups);
   const order = new Map((groups.projects || []).map((p, i) => [p.id, i]));
   const byProject = (a, b) => (a.pid === NO_PROJECT ? 1 : 0) - (b.pid === NO_PROJECT ? 1 : 0) || (order.get(a.pid) ?? 1e9) - (order.get(b.pid) ?? 1e9);
-  const head = (key, n) => `<div class="bz-sec-h" data-sec-h="${key}">${GROUP_LABELS[key]}${n == null ? "" : ` <span class="bz-n">(${n})</span>`}</div>`;
+  /** v1.4.0: a band that folds. Closed, its html is empty and the heading stands alone. */
+  const band = (key, what, n, open, html, warn = "") => `<section class="bz-sec${open ? "" : " closed"}" data-sec="${key}"><button type="button" class="bz-sec-h bz-sec-toggle" data-sec-h="${key}" data-toggle-band="${key}" data-bz-keep="${key}" aria-expanded="${open}" data-tip="${open ? "Close" : "Open"} the list of ${what} bees"><span class="bz-caret" aria-hidden="true">${open ? "▾" : "▸"}</span> ${GROUP_LABELS[key]} <span class="bz-n">(${n})</span>${warn}</button>${html}</section>`;
   const where = (at) => `<div class="bz-where">${esc(at.dname ? `${at.pname} / ${at.dname}` : at.pname)}</div>`;
   const hs = studio && studio.enabled === true ? studio : null;
   const activePid = view.active();
@@ -562,7 +564,7 @@ function groupedHtml({ groups, studio, workers, queen, queued, buzzing, finished
         <div class="bz-main"><div class="bz-row"><span class="bz-name">${esc(firstLine([t.name, t.title].filter(Boolean).join(": ")) || "Task")}</span></div>
         ${where({ pname: x.pname, dname: t.dept?.name || "Department" })}<div class="bz-role bz-wait">${t.kind === "department" ? "Waiting for another department" : "Waiting for its turn"}</div></div></div>`).join("")
     + (x.more ? `<div class="bz-empty slim">+${x.more} more waiting in ${esc(x.pname)}</div>` : "")).join("");
-  const queuedHtml = queued.length || waitingN ? `<div class="bz-list">${queued.map((w) => queuedCard(w, where(place(w)))).join("")}${waitingHtml}</div>` : `<div class="bz-empty slim">No bees are waiting.</div>`;
+  const queuedHtml = !queuedOpen ? "" : queued.length || waitingN ? `<div class="bz-list">${queued.map((w) => queuedCard(w, where(place(w)))).join("")}${waitingHtml}</div>` : `<div class="bz-empty slim">No bees are waiting.</div>`;
 
   // Active Bees: Project > Department
   const live = groupBees(buzzing, place);
@@ -593,7 +595,11 @@ function groupedHtml({ groups, studio, workers, queen, queued, buzzing, finished
     return `<div class="bz-proj${open ? " open" : ""}" data-bz-proj="${id}"><div class="bz-proj-h"><button type="button" class="bz-proj-t" data-proj-toggle="${id}" data-bz-keep="proj:${id}" aria-expanded="${open}"><span class="bz-caret" aria-hidden="true">${open ? "▾" : "▸"}</span><span class="bz-proj-name">${esc(g.pname)}</span>${warn}<span class="bz-proj-n${g.bees.length ? " on" : ""}">${g.bees.length} working</span></button>`
       + `<button type="button" class="bz-pin${pinned ? " on" : ""}" data-proj-pin="${id}" data-bz-keep="pin:${id}" aria-pressed="${pinned}" aria-label="${pinned ? "Unpin" : "Keep open"}: ${esc(g.pname)}" data-tip="${pinned ? "Pinned open. Click to unpin." : "Keep this project open when you switch chats"}">${PIN_ICON}</button></div>${body}</div>`;
   };
-  const activeHtml = live.size ? [...live.values()].sort(byProject).map(projectHtml).join("") : `<div class="bz-empty">No bees are working right now.</div>`;
+  // v1.4.0: closed, the heading says what the project rows would have said
+  const failedN = [...failed.values()].reduce((n, x) => n + x.n, 0); const stalledN = buzzing.filter((w) => isStalledBee(w, now)).length;
+  const activeWarn = activeOpen ? "" : (failedN ? ` <span class="bz-proj-warn bad" data-sec-warn="failed" data-tip="Failed in the last 30 minutes. Open the list to see where.">${failedN} failed</span>` : "")
+    + (stalledN ? ` <span class="bz-proj-warn" data-sec-warn="stalled" data-tip="No sign of life for a while">${stalledN} stalled</span>` : "");
+  const activeHtml = !activeOpen ? "" : live.size ? [...live.values()].sort(byProject).map(projectHtml).join("") : `<div class="bz-empty">No bees are working right now.</div>`;
 
   // Finished Bees: one archive for every project, drawn only as far as it is opened
   const older = n0(groups.dropped); const total = finished.length + older; // older: only counted, their records are gone
@@ -614,10 +620,10 @@ function groupedHtml({ groups, studio, workers, queen, queued, buzzing, finished
     : `${tallyHtml}${filterHtml}${olderHtml}${matched.length ? [...groupBees(matched, place).values()].sort(byProject).map(finProject).join("") : `<div class="bz-empty slim">No finished bees match “${esc(q)}”.</div>`}`;
   const finCount = older ? `${finished.length.toLocaleString("en-US")} listed · ${total.toLocaleString("en-US")} all time` : String(total);
 
-  return `<section class="bz-sec" data-sec="queen">${head("queen", null)}${queenCard}</section>`
+  return `<section class="bz-sec" data-sec="queen"><div class="bz-sec-h" data-sec-h="queen">${GROUP_LABELS.queen}</div>${queenCard}</section>`
     + `<div class="bz-scroll bz-bands" data-bz-scroll>`
-    + `<section class="bz-sec" data-sec="queued">${head("queued", queued.length + waitingN)}${queuedHtml}</section>`
-    + `<section class="bz-sec" data-sec="buzzing">${head("buzzing", buzzing.length)}${activeHtml}</section>`
+    + band("queued", "waiting", queued.length + waitingN, queuedOpen, queuedHtml)
+    + band("buzzing", "working", buzzing.length, activeOpen, activeHtml, activeWarn)
     + `<section class="bz-sec${finishedOpen ? "" : " closed"}" data-sec="finished"><button type="button" class="bz-sec-h bz-sec-toggle" data-sec-h="finished" data-toggle-finished data-bz-keep="finished" aria-expanded="${finishedOpen}" data-tip="${finishedOpen ? "Close" : "Open"} the list of every project"><span class="bz-caret" aria-hidden="true">${finishedOpen ? "▾" : "▸"}</span> ${GROUP_LABELS.finished} <span class="bz-n">(${finCount})</span></button>${finHtml}</section></div>`
     + groupedStripHtml({ queen, queued: queued.length + waitingN, active: buzzing.length, done: total });
 }

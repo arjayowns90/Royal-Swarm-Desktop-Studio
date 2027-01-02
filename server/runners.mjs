@@ -17,7 +17,7 @@ import { deniedPathOf } from "./tool_denied.mjs"; // v2.12.2 (WRK-30)
 import { QUEEN_READ_MAX_TOKENS, transcriptRoots } from "./queen_reads.mjs"; // v1.1.1 (CTX-08)
 import { stripAccessToken, resolveDirectCommand, wrapWithExecHelper, execHidden, execHiddenAsync, psHiddenArgs, withCodexGitKeys, withSafeGitDirs, withZeroFlashEnv } from "./subprocess.mjs";
 import { ceilingEnv } from "./internal_dirs.mjs"; // HST-36
-import { isValidModelId, MODEL_ID_RE } from "./discovery.mjs";
+import { codexFastModel, isValidModelId, MODEL_ID_RE, SERVICE_TIERS } from "./discovery.mjs";
 import { getExtraCliSpec } from "./extra_clis.mjs"; // v2.4 Wave C2: Cursor CLI / Grok Build adapters (stdin-only)
 import { ACCOUNT_PROVIDERS, accountEnvNames } from "./account_pool.mjs"; // v2.4 Wave C2: per-run pooled account config dir
 import { createActivityMonitor, createActivityTracker, createAwakeClock, createPollClassifier, deadlineError, pollError, sleepGap, watchTick } from "./run_watch.mjs"; // v2.8.3 (WRK-24)
@@ -1035,12 +1035,25 @@ export async function probeCodexSubagentFeatures(binPath, { execImpl = execHidde
  */
 export const codexWebArgs = (web) => ["-c", `web_search="${web === true ? "live" : "disabled"}"`];
 
+export { SERVICE_TIERS }; // v1.4.0 (MOD-07): one list, kept beside the model catalog
+/**
+ * v1.4.0 (MOD-07): the service tier of a run as a config override, the same words for `exec` and `exec resume`. A build that proved it
+ * (`provider.codexServiceTier`) always hears fast or default, so a tier in the user's own config.toml never speeds up a run nobody asked
+ * for. Every other build gets nothing. Codex takes the `--service-tier` option on a new run only, so that option is never used.
+ */
+export const codexServiceTierArgs = ({ serviceTier = null, supported = false } = {}) => (supported === true ? ["-c", `service_tier="${SERVICE_TIERS.includes(serviceTier) ? serviceTier : "default"}"`] : []);
+/** v1.4.0 (MOD-07): the service tier a run really asks for ("fast"), or null. The model must be the exact one that runs: a name proves nothing. */
+export function sentServiceTier(provider, model, wanted) {
+  if (provider?.runner !== "codex" || provider.codexServiceTier !== true || wanted !== "fast") return null;
+  return codexFastModel(provider, model) ? "fast" : null;
+}
+
 /** v1.2.0 (CTX-12): the configured window and Codex's own compact point at 90% of it, for `exec` and `exec resume` alike. */
 export const codexWindowArgs = (n) => (Number.isSafeInteger(n) && n > 0 ? ["-c", `model_context_window=${n}`, "-c", `model_auto_compact_token_limit=${Math.floor(n * 0.9)}`] : []);
-export function buildCodexArgs({ model, effort, readOnly, resume, cwd, disableFeatures = [], effortFlag = true, web = false, contextTokens = null }) {
+export function buildCodexArgs({ model, effort, readOnly, resume, cwd, disableFeatures = [], effortFlag = true, web = false, contextTokens = null, serviceTier = null, serviceTierSupported = false }) {
   // v2.13.0 (MOD-06): `--effort` is Codex's own flag; only a build that positively lacks it still gets the old config key
   const level = codexEffort(model || "gpt-6.3-astra", effort);
-  const common = [...codexWebArgs(web), ...disableFeatures.filter((n) => CODEX_SUBAGENT_FEATURES.includes(n)).flatMap((n) => ["--disable", n]), "--json", "--skip-git-repo-check", "-m", model || "gpt-6.3-astra", ...(effortFlag === false ? ["-c", `model_reasoning_effort="${level}"`] : ["--effort", level]), ...codexWindowArgs(contextTokens)];
+  const common = [...codexWebArgs(web), ...codexServiceTierArgs({ serviceTier, supported: serviceTierSupported }), ...disableFeatures.filter((n) => CODEX_SUBAGENT_FEATURES.includes(n)).flatMap((n) => ["--disable", n]), "--json", "--skip-git-repo-check", "-m", model || "gpt-6.3-astra", ...(effortFlag === false ? ["-c", `model_reasoning_effort="${level}"`] : ["--effort", level]), ...codexWindowArgs(contextTokens)];
   // v1.2.5: `exec resume` keeps the sandbox through a config override (read-only Queen stays read-only).
   if (resume)
     return ["exec", "resume", resume, ...common, "-c", `sandbox_mode="${readOnly ? "read-only" : "workspace-write"}"`, "-"];
@@ -1114,7 +1127,7 @@ export function argvLength(file, args = []) { return [file, ...args].reduce((n, 
  * this, so tests can check every provider / model without a real CLI. Prompts ride on stdin for claude / agy / codex /
  * qwen; Copilot / Aider / OpenCode get a temp prompt file past ARGV_PROMPT_MAX (caller must promptFile.cleanup()).
  */
-export function buildRunInvocation({ provider, fullPrompt = "", model = "", effort = "medium", readOnly = false, resume = null, addDirs = [], cwd, web = false, tmpDir, noSubagents = false, readOnlyDirs = [], disableFeatures = [], configDir = null, maxTurns = 0, noTools = false, contextTokens = null, queenReads = false } = {}) {
+export function buildRunInvocation({ provider, fullPrompt = "", model = "", effort = "medium", readOnly = false, resume = null, addDirs = [], cwd, web = false, tmpDir, noSubagents = false, readOnlyDirs = [], disableFeatures = [], configDir = null, maxTurns = 0, noTools = false, contextTokens = null, queenReads = false, serviceTier = null } = {}) {
   const text = String(fullPrompt || "");
   const autocompact = provider?.claudeAutocompact === true ? contextTokens : null; // v1.2.0 (CTX-12): only a build whose --help lists it
   const long = text.length > ARGV_PROMPT_MAX;
@@ -1130,7 +1143,7 @@ export function buildRunInvocation({ provider, fullPrompt = "", model = "", effo
       break;
     case "agy": args = buildAgyArgs({ model, effort, readOnly, resume, addDirs, planMode: provider.agyPlanMode }); stdinText = agyStdinLine(text); parserKind = "agy"; break; // v2.4.1: prompt over stdin as one stream-json user event
     case "codex":
-      args = buildCodexArgs({ model, effort, readOnly, resume, cwd, disableFeatures, effortFlag: provider.codexEffortFlag, contextTokens, web: web === true });
+      args = buildCodexArgs({ model, effort, readOnly, resume, cwd, disableFeatures, serviceTier: sentServiceTier(provider, model || "gpt-6.3-astra", serviceTier), serviceTierSupported: provider.codexServiceTier === true, effortFlag: provider.codexEffortFlag, contextTokens, web: web === true });
       parserKind = "codex";
       break;
     case "qwen":
@@ -1715,7 +1728,7 @@ export function resolveReadOnly(readOnly, provider = {}) {
  * v1.1.1 activityThinker: this run only reads and thinks, so new thinking counts as work (see createActivityMonitor);
  * maxStallExtensions: how many more silence windows a busy process tree may get.
  */
-export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, maxRunMs = 0, pollStallMs = null, pollStreakMin = 3, watchTickMs = null, activityCheckMs = 0, onActivityCheck = null, activityThinker = false, maxStallExtensions = STALL_MAX_EXTENSIONS, checkActivity = null, firstTokenGraceMs = null, browserScope = null, browserTabKey = null, imageWorkerId = null, accountEnv = null, checkPermission = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [], maxTurns = 0, noTools = false, contextTokens = null, queenReads = false } = {}) {
+export function startRun({ provider, prompt, cwd = process.cwd(), model, effort, readOnly, resume = null, addDirs = [], system = "", onEvent, fetchImpl, web = false, stallTimeoutMs = 0, maxRunMs = 0, pollStallMs = null, pollStreakMin = 3, watchTickMs = null, activityCheckMs = 0, onActivityCheck = null, activityThinker = false, maxStallExtensions = STALL_MAX_EXTENSIONS, checkActivity = null, firstTokenGraceMs = null, browserScope = null, browserTabKey = null, imageWorkerId = null, accountEnv = null, checkPermission = null, noSubagents = false, readOnlyDirs = [], disableFeatures = [], maxTurns = 0, noTools = false, contextTokens = null, queenReads = false, serviceTier = null } = {}) {
   if (!provider) throw new Error("provider required");
   // v1.2.6 explicit per-run model override (Direct model chat): strictly validated, never a flag-looking value.
   if (model != null && model !== "" && !isValidModelId(model)) throw new Error("invalid model id");
@@ -1753,7 +1766,7 @@ export function startRun({ provider, prompt, cwd = process.cwd(), model, effort,
   if (!provider.binPath) throw new Error(`${provider.id}: CLI not installed`);
   if (m && !isValidModelId(m)) throw new Error("invalid model id"); // a CLI argument: never flag-looking
   // v1.2.33: one shared builder (prompt over stdin, or a temp prompt file for long Copilot / Aider / OpenCode prompts)
-  const { args, stdinText, parserKind, promptFile } = buildRunInvocation({ provider, fullPrompt, model: m, effort: eff, readOnly: ro, resume, addDirs, cwd, web, noSubagents, readOnlyDirs, disableFeatures, configDir: sanitizeAccountEnv(accountEnv).CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || null, maxTurns, noTools, contextTokens, queenReads });
+  const { args, stdinText, parserKind, promptFile } = buildRunInvocation({ provider, fullPrompt, model: m, effort: eff, readOnly: ro, resume, addDirs, cwd, web, noSubagents, readOnlyDirs, disableFeatures, configDir: sanitizeAccountEnv(accountEnv).CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || null, maxTurns, noTools, contextTokens, queenReads, serviceTier });
   const cleanupPrompt = () => promptFile?.cleanup();
   const activity = createActivityTracker({ thinker: activityThinker });
   const parser = createStreamParser(parserKind, { activity, model: m });

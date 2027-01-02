@@ -667,7 +667,7 @@ describe("v1.2.15 real headless Chrome: Start / Pause, Stop button, lightbox, sp
     demo.app.broadcast("queen_busy", { threadId: ids.many, busy: false });
     await page.waitFor(`document.querySelector("#btnStartPause .lbl").textContent === "Start"`, 3000);
     demo.app.store.setProtocol("wind_down");
-    await page.waitFor(`document.querySelector("#btnStartPause .lbl").textContent === "Start"`, 3000);
+    await page.waitFor(`document.querySelector('#protoSeg button[data-p="wind_down"]')?.classList.contains("on") && document.querySelector("#btnStartPause .lbl").textContent === "Start"`, 3000);
     await page.evaluate(`document.getElementById("btnStartPause").click(); true`);
     await waitFor(() => demo.app.store.getProtocol() === "normal", { what: "Start while paused resumes" });
     // v2.4.5: the demo planned.md has an open wave, so Start while paused ALSO resumes the whole-plan run (WRK-12) and

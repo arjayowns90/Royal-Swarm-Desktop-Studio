@@ -22,7 +22,7 @@ import { createStudioTab } from "./studio_hive_view.js"; // v2.6.0 Studio tab: H
 import { createStudioSetup, askMidJob, studioError } from "./studio_setup.js";
 import { createProjectWizard } from "./project_wizard.js";
 import { createStudioCards } from "./hill_card.js";
-import { EFFORT_NAMES, EFFORT_SHORT } from "./shared_utils.js";
+import { EFFORT_NAMES, EFFORT_SHORT, lightningTagHtml } from "./shared_utils.js";
 import { createPivotCard } from "./pivot_card.js";
 import { createFileCheckCards } from "./file_check_card.js"; // v2.12.2 (HST-17)
 import { createPressGuard } from "./press_guard.js"; // v1.1.1 (MNU-17)
@@ -2689,7 +2689,7 @@ function workerCard(w, text, { live = false, usage = null, meta = null } = {}) {
   const status = w?.status && w.status !== "working" ? ` · ${w.status}` : "";
   const actHtml = !live && meta ? stepsHtml(meta) : "";
   return `<div class="wcard${expandedWorkerCards.has(key) ? "" : " collapsed"}" style="--wc:${esc(providerColor(pid))}" data-card="${esc(key)}">
-    <div class="wcard-h"><svg><use href="#i-bee"/></svg><span class="wcard-name"${w?.id ? ` data-tip="${esc(w.id)}"` : ""}>${esc(name)}</span>${pid ? `<span class="cli-badge" data-cli="${esc(cliIconKey(pid))}">${cliBadgeHtml(cliIconKey(pid), appearance.cliIcons, { size: 14 })}</span>` : ""}<span class="wcard-prov">${esc(longName(pid))}</span><span class="wcard-time" data-elapsed="${esc(w?.status === "working" ? w.startedAt : "")}">${esc(el)}${esc(status)}</span>${usagePillHtml(usage)}</div>
+    <div class="wcard-h"><svg><use href="#i-bee"/></svg><span class="wcard-name"${w?.id ? ` data-tip="${esc(w.id)}"` : ""}>${esc(name)}</span>${pid ? `<span class="cli-badge" data-cli="${esc(cliIconKey(pid))}">${cliBadgeHtml(cliIconKey(pid), appearance.cliIcons, { size: 14 })}</span>` : ""}<span class="wcard-prov">${esc(longName(pid))}</span>${lightningTagHtml(meta?.serviceTier || w?.serviceTier)}<span class="wcard-time" data-elapsed="${esc(w?.status === "working" ? w.startedAt : "")}">${esc(el)}${esc(status)}</span>${usagePillHtml(usage)}</div>
     <div class="wcard-b">${live ? `<div>${esc(w?.task || "")}</div>` : ""}${actHtml}${md(text)}</div></div>`;
 }
 
@@ -2783,7 +2783,7 @@ function renderChat(force = false) {
     } else if (m.role === "queen") {
       // v1.2.5: borderless left-aligned reply; who answered sits in the small footer, not a header
       const prov = m.meta?.providerId && m.meta.providerId !== "fable" ? longName(m.meta.providerId) : "Fable 5.2 High";
-      const badge = `<span class="mf-who queen"><svg><use href="#i-bee"/></svg>Queen Bee · ${queenTierBadge(m.meta, prov)}${m.meta?.review ? (m.meta?.failureReview ? " · failure review" : " · review") : ""}</span>`;
+      const badge = `<span class="mf-who queen"><svg><use href="#i-bee"/></svg>Queen Bee · ${queenTierBadge(m.meta, prov)}${lightningTagHtml(m.meta?.serviceTier)}${m.meta?.review ? (m.meta?.failureReview ? " · failure review" : " · review") : ""}</span>`;
       const canRegen = prevUser[mi] >= 0;
       html.push(`<div class="msg queen" data-mi="${mi}"><div class="msg-body">${stepsHtml(m.meta)}${memoMsgMd(m, m.text)}${stepChecklistHtml(m)}</div>${msgFootHtml(mi, m, badge, { canRegen })}</div>`);
       const pills = cpPillsHtml(m); // v1.2.5 Wave 3: this turn changed files -> View turn diff / ↩ Undo changes row
@@ -2821,7 +2821,7 @@ function renderChat(force = false) {
       // v1.2.6 Direct model reply: a plain chat reply; the footer names the exact CLI + model + effort that answered
       const key = cliIconKey(m.meta.providerId || "");
       const eff = EFFORT_SHORT[m.meta.effort] || "";
-      const badge = `<span class="mf-who direct" style="--wc:${esc(providerColor(m.meta.providerId || ""))}"><span class="cli-badge" data-cli="${esc(key)}">${cliBadgeHtml(key, appearance.cliIcons, { size: 14 })}</span>${esc([m.meta.modelLabel || m.meta.model || longName(m.meta.providerId || ""), eff].filter(Boolean).join(" · "))}<span class="direct-tag">Direct</span>${m.meta.stopped ? " · stopped" : ""}</span>`;
+      const badge = `<span class="mf-who direct" style="--wc:${esc(providerColor(m.meta.providerId || ""))}"><span class="cli-badge" data-cli="${esc(key)}">${cliBadgeHtml(key, appearance.cliIcons, { size: 14 })}</span>${esc([m.meta.modelLabel || m.meta.model || longName(m.meta.providerId || ""), eff].filter(Boolean).join(" · "))}<span class="direct-tag">Direct</span>${lightningTagHtml(m.meta.serviceTier)}${m.meta.stopped ? " · stopped" : ""}</span>`;
       const canRegen = prevUser[mi] >= 0;
       html.push(`<div class="msg queen direct" data-mi="${mi}"><div class="msg-body">${stepsHtml(m.meta)}${memoMsgMd(m, m.text)}${attHtml(m)}</div>${msgFootHtml(mi, m, badge, { canRegen })}</div>`);
       const pills = cpPillsHtml(m);
@@ -7222,6 +7222,8 @@ function renderWave() {
 // ==== Bees panel and key numbers — who works, who waits, who is done ====
 // v2.14.0 (BEE-01) Bees panel: Queen Bee -> Queued Bees -> Active Bees by Project > Department -> Finished Bees (web/bees_panel.js).
 let beesFinishedOpen = localStorage.getItem("hmd_bees_finished") === "1"; // closed until the user opens it
+let beesQueuedOpen = localStorage.getItem("hmd_bees_queued") !== "0"; // v1.4.0: open until the user closes it
+let beesActiveOpen = localStorage.getItem("hmd_bees_active") !== "0"; // the same; only a click changes either
 const beesView = createBeeGroups({ storage: localStorage });
 let beesFollowed = null; // the chat whose project is open; null = open it again (the user clicked a chat)
 let beesWarned = ""; // what the last render warned about
@@ -7282,7 +7284,7 @@ function renderBees() {
   const workers = liveBees();
   beesWarned = beeWarnKey(workers);
   const seat = queenSeat();
-  const changed = setHtml($("#bees"), beesHtml(workers, { color: providerColor, shortName, fmtElapsed, finishedOpen: beesFinishedOpen, finishedShown: beesFinishedShown, finishedFilter: beesFinishedFilter, queenLabel: seat.label, queenProviderId: seat.pid, queenEffort: seat.effort, studio: beesStudio(), groups: beesGroups() }));
+  const changed = setHtml($("#bees"), beesHtml(workers, { color: providerColor, shortName, fmtElapsed, queuedOpen: beesQueuedOpen, activeOpen: beesActiveOpen, finishedOpen: beesFinishedOpen, finishedShown: beesFinishedShown, finishedFilter: beesFinishedFilter, queenLabel: seat.label, queenProviderId: seat.pid, queenEffort: seat.effort, studio: beesStudio(), groups: beesGroups() }));
   if (changed && f) { // a re-render replaced the filter box: keep typing where the caret was
     const nf = root.querySelector(fSel);
     if (nf) {
@@ -7410,6 +7412,13 @@ $("#bees").addEventListener("click", (e) => {
   }
   if (e.target.closest("[data-studio-setup]")) {
     studioSetup.open();
+    return;
+  }
+  const band = e.target.closest("[data-toggle-band]")?.dataset.toggleBand;
+  if (band === "queued" || band === "buzzing") {
+    const open = band === "queued" ? (beesQueuedOpen = !beesQueuedOpen) : (beesActiveOpen = !beesActiveOpen);
+    try { localStorage.setItem(band === "queued" ? "hmd_bees_queued" : "hmd_bees_active", open ? "1" : "0"); } catch { /* storage blocked */ }
+    renderBees();
     return;
   }
   if (e.target.closest("[data-toggle-finished]")) {

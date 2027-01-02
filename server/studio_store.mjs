@@ -12,6 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { endOpenRecords } from "./council_end.mjs";
 import { inTransaction, recordUsageEvent } from "./db_store.mjs";
+import { savedServiceTier } from "./discovery.mjs"; // v1.4.0 (MOD-07)
 import { defaultCaseInsensitive, normalizeDeptPath, validateOwnership } from "./studio_ownership.mjs";
 
 export { recordUsageEvent };
@@ -141,7 +142,9 @@ export function createStudioStore(db, { dataDir = null, now = Date.now, exists =
   const patchRow = (table, key) => (id, patch = {}) => (touch(table, id, patch) ? { ok: true, [key]: get(table, id) } : err("not_found"));
 
   // ---------------------------------------------------------------------------------------------- departments
-  const deptOf = (d) => d && { ...d, archived: d.archivedAt != null };
+  /** v1.4.0 (MOD-07): a damaged Lightning wish in a saved pin is dropped; the model the user pinned stays. */
+  const pinOf = (pin) => { if (!pin || typeof pin !== "object" || !("serviceTier" in pin)) return pin; const { serviceTier, ...slot } = pin; return { ...slot, ...savedServiceTier(serviceTier, slot.providerId) }; };
+  const deptOf = (d) => d && { ...d, modelPin: pinOf(d.modelPin), archived: d.archivedAt != null };
   const getDepartment = (id) => deptOf(get("studio_departments", id));
   const listDepartments = (projectId, { includeArchived = false } = {}) =>
     all("studio_departments", `project_id = ? ${includeArchived ? "" : "AND archived_at IS NULL"} ORDER BY sort, rowid`, String(projectId)).map(deptOf);

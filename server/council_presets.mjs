@@ -1,7 +1,7 @@
 // v2.13.0 Councils: the three presets (FAC / HC / QRC), their one validator and the seats that can sit right now.
 // Pure rules, no process and no database. state_store.mjs saves what normalizeCouncil() returns, council.mjs runs it.
 import { pictureBlock } from "./council_stages.mjs";
-import { MODEL_EFFORTS, MODEL_ID_RE, PROVIDER_CATALOG, buildModelCatalog, seatModelEntry } from "./discovery.mjs";
+import { MODEL_EFFORTS, MODEL_ID_RE, PROVIDER_CATALOG, buildModelCatalog, savedServiceTier, seatModelEntry } from "./discovery.mjs";
 
 export const COUNCIL_KINDS = Object.freeze(["fac", "hc", "qrc"]);
 export const COUNCIL_STAGES = Object.freeze(["planning", "code_check", "stuck_bug", "look_and_design", "after_release", "live_test"]);
@@ -69,11 +69,12 @@ function cleanSeat(raw, seen, strict, where) {
   const entry = knownEntry(provider, model);
   if (strict && entry && effort && !entry.efforts.length) throw bad(`${where}: ${entry.label} has no effort setting, so it cannot run at ${EFFORT_NAMES[effort]}`);
   if (strict && entry && effort && entry.efforts.length && !entry.efforts.includes(effort)) throw bad(`${where}: ${entry.label} has no ${EFFORT_NAMES[effort]} effort. It offers ${entry.efforts.map((e) => EFFORT_NAMES[e]).join(", ")}`);
+  const tier = savedServiceTier(raw.serviceTier, provider, { strict, where }); // v1.4.0 (MOD-07): a damaged one never costs the seat
   let id = typeof raw.id === "string" && SEAT_ID_RE.test(raw.id) ? raw.id : `${provider}_${seen.size + 1}`.replace(/[^\w.-]/g, "_").slice(0, 40);
   const first = id;
   for (let n = 2; seen.has(id.toLowerCase()); n++) id = `${first.slice(0, 36)}_${n}`; // "Opus" and "opus" are one name to the seats that vote for it
   seen.add(id.toLowerCase());
-  return { id, provider, model, effort: entry && !entry.efforts.length ? null : effort, enabled: raw.enabled !== false };
+  return { id, provider, model, effort: entry && !entry.efforts.length ? null : effort, enabled: raw.enabled !== false, ...tier };
 }
 
 function cleanPreset(kind, raw, strict) {
@@ -190,7 +191,7 @@ export function resolveCouncil({ kind = "hc", stage = "planning", council = null
     else if (known) reason = providerBlock(p, quotaBlocked) || modelBlock(p, model) || pictureBlock(stage, p);
     if (!reason && s.effort && entry?.efforts.length && !entry.efforts.includes(s.effort)) reason = `has no ${EFFORT_NAMES[s.effort]} effort`;
     if (reason) out.push({ id: s.id, label, reason, builder: reason === "built this code" });
-    else seats.push({ id: s.id, provider: s.provider, model, label, effort: entry && !entry.efforts.length ? null : s.effort || entry?.defaultEffort || null, quietMs: meta.quietMs });
+    else seats.push({ id: s.id, provider: s.provider, model, label, effort: entry && !entry.efforts.length ? null : s.effort || entry?.defaultEffort || null, quietMs: meta.quietMs, ...(s.serviceTier ? { serviceTier: s.serviceTier } : {}) });
   }
   // two seats of one model keep apart by their number, so nobody mixes up their answers
   const count = new Map();
@@ -212,7 +213,7 @@ export function councilModels(providers = {}, { quotaBlocked = () => false } = {
     models: g.models.map((m) => {
       const provider = m.providerId === "claude" && /fable/i.test(m.model) ? "fable" : m.providerId;
       const p = provs[provider];
-      return { key: `${provider}::${m.model}`, provider, model: m.model, label: m.label, efforts: m.efforts, defaultEffort: m.defaultEffort, reason: providerBlock(p, quotaBlocked) || modelBlock(p, m.model) };
+      return { key: `${provider}::${m.model}`, provider, model: m.model, label: m.label, efforts: m.efforts, defaultEffort: m.defaultEffort, ...(m.speedTiers ? { speedTiers: m.speedTiers, speedup: m.speedup } : {}), reason: providerBlock(p, quotaBlocked) || modelBlock(p, m.model) };
     }),
   }));
   const listed = new Set(groups.flatMap((g) => g.models.map((m) => m.provider)));

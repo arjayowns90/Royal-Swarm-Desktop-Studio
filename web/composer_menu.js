@@ -1,4 +1,4 @@
-import { EFFORT_SHORT } from "./shared_utils.js";
+import { EFFORT_SHORT, keptServiceTier, slotSpeedInfo, speedInfoOf } from "./shared_utils.js";
 import { splitLead, joinLead, PROVIDER_PILLS, EFFORT_CMDS } from "./commands_strip.js";
 import { openSketchpad } from "./sketchpad.js";
 import { beeSections, beeName } from "./bees_panel.js";
@@ -29,10 +29,10 @@ export function catalogEntry(catalog, dm) {
   for (const g of Array.isArray(catalog) ? catalog : []) for (const m of g?.models || []) if (isPinnedModel(dm, m)) return { ...m, icon: g.icon, cliLabel: g.label };
   return null;
 }
-/** The directModel PATCH body for a picked catalog model (keeps the current pinned effort when the new model supports it). */
+/** The directModel PATCH body for a picked catalog model (keeps the current pinned effort and Lightning when the new model supports them). */
 export function directModelPick(m, current = null) {
   const effort = m.efforts?.length ? (m.efforts.includes(current?.effort) ? current.effort : (m.defaultEffort || m.efforts[0])) : null;
-  return { providerId: m.providerId, model: m.model || "", effort };
+  return { providerId: m.providerId, model: m.model || "", effort, ...keptServiceTier(current, m, speedInfoOf(m).supported) };
 }
 
 /** v1.2.2 Direct Bee Steering modes per bee section. */
@@ -56,9 +56,9 @@ export function steerableBees(workers) {
  * Model pill text for the composer: Queen / worker model, or the steered bee ("⏳ name" queued, "🐝 name" buzzing).
  * Returns [icon, label].
  */
-export function modelPillLabel({ steer = null, model = null, effortLabel = "", draft = false } = {}) {
+export function modelPillLabel({ steer = null, model = null, effortLabel = "", draft = false, lightning = false } = {}) {
   if (steer) return [steer.kind === "queued" ? "⏳" : "🐝", steer.name];
-  const label = [model || "Queen", effortLabel].filter(Boolean).join(" · ") + (draft && model ? " · 📝" : "");
+  const label = [model || "Queen", effortLabel, lightning && model ? "Lightning" : ""].filter(Boolean).join(" · ") + (draft && model ? " · 📝" : "");
   return [model ? "◈" : "👑", label];
 }
 
@@ -85,7 +85,7 @@ export function createComposerMenu({ $, api, S, settings, project, thread, setPe
   const flags = { webSearch: false, deepResearch: false };
   // v1.2.2 relay state: Draft-to-notes.md (non-Queen model only) and the bee being steered (null = normal chat).
   const relay = { draft: false, steer: null };
-  let panel = "", sequence = 0;
+  let panel = "", sequence = 0, saving = null;
   const syncExpanded = () => {
     $("#btnModel")?.setAttribute("aria-expanded", String(panel === "model"));
     $("#btnPermissions")?.setAttribute("aria-expanded", String(panel === "permission"));
@@ -155,7 +155,7 @@ export function createComposerMenu({ $, api, S, settings, project, thread, setPe
     const shown = model || (dm ? dm.label || dm.model || dm.providerId : null);
     if (relay.draft && !shown) { relay.draft = false; showFlags(); onRelayChange(); }
     const effortLabel = efforts[lead.effort] || (model ? (command?.provider === "fable" ? "High" : "Med") : (dm ? EFFORT_LABELS[dm.effort] || "" : ""));
-    const [icon, label] = modelPillLabel({ steer: relay.steer, model: shown, draft: relay.draft, effortLabel });
+    const [icon, label] = modelPillLabel({ steer: relay.steer, model: shown, draft: relay.draft, effortLabel, lightning: !model && dm?.serviceTier === "fast" });
     pill("#btnModel", icon, label);
     $("#btnModel").classList.toggle("steering", Boolean(relay.steer));
     $("#btnModel").classList.toggle("drafting", relay.draft);
@@ -179,10 +179,25 @@ export function createComposerMenu({ $, api, S, settings, project, thread, setPe
     close(); composer.focus();
     return true;
   }
+  /** The pin this chat has, or the newer one that is still being saved: a quick second click builds on the first one. */
+  const pinnedNow = () => (saving && saving.threadId === thread()?.id ? saving.dm : thread()?.directModel || null);
+  async function savePin(dm) {
+    const mine = saving = { threadId: thread()?.id, dm };
+    try { await setDirectModel(dm); } finally { if (saving === mine) saving = null; }
+  }
+  /** v1.4.0 (MOD-07): another level or speed of the pinned model. Everything that is not in the patch stays, Lightning too. */
+  async function changePin(patch) {
+    const { label, ...dm } = pinnedNow() || {};
+    if (!dm.providerId) return;
+    await savePin({ ...dm, ...patch });
+    sync();
+    if (panel !== "model") return; // a menu that was closed meanwhile stays closed
+    const at = pop.scrollTop; modelPanel(); pop.scrollTop = at;
+  }
   /** v1.2.6: pin a catalog model on this thread (PATCH directModel); a typed one-shot provider slash is dropped. */
   async function pickModel(m) {
     if (relay.steer) setSteer(null);
-    await setDirectModel(directModelPick(m, thread()?.directModel || null));
+    await savePin(directModelPick(m, pinnedNow()));
     const lead = splitLead(composer.value);
     if (lead.prov) composer.value = joinLead({ ...lead, prov: null });
     close(); changed();
@@ -190,12 +205,12 @@ export function createComposerMenu({ $, api, S, settings, project, thread, setPe
   function modelPanel() {
     start("model", "Model & effort", true);
     const lead = splitLead(composer.value);
-    const dm = thread()?.directModel || null;
+    const dm = pinnedNow(); // a repaint while a pick is still being saved shows the pick
     const catalog = S.st?.modelCatalog || [];
     if (relay.steer) button("✕ Stop steering " + relay.steer.name, () => { setSteer(null); modelPanel(); }, "back to chat");
     const queen = button(QUEEN_OPTION, async () => {
       if (relay.steer) setSteer(null);
-      if (dm) await setDirectModel(null);
+      if (pinnedNow()) await savePin(null);
       if (lead.prov) composer.value = joinLead({ ...splitLead(composer.value), prov: null });
       changed(); modelPanel();
     }, !dm && !lead.prov && !relay.steer ? "✓" : "");
@@ -223,14 +238,21 @@ export function createComposerMenu({ $, api, S, settings, project, thread, setPe
     for (const cmd of EFFORT_CMDS) {
       if (entry) {
         const e = EFFORT_BY_CMD[cmd];
-        const b = button(efforts[cmd], async () => { await setDirectModel({ providerId: dm.providerId, model: dm.model || "", effort: e }); sync(); modelPanel(); }, dm.effort === e ? "✓" : "", row);
+        const b = button(efforts[cmd], () => changePin({ effort: e }), dm.effort === e ? "✓" : "", row);
         if (!entry.efforts.includes(e)) { b.disabled = true; b.title = entry.efforts.length ? `${entry.label} supports ${entry.efforts.map((x) => EFFORT_LABELS[x]).join(" / ")}` : `${entry.label} has no effort setting`; }
       } else button(efforts[cmd], () => setLead("effort", cmd), lead.effort === cmd ? "✓" : "", row);
     }
     // v2.13.0 (MOD-06): Max and Ultra only where the pinned model really has them
     for (const e of ["max", "ultra"].filter((x) => entry?.efforts?.includes(x))) {
-      const b = button(EFFORT_LABELS[e], async () => { await setDirectModel({ providerId: dm.providerId, model: dm.model || "", effort: e }); sync(); modelPanel(); }, dm.effort === e ? "✓" : "", row);
+      const b = button(EFFORT_LABELS[e], () => changePin({ effort: e }), dm.effort === e ? "✓" : "", row);
       b.title = e === "ultra" ? "Ultra uses extra quota" : "Max can use much more quota than Medium";
+    }
+    // v1.4.0 (MOD-07): Lightning of the pinned model. Saved but not provable right now: it stays in sight and can be switched off.
+    const speed = dm && !lead.prov ? slotSpeedInfo(catalog, dm) : null; const fast = dm?.serviceTier === "fast";
+    if (speed && (speed.supported || fast)) {
+      const b = button("Lightning Mode", () => changePin({ serviceTier: pinnedNow()?.serviceTier === "fast" ? null : "fast" }), fast ? "✓ On" : "Off");
+      b.classList.add("relay-item", "mp-fast"); b.setAttribute("aria-pressed", String(fast));
+      const help = document.createElement("span"); help.className = "mode-desc"; help.textContent = speed.hint; b.append(help);
     }
     // v1.2.2 Draft-to-notes.md relay: only for a non-Queen model (one-shot slash or the pinned model; zero Queen tokens).
     if ((lead.prov || dm) && !relay.steer) {

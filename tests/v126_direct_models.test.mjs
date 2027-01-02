@@ -677,7 +677,7 @@ describe("5. grouped CLI -> Models picker, Bees panel tag, CSS", () => {
     assert.match(src, /import \{ cliBadgeHtml \} from "\.\/cli_icons\.js"/);
     const mp = src.slice(src.indexOf("function modelPanel()"), src.indexOf("function permissions()"));
     assert.ok(mp.indexOf("QUEEN_OPTION") < mp.indexOf("pickerGroups(catalog)"), "Queen first");
-    assert.match(mp, /setDirectModel\(null\)/); assert.match(mp, /cliBadgeHtml\(g\.icon/);
+    assert.match(mp, /savePin\(null\)/); assert.match(mp, /cliBadgeHtml\(g\.icon/);
     assert.match(mp, /isPinnedModel\(dm, m\) && !lead\.prov/); assert.match(mp, /DRAFT_LABEL/); assert.match(src, /🐝 Steer a Bee/);
     assert.match(src, /thread\(\)\?\.directModel/);
     const cli = read("web", "cli_icons.js");

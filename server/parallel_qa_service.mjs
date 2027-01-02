@@ -80,7 +80,7 @@ export function createParallelQaService({ studio, engine, turn, queenSeat, queen
     const judging = new Set(live.seats.map((s) => s.id));
     return {
       kind, name: code.name, short: code.short, stage: "live_test", rounds: code.rounds, turns: parts.length * code.turns + (problem ? 0 : liveTurns(live.seats)), queenSummary: code.queenSummary,
-      seats: seats.map((s) => ({ id: s.id, label: s.label, cli: p[s.provider]?.label || s.provider, provider: s.provider, model: s.model, effort: s.effort })),
+      seats: seats.map((s) => ({ id: s.id, label: s.label, cli: p[s.provider]?.label || s.provider, provider: s.provider, model: s.model, effort: s.effort, ...(s.serviceTier ? { serviceTier: s.serviceTier } : {}) })),
       out: [...code.out.map((o) => (judging.has(o.id) ? { ...o, reason: "built this code, so it only takes part in the live test", builder: false } : o)), ...live.out.filter((o) => !code.out.some((c) => c.id === o.id)).map((o) => ({ ...o, reason: `${o.reason}, so it only checks code` }))],
       canStart: !problem, problem, ultraNote: null, parts: parts.length, frozen: prep.frozen.hash, uncommitted: prep.frozen.uncommitted, canFix: prep.canFix,
       note: `Frozen commit ${prep.frozen.hash.slice(0, 10)}. ${parts.length > 1 ? `The change is checked in ${parts.length} parts. ` : ""}Problems that only one model found get one more turn each time.${prep.canFix ? " After the fix pass only what failed runs again." : ""}${prep.frozen.uncommitted ? ` ${prep.frozen.uncommitted} unsaved ${prep.frozen.uncommitted === 1 ? "file is" : "files are"} not part of it.` : ""}`,
@@ -109,7 +109,7 @@ export function createParallelQaService({ studio, engine, turn, queenSeat, queen
     const seatTurn = ({ seat, prompt, cwd, task }) => {
       const provider = providersNow()[seat.provider];
       if (!provider) return Promise.resolve({ ok: false, error: "its CLI is not available any more" });
-      return count(turn({ provider, model: seat.model || null, effort: seat.effort, strictEffort: true, prompt, cwd, limits, signal, runId: run.id, projectId: project.id, threadId: null, task, name: `Live test: ${seat.label}` }));
+      return count(turn({ provider, model: seat.model || null, effort: seat.effort, serviceTier: seat.serviceTier ?? null, strictEffort: true, prompt, cwd, limits, signal, runId: run.id, projectId: project.id, threadId: null, task, name: `Live test: ${seat.label}` }));
     };
     const queenTurn = ({ prompt, cwd, task }) => {
       const q = queenSeat(); const provider = providersNow()[q.providerId];

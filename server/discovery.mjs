@@ -155,6 +155,30 @@ export const CLI_MODELS = Object.freeze({
  */
 /** A pinnable Direct model provider id (state_store.normalizeDirectModel uses the same rule). */
 export const DIRECT_PROVIDER_RE = /^[a-z][a-z0-9_-]{0,31}(?::[A-Za-z0-9_.-]{1,64})?$/;
+/** v1.4.0 (MOD-07): the service tiers a Codex run can ask for. Tier names in a list from outside count only when they are in here. */
+export const SERVICE_TIERS = Object.freeze(["fast"]);
+/** v1.4.0 (MOD-07): what Codex's own list says about the speed of exactly this model, { speedTiers, speedup } (null = no fast tier known). */
+export function codexFastModel(provider, model) {
+  const all = provider?.codexSpeedModels;
+  const hit = all && typeof all === "object" && typeof model === "string" && Object.hasOwn(all, model) ? all[model] : null;
+  return Array.isArray(hit?.speedTiers) && hit.speedTiers.includes("fast") ? hit : null;
+}
+/**
+ * v1.4.0 (MOD-07): the Lightning wish of one saved model slot, as the part to spread into it: { serviceTier: "fast" }, or {} for off.
+ * Off is never written down. strict (a live save) throws a 400 for anything but "fast", null or nothing, and for a seat that is not
+ * Codex; lenient (loading saved data) drops a damaged wish quietly, so it never costs the user the model they picked.
+ */
+export function savedServiceTier(wanted, providerId, { strict = false, where = "serviceTier" } = {}) {
+  if (wanted === undefined || wanted === null) return {};
+  const problem = !SERVICE_TIERS.includes(wanted) ? "Lightning can only be \"fast\" (on) or null (off)" : providerId !== "codex" ? "Lightning only works with Codex models" : null;
+  if (problem && strict) throw Object.assign(new Error(`${where}: ${problem}`), { status: 400 });
+  return problem ? {} : { serviceTier: wanted };
+}
+/** The speed fields of one picker entry: only for the Codex seat, and only when this codex.exe takes a service tier. */
+function catalogSpeed(pid, p, model) {
+  const hit = pid === "codex" && p?.codexServiceTier === true ? codexFastModel(p, model) : null;
+  return hit ? { speedTiers: SERVICE_TIERS.filter((t) => hit.speedTiers.includes(t)), speedup: hit.speedup ?? null } : {};
+}
 export function buildModelCatalog(providers = {}) {
   const provs = providers && typeof providers === "object" ? providers : {};
   const ok = (p) => Boolean(p) && p.available !== false && p.enabled !== false;
@@ -162,7 +186,7 @@ export function buildModelCatalog(providers = {}) {
   for (const [cli, g] of Object.entries(CLI_MODELS)) {
     const models = g.models
       .filter((m) => provs[m.providerId])
-      .map((m) => ({ key: `${m.providerId}::${m.model}`, providerId: m.providerId, model: m.model, label: m.label, efforts: [...m.efforts], defaultEffort: m.defaultEffort, available: ok(provs[m.providerId]) }));
+      .map((m) => ({ key: `${m.providerId}::${m.model}`, providerId: m.providerId, model: m.model, label: m.label, efforts: [...m.efforts], defaultEffort: m.defaultEffort, available: ok(provs[m.providerId]), ...catalogSpeed(m.providerId, provs[m.providerId], m.model) }));
     // v1.2.28 "Update Models": discovered models ride on the provider objects (p.extraModels, server/model_updater.mjs),
     // appended after the built-ins (invalid ids and keys already listed are skipped). The seat's current default goes
     // first in its group. With no extraModels the output is exactly the built-in catalog.
@@ -176,7 +200,7 @@ export function buildModelCatalog(providers = {}) {
         if (keys.has(key)) continue;
         keys.add(key);
         const efforts = Array.isArray(x.efforts) ? x.efforts.filter((e) => MODEL_EFFORTS.includes(e)) : [];
-        const entry = { key, providerId: pid, model: x.model, label: typeof x.label === "string" && x.label ? x.label : x.model, efforts, defaultEffort: efforts.includes(x.defaultEffort) ? x.defaultEffort : null, available: ok(p), source: typeof x.source === "string" ? x.source : "remote" };
+        const entry = { key, providerId: pid, model: x.model, label: typeof x.label === "string" && x.label ? x.label : x.model, efforts, defaultEffort: efforts.includes(x.defaultEffort) ? x.defaultEffort : null, available: ok(p), source: typeof x.source === "string" ? x.source : "remote", ...catalogSpeed(pid, p, x.model) };
         if (x.model === p.model) models.unshift(entry); else models.push(entry);
       }
     }
@@ -855,6 +879,9 @@ export async function discoverAll({ overrides = {}, localEndpoints = [], localMo
   if ((verify || codexExec) && clis.codex?.found && clis.codex.path) {
     const flag = await probeCodexEffortFlag(clis.codex.path, codexExec ? { execImpl: codexExec } : {});
     if (flag !== null) for (const p of Object.values(providers)) if (p?.runner === "codex") p.codexEffortFlag = flag;
+    // v1.4.0 (MOD-07): true only when this build proved it; no and unknown both leave the service tier off the command line
+    const tier = await probeCodexServiceTier(clis.codex.path, codexExec ? { execImpl: codexExec } : {});
+    for (const p of Object.values(providers)) if (p?.runner === "codex") p.codexServiceTier = tier;
   }
   // v1.2.0 (CTX-12): the context number reaches Claude only when this build lists --autocompact
   if ((verify || claudeExec) && clis.claude?.found && clis.claude.path) {
@@ -915,22 +942,43 @@ export async function probeClaudeAutocompact(binPath, { execImpl = execHiddenAsy
   return found;
 }
 
-const codexEffortCache = new Map(); // binPath|mtime -> does this codex.exe know --effort
+const codexHelpCache = new Map(); // binPath|mtime|command -> its help text (an update changes the file, so it is asked again)
+/** The help text of one Codex command, asked once per installed build. null = it failed or is no help text at all, and the next scan asks again. */
+async function codexHelp(binPath, command, { execImpl = execHiddenAsync, timeoutMs = 6000 } = {}) {
+  let key = String(binPath || "");
+  if (!key) return null;
+  try { key += `|${fs.statSync(binPath).mtimeMs}`; } catch { /* a command on PATH */ }
+  key += `|${command.join(" ")}`;
+  if (codexHelpCache.has(key)) return codexHelpCache.get(key);
+  let help = "";
+  try {
+    const r = await execImpl(binPath, [...command, "--help"], { timeout: timeoutMs, windowsHide: true });
+    if (r?.ok === false) return null; // stopped half way: an option missing from a cut text proves nothing
+    help = `${r?.stdout || ""}\n${r?.stderr || ""}`;
+  } catch { return null; }
+  if (!/--json\b/.test(help)) return null;
+  codexHelpCache.set(key, help);
+  return help;
+}
 /**
  * v2.13.0 (MOD-06): does this Codex build take `--effort <level>`? Its own hidden `exec resume --help` is asked once per
  * installed build (resume is the stricter of the two commands). null = unknown: the probe failed, and the next scan asks again.
  */
-export async function probeCodexEffortFlag(binPath, { execImpl = execHiddenAsync, timeoutMs = 6000 } = {}) {
-  let key = String(binPath || "");
-  if (!key) return null;
-  try { key += `|${fs.statSync(binPath).mtimeMs}`; } catch { /* a command on PATH */ }
-  if (codexEffortCache.has(key)) return codexEffortCache.get(key);
-  let help = "";
-  try { const r = await execImpl(binPath, ["exec", "resume", "--help"], { timeout: timeoutMs, windowsHide: true }); help = `${r?.stdout || ""}\n${r?.stderr || ""}`; } catch { return null; }
-  if (!/--json\b/.test(help)) return null; // not the help text at all
-  const found = /^\s*(?:-\w,?\s+)?--effort\b/m.test(help);
-  codexEffortCache.set(key, found);
-  return found;
+export async function probeCodexEffortFlag(binPath, opts = {}) {
+  const help = await codexHelp(binPath, ["exec", "resume"], opts);
+  return help === null ? null : /^\s*(?:-\w,?\s+)?--effort\b/m.test(help);
+}
+
+/**
+ * v1.4.0 (MOD-07): can this Codex build be told a service tier? `exec --help` must list `--service-tier` (the build knows tiers) and
+ * `exec resume --help` must list `-c, --config` (the way the app really sends it, new and resumed alike). true only when both say so,
+ * false when one lacks it, null = unknown: the probe failed, counts as no, and the next scan asks again.
+ */
+export async function probeCodexServiceTier(binPath, { execImpl = execHiddenAsync, timeoutMs = 6000 } = {}) {
+  const run = await codexHelp(binPath, ["exec"], { execImpl, timeoutMs });
+  const resume = await codexHelp(binPath, ["exec", "resume"], { execImpl, timeoutMs });
+  if (run === null || resume === null) return null;
+  return /^\s*(?:-\w,?\s+)?--service-tier(?![\w-])/m.test(run) && /^\s*-c,?\s+--config(?![\w-])/m.test(resume);
 }
 
 /**
@@ -950,9 +998,10 @@ export function cliBinaryPath(d, id) {
 /**
  * v1.2.6: validate a requested thread.directModel against the live catalog. Returns the canonical
  * { providerId, model, label, effort } (label always from the catalog, effort clamped to what that model supports;
- * null when it has no effort control) or throws a 400 error.
+ * null when it has no effort control) or throws a 400 error. v1.4.0 (MOD-07): serviceTier "fast" only for a model the list shows as fast.
+ * current: the pin the chat has now. Lightning that is already on for the same model stays while the list cannot tell (an effort change).
  */
-export function canonicalDirectModel(dm, catalog) {
+export function canonicalDirectModel(dm, catalog, { current = null } = {}) {
   if (dm === null) return null;
   if (!dm || typeof dm !== "object" || Array.isArray(dm)) throw Object.assign(new Error("directModel must be null or { providerId, model, effort }"), { status: 400 });
   const model = dm.model == null ? "" : dm.model;
@@ -962,7 +1011,10 @@ export function canonicalDirectModel(dm, catalog) {
   let effort = dm.effort == null ? hit.defaultEffort : dm.effort;
   if (!hit.efforts.length) effort = null;
   else if (!hit.efforts.includes(effort)) throw Object.assign(new Error(`effort must be one of ${hit.efforts.join(", ")}`), { status: 400 });
-  return { providerId: hit.providerId, model: hit.model, label: hit.label, effort };
+  const tier = savedServiceTier(dm.serviceTier, hit.providerId, { strict: true, where: "directModel.serviceTier" });
+  const keeps = current?.serviceTier === "fast" && current.providerId === hit.providerId && current.model === hit.model;
+  if (tier.serviceTier && !hit.speedTiers?.includes(tier.serviceTier) && !keeps) throw Object.assign(new Error(`${hit.label} has no Lightning mode on this PC`), { status: 400 });
+  return { providerId: hit.providerId, model: hit.model, label: hit.label, effort, ...tier };
 }
 
 // TEL-03. Parse only the shape of the settings. Skip JSONC comments and mask strings before

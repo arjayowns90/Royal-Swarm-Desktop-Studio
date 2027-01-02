@@ -37,7 +37,7 @@ import { PLACE_CODE } from "./git_worktrees.mjs";
 import { createWorktreeKeeper } from "./worktree_keeper.mjs";
 import { productionGateOf } from "./production_gate.mjs";
 import { hashFiles } from "./proof_capture.mjs";
-import { seatModels } from "./discovery.mjs";
+import { savedServiceTier, seatModels } from "./discovery.mjs";
 import { hungRunFeedback } from "./run_watch.mjs";
 import { isScoutItem, isToollessQueenRunner, pickedSeatBlock, pickForTask, pickLead, seatOnSave, withRoutingPrefs, workerSeatBlock } from "./router.mjs";
 import { effectiveSpecialty, normalizeSpecialty, specialtyChoices } from "./specialties.mjs";
@@ -1737,7 +1737,7 @@ export function createStudio({
         const said = r.failureKind === "tool_denied" ? partialText(r.text) : r.stalled || r.timedOut ? `The Lead did not finish (${oneLine(r.error || "stalled", 300)}). The partial answer was not kept.` : r.text;
         if (r.text) {
           try {
-            store.addMessage(dept.threadId, { role: "worker", text: said, meta: { studio: true, lead: true, jobId: ctx.id, providerId: pick.providerId, model: pick.model }, usage: r.usage });
+            store.addMessage(dept.threadId, { role: "worker", text: said, meta: { studio: true, lead: true, jobId: ctx.id, providerId: pick.providerId, model: pick.model, ...(r.serviceTier ? { serviceTier: r.serviceTier } : {}) }, usage: r.usage });
           } catch { /* history only */ }
         }
         if (halted(ctx) || (r.stopped && noMore(ctx))) return { ok: false, halted: true };
@@ -3585,10 +3585,17 @@ export function createStudio({
   };
   const needDept = (id) => needRows().getDepartment(id) || (() => { throw httpError(404, "unknown department"); })();
   const FIELDS = ["name", "icon", "scope", "owns", "specialty", "memoryMode", "climbMode", "pinned", "sort", "archived"];
+  /** v1.4.0 (MOD-07): the Lead the user pinned, or null. A wrong Lightning wish is a 400; the other fields stay as they came. */
+  function normalizeLeadSlot(slot) {
+    if (slot === null) return null;
+    if (!isObj(slot)) throw httpError(400, "leadSlot must be null or { providerId, model, effort }");
+    const { serviceTier, ...rest } = slot;
+    return { ...rest, ...savedServiceTier(serviceTier, rest.providerId, { strict: true, where: "leadSlot.serviceTier" }) };
+  }
   function deptPatch(input) {
     const out = {};
     for (const k of FIELDS) if (input[k] !== undefined) out[k] = input[k];
-    if (input.leadSlot !== undefined) out.modelPin = input.leadSlot;
+    if (input.leadSlot !== undefined) out.modelPin = normalizeLeadSlot(input.leadSlot);
     if (out.specialty !== undefined) {
       try { out.specialty = normalizeSpecialty(out.specialty); } catch (e) { throw httpError(400, e.message); }
     }

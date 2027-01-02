@@ -11,7 +11,7 @@ import { esc } from "./api.js";
 import { DEPT_SEARCH_MIN, deptMatches } from "./bees_panel.js";
 import { overlayAbove, paint } from "./studio_hive_view.js";
 import "./methods_upgrade.js";
-import { arr, effortOptionsHtml, slotEfforts } from "./shared_utils.js";
+import { arr, effortOptionsHtml, keptServiceTier, lightningSwitchHtml, slotEfforts, slotSpeedInfo } from "./shared_utils.js";
 
 // ==== Choices and labels — fixed option lists, hints and the icon word list ====
 const int = (v) => (Number.isFinite(Number(v)) ? Math.max(0, Math.floor(Number(v))) : 0);
@@ -173,7 +173,7 @@ export function deptEditorHtml(d, { catalog = [], icons = [], specialties = [], 
     + `<label class="field">What it is responsible for<textarea data-dept-field="scope" data-keep="scope" rows="2" maxlength="2000">${esc(d.scope || "")}</textarea></label>`
     + `<div class="hs-lbl">Owned folders</div><div class="hs-chips">${owns.length ? chips(owns, "data-own-remove") : `<span class="muted">None yet. A department can only change files in its own folders.</span>`}</div><div class="hs-addrow"><input type="text" data-own-text data-keep="own-text" value="${esc(ui.ownText || "")}" placeholder="Source/Weather" aria-label="Add an owned folder"><button type="button" class="btn sm" data-own-add>Add folder</button></div>${ui.ownError ? `<div class="hs-err">${esc(ui.ownError)}</div>` : ""}${mine.map((w) => `<div class="${w.level === "error" ? "hs-err" : "hs-note"}" data-overlap="${w.level}">${esc(w.text)}</div>`).join("")}`
     + `<label class="field">Specialty<select data-dept-field="specialty" data-keep="specialty">${specialtyOptionsHtml(specialties, d)}</select><small>${esc(arr(specialties).find((x) => x.id === (d.specialty || (d.draft ? "" : d.effectiveSpecialty)))?.hint || "Decides which models are tried first")}. Models on SAVE or out of quota are skipped, and a Lead you pick below always wins.</small></label>`
-    + `<div class="hs-row2"><label class="field">Lead<select data-dept-lead data-keep="lead">${leadOptionsHtml(catalog, slot, slot ? "" : s?.label || "")}</select></label><label class="field">Effort<select data-dept-effort data-keep="effort"${slot?.providerId ? "" : " disabled"}>${effortOptionsHtml(slot?.providerId ? slotEfforts(catalog, slot) : null, slot?.effort || "", { modelDefault: true })}</select></label></div>${d.leadStale && !slot ? `<div class="hs-note" data-lead-stale>The automatic Lead for this specialty is shown after you save.</div>` : ""}${s?.reason ? `<div class="hs-note">${esc(s.reason)}</div>` : ""}${s?.skippedNote ? `<div class="hs-note">${esc(s.skippedNote)}</div>` : ""}${alt && !same ? `<div class="hs-sugg" data-lead-suggestion><span>Suggested: <b>${esc(s.suggestedLabel || alt.model || alt.providerId)}</b>${s.suggestedReason ? ` <small>${esc(s.suggestedReason)}</small>` : ""}</span><button type="button" class="btn sm" data-lead-use>Use</button></div>` : ""}`
+    + `<div class="hs-row2"><label class="field">Lead<select data-dept-lead data-keep="lead">${leadOptionsHtml(catalog, slot, slot ? "" : s?.label || "")}</select></label><label class="field">Effort<select data-dept-effort data-keep="effort"${slot?.providerId ? "" : " disabled"}>${effortOptionsHtml(slot?.providerId ? slotEfforts(catalog, slot) : null, slot?.effort || "", { modelDefault: true })}</select></label></div>${slot?.providerId ? lightningSwitchHtml(slotSpeedInfo(catalog, slot), slot, `data-dept-fast data-keep="fast"`) : ""}${d.leadStale && !slot ? `<div class="hs-note" data-lead-stale>The automatic Lead for this specialty is shown after you save.</div>` : ""}${s?.reason ? `<div class="hs-note">${esc(s.reason)}</div>` : ""}${s?.skippedNote ? `<div class="hs-note">${esc(s.skippedNote)}</div>` : ""}${alt && !same ? `<div class="hs-sugg" data-lead-suggestion><span>Suggested: <b>${esc(s.suggestedLabel || alt.model || alt.providerId)}</b>${s.suggestedReason ? ` <small>${esc(s.suggestedReason)}</small>` : ""}</span><button type="button" class="btn sm" data-lead-use>Use</button></div>` : ""}`
     + `<div class="hs-row2"><label class="field">Memory${mode("memoryMode", d.memoryMode, studio.memoryEnabled !== false)}</label><label class="field">🍯 Honey Climb${mode("climbMode", d.climbMode, Boolean(studio.honeyClimbEnabled))}</label></div><label class="hs-pick"><input type="checkbox" data-dept-field="pinned"${d.pinned ? " checked" : ""}> Keep near the top of the Bees panel</label>${ui.errors?.[d.id] ? `<div class="hs-err">${esc(ui.errors[d.id])}</div>` : ""}`
     + `<div class="hs-acts wrap">${isNew ? `<button type="button" class="btn sm danger" data-new-discard>Remove draft</button>` : `<button type="button" class="btn sm" data-move="-1" aria-label="Move up"${first ? " disabled" : ""}>↑</button><button type="button" class="btn sm" data-move="1" aria-label="Move down"${last ? " disabled" : ""}>↓</button><button type="button" class="btn sm" data-duplicate>Duplicate</button><button type="button" class="btn sm" data-panel="split">Split…</button><button type="button" class="btn sm" data-panel="merge"${others.length ? "" : " disabled"}>Merge…</button><button type="button" class="btn sm" data-archive>${archived ? "Bring back" : "Archive"}</button><button type="button" class="btn sm danger" data-panel="delete">Delete…</button>`}</div>${sub}</div>`;
 }
@@ -544,9 +544,14 @@ export function createStudioSetup({ modal, confirmBox, toast, api, apiPatch, api
       else if (d && t.matches("[data-dept-lead]")) {
         const [providerId, ...rest] = t.value.split("::");
         const model = rest.join("::"); const efforts = slotEfforts(getCatalog(), { providerId, model }); const old = slotOf(d)?.effort || "";
-        edit(d.id, { leadSlot: t.value ? { providerId, model, effort: !efforts || efforts.includes(old) ? old : "" } : null }); // v2.13.0: a level the new model lacks goes back to its default
+        const next = { providerId, model, effort: !efforts || efforts.includes(old) ? old : "" }; // v2.13.0: a level the new model lacks goes back to its default
+        edit(d.id, { leadSlot: t.value ? { ...next, ...keptServiceTier(slotOf(d), next, slotSpeedInfo(getCatalog(), next).supported) } : null });
       } else if (d && t.matches("[data-dept-effort]") && slotOf(d))
         edit(d.id, { leadSlot: { ...slotOf(d), effort: t.value } });
+      else if (d && t.matches("[data-dept-fast]") && slotOf(d)) { // v1.4.0 (MOD-07): off is never written down
+        const { serviceTier, ...slot } = slotOf(d);
+        edit(d.id, { leadSlot: t.checked ? { ...slot, serviceTier: "fast" } : slot });
+      }
       else if (t.dataset.splitOwn) {
         const x = m.ui.split;
         if (t.checked) x.owns.add(t.dataset.splitOwn); else x.owns.delete(t.dataset.splitOwn);

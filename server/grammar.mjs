@@ -184,6 +184,7 @@ export async function fixGrammar({
       prompt,
       cwd,
       effort,
+      serviceTier: null, // v1.4.0 (MOD-07): a small job like this never uses Lightning
       readOnly: true,
     });
   } catch {

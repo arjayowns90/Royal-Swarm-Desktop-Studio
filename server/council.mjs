@@ -437,7 +437,7 @@ export function createCouncilEngine({ runSeat, summarize = null, store = null, g
     const persist = () => {
       run.result = {
         kind, name: picked.name, stage, roundsTotal: rounds, steps, turns: picked.turns, turnsUsed,
-        seats: seats.map((s) => ({ id: s.id, provider: s.provider, model: s.model, label: s.label, effort: s.effort, weight: seatWeight(s) })),
+        seats: seats.map((s) => ({ id: s.id, provider: s.provider, model: s.model, label: s.label, effort: s.effort, ...(s.serviceTier ? { serviceTier: s.serviceTier } : {}), weight: seatWeight(s) })),
         excluded: picked.out, seatStates: structuredClone(seatStates), failures: [...failures], evidenceSha: sha256(evidence), evidenceBytes: bytes(evidence),
         rounds: history.map((r) => ({ round: r.round, outputs: r.outputs.map((o) => ({ ...o, text: clip(o.text) })) })), ...extra,
       };
@@ -475,7 +475,7 @@ export function createCouncilEngine({ runSeat, summarize = null, store = null, g
         let r;
         turnsUsed++;
         try {
-          const call = Promise.resolve().then(() => runSeat({ seat: { ...seat }, round: id, stage, prompt, readOnly: true, effort: seat.effort, limits: { stallMs: seat.quietMs }, signal, runId: run.id, projectId, threadId }));
+          const call = Promise.resolve().then(() => runSeat({ seat: { ...seat }, round: id, stage, prompt, readOnly: true, effort: seat.effort, serviceTier: seat.serviceTier ?? null, limits: { stallMs: seat.quietMs }, signal, runId: run.id, projectId, threadId }));
           r = await withAbort(call, signal);
           r = typeof r === "string" ? { ok: true, text: r } : { ok: r?.ok !== false, ...r };
           if (r.ok && sawNoPictures(stage, r.text)) r = { ok: false, text: "", final: true, error: "it could not read the pictures" };

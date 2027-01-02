@@ -18,16 +18,24 @@ export function effortText(seats) {
 export const turnsText = (card) => `${plural(Number(card?.turns) || 0, "model turn")}${card?.queenSummary ? " + Queen's summary" : ""}`;
 const outText = (out) => arr(out).map((o) => `${o.label} ${o.builder ? "sits out: it built this code" : `cannot sit: ${o.reason}`}`).join(". ");
 
+/** v1.4.0 (MOD-07, HST-20): a seat with Lightning says so wherever the seats are listed, and the extra quota is named before a start. */
+const seatWithSpeed = (s) => `${s.label}${s?.serviceTier === "fast" ? " (Lightning)" : ""}`;
+export function lightningNote(seats) {
+  const names = [...new Set(arr(seats).filter((s) => s?.serviceTier === "fast").map((s) => s.label))].join(", ");
+  return names ? `Lightning Mode is on for ${names} — uses more Codex quota.` : "";
+}
+const lightningHtml = (seats) => { const fastNote = lightningNote(seats); return fastNote ? `<p class="cn-out" data-council-lightning>${esc(fastNote)}</p>` : ""; };
+
 function councilBlock(card, { main = false, busy = false, locked = false } = {}) {
   const facts = main
     ? `<div class="hs-chips"><span class="hs-chip">${esc(effortText(card.seats))}</span><span class="hs-chip">${plural(card.rounds, "round")}</span><span class="hs-chip" data-council-turns="${card.turns}">${esc(turnsText(card))}</span></div>`
     : `<small>${esc(effortText(card.seats))} · ${plural(card.rounds, "round")} · <span data-council-turns="${card.turns}">${esc(turnsText(card))}</span></small>`;
-  const seats = `<p class="cn-seats"><span class="muted">Seats:</span> ${esc(arr(card.seats).map((s) => s.label).join(" · ") || "none")}</p>`;
+  const seats = `<p class="cn-seats"><span class="muted">Seats:</span> ${esc(arr(card.seats).map(seatWithSpeed).join(" · ") || "none")}</p>`;
   const out = arr(card.out).length ? `<p class="cn-out" data-council-out>${esc(outText(card.out))}.</p>` : "";
   const problem = card.problem ? `<p class="hs-bad" data-council-problem>${esc(card.problem)}</p>` : "";
   const note = main && card.note ? `<p class="cn-out" data-council-note>${esc(card.note)}</p>` : "";
   const ultra = card.ultraNote ? `<p class="cn-out">${esc(card.ultraNote)}</p>` : "";
-  return `<div class="cn-block${main ? " main" : ""}" data-council-card="${esc(card.kind)}"><div class="cn-block-t"><b>${esc(card.name)}</b>${facts}${main ? seats : ""}${out}${note}${ultra}${problem}</div>`
+  return `<div class="cn-block${main ? " main" : ""}" data-council-card="${esc(card.kind)}"><div class="cn-block-t"><b>${esc(card.name)}</b>${facts}${main ? seats : ""}${out}${note}${ultra}${lightningHtml(card.seats)}${problem}</div>`
     + `<button type="button" class="btn sm${main ? " primary" : ""}" data-council-start="${esc(card.kind)}" data-keep="cn-start-${esc(card.kind)}"${busy || locked || !card.canStart ? " disabled" : ""}>${busy ? "Starting…" : `Start ${esc(SHORT_START[card.kind])}`}</button></div>`;
 }
 
@@ -61,8 +69,8 @@ export function royalWarningHtml({ card, text } = {}) {
   const tile = (label, value) => `<div><small>${label}</small><span>${esc(value)}</span></div>`;
   return `<form class="modal small cn-royal" role="alertdialog" aria-modal="true" aria-labelledby="cnRoyalT"><header>${icon("gauge")}<h3 id="cnRoyalT">Confirm Queen's Royal Council</h3><span class="hs-chip warn">High quota drain</span></header>`
     + `<p class="cn-warn"><b>Heavy quota warning:</b> ${esc(text || "")}</p>`
-    + `<div class="cn-tiles">${tile("Seats", arr(card?.seats).map((s) => s.label).join(", "))}${tile("Effort", arr(card?.seats).map((s) => `${s.label}: ${EFFORT_NAMES[s.effort] || "default"}`).join(", "))}${tile("Depth", `${plural(Number(card?.rounds) || 0, "round")}, ${turnsText(card)}`)}${tile("Starts", "Only from your click here")}</div>`
-    + (arr(card?.out).length ? `<p class="cn-out">${esc(outText(card.out))}.</p>` : "") + (card?.ultraNote ? `<p class="cn-out">${esc(card.ultraNote)}</p>` : "")
+    + `<div class="cn-tiles">${tile("Seats", arr(card?.seats).map(seatWithSpeed).join(", "))}${tile("Effort", arr(card?.seats).map((s) => `${s.label}: ${EFFORT_NAMES[s.effort] || "default"}`).join(", "))}${tile("Depth", `${plural(Number(card?.rounds) || 0, "round")}, ${turnsText(card)}`)}${tile("Starts", "Only from your click here")}</div>`
+    + (arr(card?.out).length ? `<p class="cn-out">${esc(outText(card.out))}.</p>` : "") + (card?.ultraNote ? `<p class="cn-out">${esc(card.ultraNote)}</p>` : "") + lightningHtml(card?.seats)
     + `<div class="set-actions"><span class="set-msg err" data-msg></span><button type="button" class="btn" data-x>Cancel</button><button type="submit" class="btn primary" data-royal-start${card?.canStart === false ? " disabled" : ""}>Start Queen's Royal Council</button></div></form>`;
 }
 

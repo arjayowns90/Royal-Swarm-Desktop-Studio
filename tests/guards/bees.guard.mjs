@@ -15,6 +15,8 @@ const PANEL = "web/bees_panel.js"; const APP = "web/app.js"; const STORE = "serv
 const mod = (ctx, rel) => import(pathToFileURL(path.join(ctx.root, rel)).href);
 /** The scanned text itself runs, not the file on disk. Only for a module that imports nothing but Node's own. */
 const modText = (ctx, rel) => import(`data:text/javascript;charset=utf-8,${encodeURIComponent(ctx.text(rel) || "")}`);
+/** The same for a page module: what it imports next to itself still comes from the disk. */
+const modPage = (ctx, rel) => import(`data:text/javascript;charset=utf-8,${encodeURIComponent((ctx.text(rel) || "").replace(/( from )"(\.\/[^"]+)"/g, (_, from, file) => `${from}"${pathToFileURL(path.join(ctx.root, path.dirname(rel), file)).href}"`))}`);
 const between = (s, from, to) => { const i = s.indexOf(from); const j = i < 0 ? -1 : s.indexOf(to, i + from.length); return j < 0 ? "" : s.slice(i, j); };
 
 export async function run(ctx) {
@@ -28,6 +30,8 @@ export async function run(ctx) {
   const bp = []; const bee = check(bp);
   bee(/groups: beesGroups\(\) \}\)/.test(code[APP]) && /beesView\.follow\(pid\);/.test(code[APP]), `${APP}: the panel must be drawn by project, and the open chat's project must open`);
   bee(/let beesFinishedOpen = localStorage\.getItem\("hmd_bees_finished"\) === "1";/.test(code[APP]), `${APP}: Finished Bees must start closed`);
+  bee(/let beesQueuedOpen = localStorage\.getItem\("hmd_bees_queued"\) !== "0";/.test(code[APP]) && /let beesActiveOpen = localStorage\.getItem\("hmd_bees_active"\) !== "0";/.test(code[APP]), `${APP}: Queued Bees and Active Bees must start open, and stay closed once the user closed them`);
+  bee(/beesHtml\(workers, \{[^\n]*queuedOpen: beesQueuedOpen, activeOpen: beesActiveOpen,/.test(code[APP]), `${APP}: the panel must be drawn with the bands the user closed`);
   bee(/if \(S\.st && beeWarnKey\(liveBees\(\), now\) !== beesWarned\) renderBees\(\);/.test(code[APP]), `${APP}: a folded project must show a stall without waiting for the next event`);
   bee(/pid === active \|\| \(band === "active" && pinned\.has\(pid\)\)/.test(code[PANEL]), `${PANEL}: a pinned project must stay open`);
   bee(/if \(bees\) state\.droppedBees = \(Number\(state\.droppedBees\) \|\| 0\) \+ bees;/.test(code[STORE]) && /kv: \["droppedBees"\]/.test(code[STORE]), `${STORE}: a dropped record must stay in the running total, and the total must be saved`);
@@ -61,7 +65,13 @@ export async function run(ctx) {
     const active = html.slice(at[2], at[3]);
     bee(active.includes('data-id="one"') && active.includes("Art") && !active.includes('data-id="two"') && active.includes('data-proj-warn="stalled"') && !/finished/i.test(active), `${PANEL}: the open project shows its bees by department, a folded one its warning, and neither a finished row`);
     bee(html.slice(at[3]).includes("(1 listed · 41 all time)") && !html.includes('data-id="old"'), `${PANEL}: Finished counts every bee and draws none while it is closed`);
-  });
+    // v1.4.0: Queued and Active closed as well
+    const shut = P.beesHtml([...workers, live("bad", "tb", { status: "failed", endedAt: now - 1000 })], { now, groups, queuedOpen: false, activeOpen: false, finishedOpen: false });
+    const heading = (key) => shut.match(new RegExp(`<button type="button" class="bz-sec-h bz-sec-toggle" data-sec-h="${key}"[^]*?</button>`))?.[0] || "";
+    bee(!/data-id="(?:one|two|wait|bad)"|data-bz-proj=|bz-empty/.test(shut), `${PANEL}: a closed band must draw nothing under its heading`);
+    for (const [key, n] of [["queued", 1], ["buzzing", 2]]) bee([`data-toggle-band="${key}"`, `data-bz-keep="${key}"`, 'aria-expanded="false"', `<span class="bz-n">(${n})</span>`].every((x) => heading(key).includes(x)), `${PANEL}: the heading of the closed band "${key}" must be a button with its count, its state and its focus key`);
+    bee(["stalled", "failed"].every((x) => heading("buzzing").includes(`data-sec-warn="${x}"`)) && !/finished/i.test(heading("buzzing")), `${PANEL}: closed Active Bees must still show how many bees stalled or failed`);
+  }, modPage);
   out.push(verdict("bees:grouped-panel", bp));
 
   // CTX-06

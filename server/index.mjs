@@ -14,7 +14,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import { execHidden, findGitRoot, launchDesktop } from "./subprocess.mjs";
-import { validateWebUrl, resolveLocalPath, statTarget, isBlockedTarget, imageTypeFor, mediaTypeFor, parseByteRange, sniffImage, openCommand, looksBinary, effectiveExtension, isUncPath, PREVIEW_MAX_BYTES, CONTENT_MAX_BYTES, resolveVizFile, vizRoots, vizDocument, VIZ_CSP, SHELL_CSP, assertContainedReadableFile, fetchSafeFavicon } from "./local_open.mjs";
+import { artifactReadableRoots, validateWebUrl, resolveLocalPath, statTarget, isBlockedTarget, imageTypeFor, mediaTypeFor, parseByteRange, sniffImage, openCommand, looksBinary, effectiveExtension, isUncPath, PREVIEW_MAX_BYTES, CONTENT_MAX_BYTES, resolveVizFile, vizRoots, vizDocument, VIZ_CSP, SHELL_CSP, assertContainedReadableFile, fetchSafeFavicon } from "./local_open.mjs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { StateStore, resolveStorageMode, defaultDataDir, legacyDataDir as legacyDataDirOf, defaultSwarmStatePath, applyInstallerPreset, normalizeLiveSync, togglePlannedLine, addPlannedItem, savePlannedText, sensitiveFolderReason } from "./state_store.mjs";
 import { validateBackgroundUpload, saveBackground, clearBackground, findBackground, BG_BODY_LIMIT } from "./appearance.mjs";
@@ -62,7 +62,7 @@ import { notesStatus, readNotesForHandoff, markHandedOff } from "./notes_relay.m
 import { createUpdateChecker, parseRepo, UPDATE_CACHE_MS } from "./updater.mjs";
 import { createUpdateInstaller } from "./update_installer.mjs";
 import { createUpdateGate } from "./update_gate.mjs";
-import { refreshModels, buildOverlay, loadOverlayCache, applyModelOverlay, DEFAULT_MODELS_REPO, cliVersionsOf, createRefreshCoordinator, startModelAutoRefresh, noticeText, isFamilyUpgrade, seatModelEvidence } from "./model_updater.mjs";
+import { addCodexSpeed, refreshModels, buildOverlay, loadOverlayCache, applyModelOverlay, DEFAULT_MODELS_REPO, cliVersionsOf, createRefreshCoordinator, startModelAutoRefresh, noticeText, isFamilyUpgrade, seatModelEvidence } from "./model_updater.mjs";
 import { createCliLock, seatToCli } from "./cli_lock.mjs"; // v2.5.0 (V2M-04): ONE shared per-CLI safety lock
 import { listCliModels } from "./cli_models.mjs"; // v2.5.0 (MOD-03): the only `agy models` spawner
 import { createCliPlugins, PLUGIN_CLIS } from "./cli_plugins.mjs"; // v2.5.0 (PLG-01 / PLG-02): the only CLI plugin spawner
@@ -583,7 +583,16 @@ async function runServer({
   let discInflight = null;
   // v1.2.28 "Update Models": the last refreshed model overlay (loaded from <dataDir>/cache/models_catalog_cache.json at boot,
   // no network) is applied to every discovery result, so new models / seat defaults survive restarts and re-scans.
-  const bootModelCache = loadOverlayCache(dataDir);
+  const codexModelsCachePath = () => {
+    if (modelUpdaterOptions.codexCachePath !== undefined) return modelUpdaterOptions.codexCachePath || null;
+    if (process.env.NODE_TEST_CONTEXT) return null; // tests never read the host's real Codex cache
+    return path.join(process.env.CODEX_HOME || path.join(homeDir, ".codex"), "models_cache.json");
+  };
+  // v1.4.0 (MOD-07): a new install has no saved list, and one saved by v1.3.1 has no speed data, so Codex's own file is read once right
+  // now and not after 90 s.
+  // The user's switch for local checks (autoReconcileLocal) counts here too.
+  const savedModelCache = loadOverlayCache(dataDir);
+  const bootModelCache = store.state.settings.autoReconcileLocal === false ? savedModelCache : addCodexSpeed(dataDir, savedModelCache, codexModelsCachePath());
   let modelOverlay = buildOverlay(bootModelCache);
   let modelLedger = bootModelCache.ledger; // v2.5.0: last accepted default per seat (resolver step 4) + notice ledger
   const suppressedModels = new Set(); // v2.5.0: session-only model ids a CLI rejected at runtime (never auto-retried)
@@ -909,11 +918,6 @@ async function runServer({
   }
 
   // ---- v1.2.28 one-click "Update Models" (network only on a click; never at boot, never on a timer)
-  const codexModelsCachePath = () => {
-    if (modelUpdaterOptions.codexCachePath !== undefined) return modelUpdaterOptions.codexCachePath || null;
-    if (process.env.NODE_TEST_CONTEXT) return null; // tests never read the host's real Codex cache
-    return path.join(process.env.CODEX_HOME || path.join(homeDir, ".codex"), "models_cache.json");
-  };
   // v2.5.0: single-flight with escalation (a manual / network request arriving mid-flight widens ONE queued follow-up)
   let lastModelCacheWrite = { ok: true };
   const runModelRefresh = async (scope = {}) => {
@@ -1524,6 +1528,7 @@ async function runServer({
     allowedRoots: allowedReadableRoots(),
     attachmentsDir: path.join(dataDir, "attachments"),
     worktreesDir: worktreesDirs(),
+    artifactRoots: artifactReadableRoots({ homeDir }), // v1.4.0: pictures and notes of imported Antigravity chats
     sensitiveCheck: (x) => Boolean(sensitiveFolderReason(x, { dataDir, home: homeDir })),
   });
   const allowedVizRoots = () => vizRoots({ homeDir, projectPaths: store.state.projects.flatMap((pr) => [pr?.path, ...safeExtraFolders(pr)]).filter(Boolean) });
@@ -2786,7 +2791,7 @@ async function runServer({
           } catch {
             catalog = buildModelCatalog({});
           }
-          body.directModel = canonicalDirectModel(body.directModel, catalog);
+          body.directModel = canonicalDirectModel(body.directModel, catalog, { current: store.getThread(mm[1])?.directModel || null });
         }
         if (body && typeof body === "object" && "projectId" in body && body.projectId !== (store.getThread(mm[1])?.projectId ?? null)) {
           const busy = chatWork(mm[1]); // v1.1.10: its bees and its Studio job stay in the folder they started in. A new name or a pin is always fine

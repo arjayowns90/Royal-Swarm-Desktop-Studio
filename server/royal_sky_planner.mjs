@@ -72,7 +72,7 @@ export async function planTask({ request, window, badges, coordsOpts, getRouterS
   const live = new LineParser(coordsOpts); let count = 0;
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), ownedPrefix("hmd-sky-"))); const cleanUp = () => { try { fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); } catch { /* the CLI still holds it: Windows clears Temp */ } };
   let run; try { run = runners.startRun({
-    provider: pick.provider, prompt: buildPlanPrompt({ request, window, badges }), cwd, effort: pick.provider.effort === NO_EFFORT ? NO_EFFORT : isLongRequest(request) ? "medium" : "low", readOnly: true,
+    provider: pick.provider, prompt: buildPlanPrompt({ request, window, badges }), cwd, effort: pick.provider.effort === NO_EFFORT ? NO_EFFORT : isLongRequest(request) ? "medium" : "low", serviceTier: null, readOnly: true, // v1.4.0 (MOD-07): never Lightning
     onEvent: (ev) => { if (ev?.type !== "text") return; const n = live.feed(ev.text).filter((r) => r.ok).length; if (n) onStep(count += n); },
   }); } catch (e) { cleanUp(); throw err(e?.status || 502, "The AI could not be started. Nothing was done."); }
   let why = ""; let release; const gone = new Promise((r) => { release = r; });
